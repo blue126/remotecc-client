@@ -7,8 +7,3 @@ coverage.*
 
 # OS files
 .DS_Store
-
-# BMAD per-user and rendered files
-/_bmad/config.user.toml
-/_bmad/custom/config.user.toml
-/_bmad/render/
