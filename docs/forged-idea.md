@@ -6,10 +6,10 @@
 
 - **形态**：`remotecc` = 特权守护进程 + TUI，一个二进制。守护进程内嵌 wireguard-go，自己管理系统网卡和 /32 路由，不依赖 wireguard-tools、wg-quick 或 bash 4。访问方式（10.234.0.2、desktop_url、VM nginx、ssh 配置）全部不变。
 - **仓库**：
-  - 新建公开仓库 `remotecc-client`，放 Go 代码、OSI 许可证、发布流水线和 Releases。
+  - 公开仓库 `remotecc-client` 放 Go 代码、OSI 许可证、发布流水线和 Releases。
   - 另建 `homebrew-tap`。
   - workspace-onboarding 过渡期间继续负责新员工接入。
-  - 私有 remotecc 不变。两边只靠三样东西衔接：设备包 schema、Releases 格式、写死在客户端里的验签公钥。
+  - 2026-11-18 修订：客户端和 workspace-onboarding 的源码并入私有 remotecc 仓库（`client/`、`onboarding/`），这样设备包 schema 可以在签发端和两个客户端一起修改。两个公开仓库改为从私有仓库推送的只读镜像，不接受 PR。公开侧依赖的仍只有三样东西：设备包 schema、Releases 格式、写死在客户端里的验签公钥。
 - **平台**：第一期 Mac、Linux、Windows 一起做，最后只保留这一条接入路径。
 - **安装**：不再需要 bootstrap。首次分发以 Homebrew tap 为主，curl 一行脚本兜底，Windows 用 PowerShell 一行命令。`sudo remotecc install <设备包>` 是唯一一次提权，它负责校验设备包、安装守护进程、写 ssh 配置、运行 verify。README 只告诉 Agent 运行哪几步。
 - **本机提权防线**：

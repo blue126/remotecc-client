@@ -1,11 +1,11 @@
 # remotecc 客户端实施计划
 
-2026-11-16。本页是摘要，权威来源：
+2026-11-16。本页是摘要，权威来源（规划文档在私有 remotecc 仓库的 `_bmad-output/initiative-remotecc-client/`，公开镜像里没有，链接只在私有仓库里有效）：
 
-- 需求：[`_bmad-output/planning-artifacts/prds/prd-remotecc-client-2026-11-15/prd.md`](../_bmad-output/planning-artifacts/prds/prd-remotecc-client-2026-11-15/prd.md)（35 条 FR）
-- 架构：[`ARCHITECTURE-SPINE.md`](../_bmad-output/planning-artifacts/architecture/architecture-remotecc-client-2026-11-15/ARCHITECTURE-SPINE.md)（AD-1 至 AD-18）
-- 拆分：[`epics.md`](../_bmad-output/planning-artifacts/epics.md)（6 个 epic、50 个 story）
-- 进度：[`sprint-status.yaml`](../_bmad-output/implementation-artifacts/sprint-status.yaml)
+- 需求：[`_bmad-output/planning-artifacts/prds/prd-remotecc-client-2026-11-15/prd.md`](../../_bmad-output/initiative-remotecc-client/planning-artifacts/prds/prd-remotecc-client-2026-11-15/prd.md)（35 条 FR）
+- 架构：[`ARCHITECTURE-SPINE.md`](../../_bmad-output/initiative-remotecc-client/planning-artifacts/architecture/architecture-remotecc-client-2026-11-15/ARCHITECTURE-SPINE.md)（AD-1 至 AD-18）
+- 拆分：[`epics.md`](../../_bmad-output/initiative-remotecc-client/planning-artifacts/epics.md)（6 个 epic、50 个 story）
+- 进度：[`sprint-status.yaml`](../../_bmad-output/initiative-remotecc-client/implementation-artifacts/sprint-status.yaml)
 
 ## 形态
 
