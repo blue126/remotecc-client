@@ -10,7 +10,11 @@ GOEXE   := $(shell $(GO) env GOEXE)
 
 TARGETS := darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64
 
-.PHONY: build test cross clean check-version
+# Files rendered by "go generate" from the result code registry
+# (internal/core/codes). Never edit them by hand.
+GENERATED := docs/contracts/result-codes.md docs/contracts/tui-copy.md docs/contracts/cli-output.schema.json
+
+.PHONY: build test cross clean check-version generate check-generated
 
 check-version:
 	@if [ -z "$(strip $(VERSION))" ]; then \
@@ -24,6 +28,22 @@ build: check-version
 test:
 	$(GO) vet ./...
 	$(GO) test -race ./...
+
+generate:
+	$(GO) generate ./...
+
+# Regenerates, then fails if a generated file differs from what is committed
+# (modified, or not committed at all), or if git cannot tell.
+check-generated: generate
+	@status="$$(git status --porcelain -- $(GENERATED))" || { \
+		echo "error: git status failed; check-generated needs a git checkout" >&2; \
+		exit 1; \
+	}; \
+	if [ -n "$$status" ]; then \
+		echo "error: generated files differ from the committed ones; run 'make generate' and commit:" >&2; \
+		echo "$$status" >&2; \
+		exit 1; \
+	fi
 
 cross: check-version
 	@mkdir -p dist

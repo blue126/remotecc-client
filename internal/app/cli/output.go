@@ -1,66 +1,80 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
+	"sort"
+	"strings"
 
 	"github.com/blue126/remotecc-client/internal/core/codes"
 )
 
-// SchemaVersion is the version of the CLI output envelope.
-const SchemaVersion = 1
-
-// Envelope holds the fields present in every CLI output line.
+// Envelope holds the fields present in every CLI output line. Its JSON
+// field names are the "required" list of docs/contracts/cli-output.schema.json;
+// the contract test keeps the two equal.
 type Envelope struct {
 	SchemaVersion int        `json:"schema_version"`
 	Code          codes.Code `json:"code"`
 }
 
-// NewEnvelope returns an envelope for code at the current schema version.
-func NewEnvelope(code codes.Code) Envelope {
-	return Envelope{SchemaVersion: SchemaVersion, Code: code}
-}
-
-// VersionOutput is the stdout payload of "remotecc version".
-type VersionOutput struct {
-	Envelope
-	Version string `json:"version"`
-}
-
-// WriteLine marshals v as a single JSON line to w.
-func WriteLine(w io.Writer, v any) error {
-	b, err := json.Marshal(v)
+// encodeLine renders res as one newline-terminated JSON object: the
+// envelope fields first, then res.Fields sorted by key. A field whose name
+// equals an envelope field, ignoring case, or that cannot be marshaled is
+// an error.
+func encodeLine(res Result) ([]byte, error) {
+	head, err := json.Marshal(Envelope{SchemaVersion: codes.SchemaVersion, Code: res.Code})
 	if err != nil {
-		return fmt.Errorf("marshal cli output: %w", err)
+		return nil, fmt.Errorf("marshal envelope: %w", err)
 	}
-	b = append(b, '\n')
-	if _, err := w.Write(b); err != nil {
-		return fmt.Errorf("write cli output: %w", err)
+	var reserved map[string]json.RawMessage
+	if err := json.Unmarshal(head, &reserved); err != nil {
+		return nil, fmt.Errorf("decode envelope: %w", err)
 	}
-	return nil
+	keys := make([]string, 0, len(res.Fields))
+	for k := range res.Fields {
+		// Case-insensitive: encoding/json and other decoders match object
+		// keys to fields without regard to case, so "Code" could be read
+		// as the result code.
+		for r := range reserved {
+			if strings.EqualFold(k, r) {
+				return nil, fmt.Errorf("field %q collides with the output envelope", k)
+			}
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	var b bytes.Buffer
+	b.Write(head[:len(head)-1]) // drop the closing brace
+	for _, k := range keys {
+		// The errors below name the field only: the underlying error text
+		// may quote the value, and it ends up on stderr.
+		kb, err := marshalPlain(k)
+		if err != nil {
+			return nil, fmt.Errorf("field name %q cannot be encoded as JSON", k)
+		}
+		vb, err := marshalPlain(res.Fields[k])
+		if err != nil {
+			return nil, fmt.Errorf("field %q cannot be encoded as JSON", k)
+		}
+		b.WriteByte(',')
+		b.Write(kb)
+		b.WriteByte(':')
+		b.Write(vb)
+	}
+	b.WriteString("}\n")
+	return b.Bytes(), nil
 }
 
-// Version writes the version result line to stdout and returns the exit code.
-func Version(stdout io.Writer, version string) int {
-	out := VersionOutput{Envelope: NewEnvelope(codes.OK), Version: version}
-	if err := WriteLine(stdout, out); err != nil {
-		return 1
+// marshalPlain is json.Marshal without HTML escaping, so that "<", ">" and
+// "&" reach stdout as written, like in the generated contract files.
+func marshalPlain(v any) ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
 	}
-	return codes.OK.ExitCode()
-}
-
-// InvalidArgument writes an INVALID_ARGUMENT result line to stdout, the
-// reason and usage text to stderr, and returns the exit code.
-func InvalidArgument(stdout, stderr io.Writer, reason, usage string) int {
-	if reason != "" {
-		fmt.Fprintf(stderr, "remotecc: %s\n", reason)
-	}
-	if usage != "" {
-		fmt.Fprint(stderr, usage)
-	}
-	if err := WriteLine(stdout, NewEnvelope(codes.InvalidArgument)); err != nil {
-		return 1
-	}
-	return codes.InvalidArgument.ExitCode()
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
 }

@@ -52,6 +52,7 @@ func TestRepositoryConformsToDependencyRules(t *testing.T) {
 		"internal/port/fake/clock.go",
 		"internal/platform/windows/doc.go",
 		"internal/buildinfo/buildinfo.go",
+		"internal/tools/gencodes/main.go",
 	} {
 		if !slices.Contains(rep.Files, want) {
 			t.Errorf("scan did not include %s", want)
@@ -126,6 +127,9 @@ func TestSyntheticViolationsAreReported(t *testing.T) {
 	bad("cmd/remotecc/port.go", "main", "", mod+"/internal/port", "cmd may import only")
 	// buildinfo
 	bad("internal/buildinfo/codes.go", "buildinfo", "", mod+"/internal/core/codes", "buildinfo must not import internal packages")
+	// gencodes
+	bad("internal/tools/gencodes/cli.go", "main", "", mod+"/internal/app/cli", "gencodes may import only")
+	bad("internal/tools/gencodes/third.go", "main", "", "github.com/other/lib", "gencodes must not import third-party")
 
 	// Allowed imports and excluded locations: none of these may be reported.
 	writeFiles(t, root, map[string]string{
@@ -138,6 +142,7 @@ func TestSyntheticViolationsAreReported(t *testing.T) {
 		"cmd/remotecc/ok.go":             "package main\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/app/cli\"\n\t\"" + mod + "/internal/buildinfo\"\n)\n",
 		"internal/app/cli/ok.go":         "package cli\n\nimport (\n\t\"" + mod + "/internal/core/codes\"\n\t\"" + mod + "/internal/platform/darwin\"\n)\n",
 		"test/e2e/ok.go":                 "package e2e\n\nimport (\n\t\"" + mod + "/internal/port/fake\"\n\t\"" + mod + "/internal/core/codes\"\n)\n",
+		"internal/tools/gencodes/ok.go":  "package main\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/core/codes\"\n)\n",
 		"prototype/main.go":              "package main\n\nimport \"" + mod + "/internal/app/daemon\"\n",
 		"internal/core/nested/go.mod":    "module example.com/nested\n",
 		"internal/core/nested/x.go":      "package nested\n\nimport \"os\"\n",

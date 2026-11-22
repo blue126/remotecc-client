@@ -81,30 +81,7 @@ func ModulePath(root string) (string, error) {
 func Check(root, module string) (Report, error) {
 	var rep Report
 	fset := token.NewFileSet()
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return err
-		}
-		rel = filepath.ToSlash(rel)
-		if d.IsDir() {
-			if rel == "." {
-				return nil
-			}
-			if skipDir(rel, d.Name()) {
-				return filepath.SkipDir
-			}
-			if _, err := os.Stat(filepath.Join(p, "go.mod")); err == nil {
-				return filepath.SkipDir // nested module
-			}
-			return nil
-		}
-		if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
-			return nil
-		}
+	err := walkGoFiles(root, func(p, rel string) error {
 		f, err := parser.ParseFile(fset, p, nil, parser.ImportsOnly|parser.SkipObjectResolution)
 		if err != nil {
 			return fmt.Errorf("parse %s: %w", rel, err)
@@ -140,6 +117,38 @@ func Check(root, module string) (Report, error) {
 		return a.Import < b.Import
 	})
 	return rep, nil
+}
+
+// walkGoFiles calls fn for every production .go file under root with its
+// path and its slash-separated path relative to root. It applies the skip
+// rules documented on Check.
+func walkGoFiles(root string, fn func(p, rel string) error) error {
+	return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if rel == "." {
+				return nil
+			}
+			if skipDir(rel, d.Name()) {
+				return filepath.SkipDir
+			}
+			if _, err := os.Stat(filepath.Join(p, "go.mod")); err == nil {
+				return filepath.SkipDir // nested module
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+			return nil
+		}
+		return fn(p, rel)
+	})
 }
 
 func skipDir(rel, name string) bool {
@@ -222,6 +231,16 @@ func checkImport(module, pkgDir, imp string) string {
 	case under(pkgDir, "internal/buildinfo"):
 		if internal && !under(target, "internal/buildinfo") {
 			return "buildinfo must not import internal packages"
+		}
+
+	case under(pkgDir, "internal/tools/gencodes"):
+		// The generator must keep building whatever a registry change
+		// breaks elsewhere, so it depends on the registry alone.
+		switch {
+		case internal && target != "internal/core/codes":
+			return "gencodes may import only the standard library and internal/core/codes"
+		case !internal && !std:
+			return "gencodes must not import third-party modules"
 		}
 	}
 
