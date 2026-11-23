@@ -41,6 +41,10 @@ with one signed by new throwaway keys; it is not part of `make generate`,
 because its output is random. The device keys inside the zips are for tests
 only; no signing key is ever written.
 
+`testdata/minisign/` holds a message signed with the official `minisign` tool
+and the public key; the client's signature verification is tested against it.
+Its README tells how it was made.
+
 ## Planned
 
 Added by later stories:

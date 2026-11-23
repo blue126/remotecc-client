@@ -90,4 +90,4 @@ feFDCIPpVb1zce6+22+olSbvIpzjvOmj9NWeHA10QqPf0FB6/6+Jz1eF6JCUYqh8xTJirdu5PZZJcrnc
 
 实样的密钥是一次性的，私钥已丢弃；`go test ./internal/tools/genvectors` 会重新验证它。更多实样见 [testdata/bundle-v3](testdata/bundle-v3/README.md)，其中每个正向向量都记录了自己的全局签名输入。
 
-仓库中没有官方 `minisign` 生成的对照向量；在签发方与客户端互通验收之前补上。
+官方 `minisign` 生成的对照向量（公钥、消息、两个应通过的 `ED` 签名与一个应拒绝的旧式 `Ed` 签名）在 [testdata/minisign](testdata/minisign/README.md)；`go test ./internal/core/trust` 用客户端的验签代码核对它们。

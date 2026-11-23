@@ -1,7 +1,7 @@
 // Command genschema renders docs/contracts/bundle-v3.schema.json from the
 // manifest types and the constraint table in internal/core/bundle. It is run
-// by "go generate" from that package and imports nothing from this module
-// but that package, so a change elsewhere can never stop it from building.
+// by "go generate" from that package and directly imports nothing else from
+// this module; it needs whatever core/bundle imports to build.
 //
 // JSON names, types, optionality and nesting come from the Go types by
 // reflection; the constraint table only adds restrictions.

@@ -111,6 +111,11 @@ func TestSyntheticViolationsAreReported(t *testing.T) {
 	bad("internal/core/a/user.go", "a", "", "os/user", "core must not import os/user")
 	bad("internal/core/a/http.go", "a", "", "net/http", "core must not import net/http")
 	bad("internal/core/a/xsys_darwin.go", "a", "", "golang.org/x/sys/unix", "core must not import golang.org/x/sys")
+	bad("internal/core/bundle/fs.go", "bundle", "", "io/fs", "core/bundle and core/trust must not import io/fs")
+	bad("internal/core/bundle/sub/embed.go", "sub", "_", "embed", "core/bundle and core/trust must not import embed")
+	bad("internal/core/trust/path_windows.go", "trust", "fp", "path/filepath", "core/bundle and core/trust must not import path/filepath")
+	bad("internal/core/bundle/port.go", "bundle", "", mod+"/internal/port", "core/bundle and core/trust must not import internal/port")
+	bad("internal/core/trust/port.go", "trust", "p", mod+"/internal/port/sub", "core/bundle and core/trust must not import internal/port")
 	// port and fake
 	bad("internal/port/codes.go", "port", "", mod+"/internal/core/codes", "may import only the standard library and internal/port")
 	bad("internal/port/sys_darwin.go", "port", "", "golang.org/x/sys/unix", "must not import third-party")

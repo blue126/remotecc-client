@@ -16,6 +16,13 @@ import (
 	"strings"
 )
 
+// The packages that take untrusted device bundle bytes, relative to the
+// module root.
+const (
+	bundlePkg = "internal/core/bundle"
+	trustPkg  = "internal/core/trust"
+)
+
 // Violation is a single import that breaks a dependency rule.
 type Violation struct {
 	// File is the importing file, slash-separated and relative to the root.
@@ -202,6 +209,11 @@ func checkImport(module, pkgDir, imp string) string {
 			return "core must not import net/http (downloads go through port.Fetcher)"
 		case !internal && under(imp, "golang.org/x/sys"):
 			return "core must not import golang.org/x/sys (system calls belong in platform adapters)"
+		case std && (imp == "io/fs" || imp == "embed" || imp == "path/filepath") &&
+			(under(pkgDir, bundlePkg) || under(pkgDir, trustPkg)):
+			return "core/bundle and core/trust must not import " + imp + " (bundles and keys are bytes, never paths)"
+		case internal && under(target, "internal/port") && (under(pkgDir, bundlePkg) || under(pkgDir, trustPkg)):
+			return "core/bundle and core/trust must not import internal/port (its file ports read by path)"
 		}
 
 	case under(pkgDir, "internal/port"):
@@ -244,7 +256,8 @@ func checkImport(module, pkgDir, imp string) string {
 		}
 
 	case under(pkgDir, "internal/tools/genschema"):
-		// Same reason as gencodes: it depends on the manifest types alone.
+		// Only its direct imports are limited: core/bundle itself imports
+		// other core packages, and those have to build too.
 		switch {
 		case internal && target != "internal/core/bundle":
 			return "genschema may import only the standard library and internal/core/bundle"
