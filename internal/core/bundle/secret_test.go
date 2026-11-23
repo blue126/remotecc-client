@@ -98,7 +98,7 @@ func renderings(t *testing.T, v any) map[string]string {
 func TestSecretNeverShows(t *testing.T) {
 	raw := []byte("0123456789abcdefghijklmnopqrstuvwxyz\n\x00\xff secret")
 	secret := traces(raw)
-	s := newSecret(raw)
+	s := NewSecret(raw)
 
 	type hidden struct{ s Secret }
 	type hiddenPointer struct{ p *Secret }

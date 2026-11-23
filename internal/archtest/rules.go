@@ -23,6 +23,17 @@ const (
 	trustPkg  = "internal/core/trust"
 )
 
+// The user-space network stack, which must not ship in the binary.
+const (
+	netstackPkg  = "golang.zx2c4.com/wireguard/tun/netstack"
+	gvisorModule = "gvisor.dev"
+)
+
+// isNetstack reports whether imp belongs to the user-space network stack.
+func isNetstack(imp string) bool {
+	return under(imp, netstackPkg) || under(imp, gvisorModule)
+}
+
 // Violation is a single import that breaks a dependency rule.
 type Violation struct {
 	// File is the importing file, slash-separated and relative to the root.
@@ -274,6 +285,8 @@ func checkImport(module, pkgDir, imp string) string {
 	case internal && under(target, "internal/platform") &&
 		!under(pkgDir, "internal/app") && !under(pkgDir, "internal/platform"):
 		return "only internal/app may import platform packages"
+	case isNetstack(imp) && !under(pkgDir, "test/e2e"):
+		return "only tests and test/e2e may import the user-space network stack (it must not ship in the binary)"
 	}
 	return ""
 }

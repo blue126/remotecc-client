@@ -123,7 +123,7 @@ func checkContent(m *ManifestV3, files map[string][]byte) (*Bundle, *Error) {
 		DesktopURL:           m.DesktopURL,
 		TLSCertificateSHA256: [sha256.Size]byte(leaf),
 		Root: RootPart{
-			WGKeyFile:     newSecret(files[FileWGKey]),
+			WGKeyFile:     NewSecret(files[FileWGKey]),
 			HubPublicKey:  [key32Size]byte(hubKey),
 			DeviceAddress: device,
 			Gateway:       gateway,
@@ -132,7 +132,7 @@ func checkContent(m *ManifestV3, files map[string][]byte) (*Bundle, *Error) {
 			MTU:           mtu,
 		},
 		Employee: EmployeePart{
-			SSHKeyFile: newSecret(files[FileClientKey]),
+			SSHKeyFile: NewSecret(files[FileClientKey]),
 			KnownHosts: bytes.Clone(files[FileKnownHosts]),
 			DeviceID:   m.DeviceID,
 			SSHAlias:   m.SSHAlias,

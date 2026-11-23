@@ -56,6 +56,8 @@ func TestRepositoryConformsToDependencyRules(t *testing.T) {
 		"internal/tools/gencodes/main.go",
 		"internal/tools/genschema/main.go",
 		"internal/tools/genvectors/main.go",
+		"internal/core/tunnel/tunnel.go",
+		"test/e2e/fakehub/hub.go",
 	} {
 		if !slices.Contains(rep.Files, want) {
 			t.Errorf("scan did not include %s", want)
@@ -142,23 +144,35 @@ func TestSyntheticViolationsAreReported(t *testing.T) {
 	bad("internal/tools/genschema/codes.go", "main", "", mod+"/internal/core/codes", "genschema may import only")
 	bad("internal/tools/genschema/third.go", "main", "", "github.com/other/lib", "genschema must not import third-party")
 
+	// the user-space network stack
+	const netstackReason = "only tests and test/e2e may import the user-space network stack"
+	bad("internal/core/tunnel/net.go", "tunnel", "", "golang.zx2c4.com/wireguard/tun/netstack", netstackReason)
+	bad("internal/core/tunnel/gv_windows.go", "tunnel", "gv", "gvisor.dev/gvisor/pkg/tcpip", netstackReason)
+	bad("internal/app/daemon/net.go", "daemon", "_", "golang.zx2c4.com/wireguard/tun/netstack", netstackReason)
+	bad("internal/platform/darwin/gv.go", "darwin", "", "gvisor.dev/gvisor/pkg/tcpip/stack", netstackReason)
+	bad("cmd/remotecc/net.go", "main", ".", "golang.zx2c4.com/wireguard/tun/netstack", netstackReason)
+	bad("test/other/net.go", "other", "", "golang.zx2c4.com/wireguard/tun/netstack", netstackReason)
+
 	// Allowed imports and excluded locations: none of these may be reported.
 	writeFiles(t, root, map[string]string{
-		"internal/core/b/ok.go":          "package b\n\nimport (\n\t\"fmt\"\n\t\"io/fs\"\n\t\"" + mod + "/internal/port\"\n\t\"" + mod + "/internal/core/codes\"\n\t\"golang.org/x/crypto/blake2b\"\n)\n",
-		"internal/core/b/ok_test.go":     "package b\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/port/fake\"\n)\n",
-		"internal/core/b/testdata/x.go":  "package x\n\nimport \"os\"\n",
-		"internal/port/ok.go":            "package port\n\nimport (\n\t\"context\"\n\t\"net/netip\"\n)\n",
-		"internal/port/fake/ok.go":       "package fake\n\nimport (\n\t\"sync\"\n\t\"" + mod + "/internal/port\"\n)\n",
-		"internal/platform/darwin/ok.go": "package darwin\n\nimport (\n\t\"os/exec\"\n\t\"" + mod + "/internal/port\"\n\t\"" + mod + "/internal/platform/darwin/sub\"\n)\n",
-		"cmd/remotecc/ok.go":             "package main\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/app/cli\"\n\t\"" + mod + "/internal/buildinfo\"\n)\n",
-		"internal/app/cli/ok.go":         "package cli\n\nimport (\n\t\"" + mod + "/internal/core/codes\"\n\t\"" + mod + "/internal/platform/darwin\"\n)\n",
-		"test/e2e/ok.go":                 "package e2e\n\nimport (\n\t\"" + mod + "/internal/port/fake\"\n\t\"" + mod + "/internal/core/codes\"\n)\n",
-		"internal/tools/gencodes/ok.go":  "package main\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/core/codes\"\n)\n",
-		"internal/tools/genschema/ok.go": "package main\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/core/bundle\"\n)\n",
-		"prototype/main.go":              "package main\n\nimport \"" + mod + "/internal/app/daemon\"\n",
-		"internal/core/nested/go.mod":    "module example.com/nested\n",
-		"internal/core/nested/x.go":      "package nested\n\nimport \"os\"\n",
-		"_bmad/x.go":                     "package x\n\nimport \"os\"\n",
+		"internal/core/b/ok.go":           "package b\n\nimport (\n\t\"fmt\"\n\t\"io/fs\"\n\t\"" + mod + "/internal/port\"\n\t\"" + mod + "/internal/core/codes\"\n\t\"golang.org/x/crypto/blake2b\"\n)\n",
+		"internal/core/b/ok_test.go":      "package b\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/port/fake\"\n)\n",
+		"internal/core/b/testdata/x.go":   "package x\n\nimport \"os\"\n",
+		"internal/port/ok.go":             "package port\n\nimport (\n\t\"context\"\n\t\"net/netip\"\n)\n",
+		"internal/port/fake/ok.go":        "package fake\n\nimport (\n\t\"sync\"\n\t\"" + mod + "/internal/port\"\n)\n",
+		"internal/platform/darwin/ok.go":  "package darwin\n\nimport (\n\t\"os/exec\"\n\t\"" + mod + "/internal/port\"\n\t\"" + mod + "/internal/platform/darwin/sub\"\n)\n",
+		"cmd/remotecc/ok.go":              "package main\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/app/cli\"\n\t\"" + mod + "/internal/buildinfo\"\n)\n",
+		"internal/app/cli/ok.go":          "package cli\n\nimport (\n\t\"" + mod + "/internal/core/codes\"\n\t\"" + mod + "/internal/platform/darwin\"\n)\n",
+		"test/e2e/ok.go":                  "package e2e\n\nimport (\n\t\"" + mod + "/internal/port/fake\"\n\t\"" + mod + "/internal/core/codes\"\n)\n",
+		"internal/core/tunnel/ok.go":      "package tunnel\n\nimport (\n\t\"golang.zx2c4.com/wireguard/conn\"\n\t\"golang.zx2c4.com/wireguard/device\"\n\t\"golang.zx2c4.com/wireguard/tun\"\n\t\"gvisor.device.example.com/x\"\n)\n",
+		"internal/core/tunnel/ok_test.go": "package tunnel\n\nimport (\n\t\"golang.zx2c4.com/wireguard/tun/netstack\"\n\t\"gvisor.dev/gvisor/pkg/tcpip\"\n)\n",
+		"test/e2e/fakehub/ok.go":          "package fakehub\n\nimport (\n\t\"golang.zx2c4.com/wireguard/tun/netstack\"\n\t\"gvisor.dev/gvisor/pkg/tcpip\"\n)\n",
+		"internal/tools/gencodes/ok.go":   "package main\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/core/codes\"\n)\n",
+		"internal/tools/genschema/ok.go":  "package main\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/core/bundle\"\n)\n",
+		"prototype/main.go":               "package main\n\nimport \"" + mod + "/internal/app/daemon\"\n",
+		"internal/core/nested/go.mod":     "module example.com/nested\n",
+		"internal/core/nested/x.go":       "package nested\n\nimport \"os\"\n",
+		"_bmad/x.go":                      "package x\n\nimport \"os\"\n",
 	})
 	writeFiles(t, root, files)
 
@@ -201,8 +215,40 @@ func TestSyntheticViolationsAreReported(t *testing.T) {
 	}
 }
 
+// releaseRoots are the packages whose dependencies may reach the binary: the
+// binary itself, and what later stories link into it.
+var releaseRoots = []string{"./cmd/remotecc", "./internal/core/...", "./internal/app/..."}
+
+// listDeps returns the packages that the roots depend on for a target.
+func listDeps(t *testing.T, root, target string, roots ...string) []string {
+	t.Helper()
+	goos, goarch, _ := strings.Cut(target, "/")
+	cmd := exec.Command("go", append([]string{"list", "-deps"}, roots...)...)
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("%s: go list: %v\n%s", target, err, stderr.String())
+	}
+	return strings.Fields(string(out))
+}
+
+// forbiddenDeps returns the packages in deps that must not reach the binary.
+func forbiddenDeps(module string, deps []string) []string {
+	var out []string
+	for _, d := range deps {
+		if under(d, module+"/internal/tools") || under(d, module+"/internal/port/fake") || under(d, module+"/test") || isNetstack(d) {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
 // TestBinaryDependsOnNoTool proves for every release target that the
-// generators, and with them the signing code, stay out of the binary.
+// generators, and with them the signing code, the fakes and the user-space
+// network stack stay out of the binary.
 func TestBinaryDependsOnNoTool(t *testing.T) {
 	root := repoRoot(t)
 	mod, err := ModulePath(root)
@@ -212,26 +258,39 @@ func TestBinaryDependsOnNoTool(t *testing.T) {
 	for _, target := range []string{
 		"darwin/amd64", "darwin/arm64", "linux/amd64", "linux/arm64", "windows/amd64", "windows/arm64",
 	} {
-		goos, goarch, _ := strings.Cut(target, "/")
-		cmd := exec.Command("go", "list", "-deps", "./cmd/remotecc")
-		cmd.Dir = root
-		cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
-		var stderr strings.Builder
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		if err != nil {
-			t.Errorf("%s: go list: %v\n%s", target, err, stderr.String())
-			continue
-		}
-		deps := strings.Fields(string(out))
-		if !slices.Contains(deps, mod+"/cmd/remotecc") || !slices.Contains(deps, mod+"/internal/app/cli") {
-			t.Errorf("%s: go list does not list the binary's own packages", target)
-		}
-		for _, d := range deps {
-			if under(d, mod+"/internal/tools") {
-				t.Errorf("%s: cmd/remotecc depends on %s", target, d)
+		deps := listDeps(t, root, target, releaseRoots...)
+		for _, own := range []string{
+			mod + "/cmd/remotecc", mod + "/internal/app/cli", mod + "/internal/app/daemon",
+			mod + "/internal/core/tunnel", "golang.zx2c4.com/wireguard/device",
+		} {
+			if !slices.Contains(deps, own) {
+				t.Errorf("%s: go list does not list %s", target, own)
 			}
 		}
+		for _, d := range forbiddenDeps(mod, deps) {
+			t.Errorf("%s: the binary could depend on %s", target, d)
+		}
+	}
+	// The check sees the stack where it is used.
+	if got := forbiddenDeps(mod, listDeps(t, root, "linux/amd64", "./test/e2e/fakehub")); !slices.Contains(got, netstackPkg) ||
+		!slices.ContainsFunc(got, func(d string) bool { return under(d, gvisorModule) }) {
+		t.Errorf("the dependencies of test/e2e/fakehub are not reported: %v", got)
+	}
+}
+
+func TestForbiddenDeps(t *testing.T) {
+	const mod = "example.com/m"
+	allowed := []string{
+		"os", mod + "/cmd/remotecc", mod + "/internal/port", mod + "/internal/core/tunnel", mod + "/internal/toolset",
+		"golang.zx2c4.com/wireguard/tun", "golang.zx2c4.com/wireguard/tun/netstacks", "gvisor.device/x", "example.com/gvisor.dev",
+	}
+	forbidden := []string{
+		mod + "/internal/tools/genvectors", mod + "/internal/port/fake", mod + "/test/e2e/fakehub",
+		"golang.zx2c4.com/wireguard/tun/netstack", "golang.zx2c4.com/wireguard/tun/netstack/sub",
+		"gvisor.dev/gvisor/pkg/tcpip", "gvisor.dev/gvisor/pkg/tcpip/stack",
+	}
+	if got := forbiddenDeps(mod, slices.Concat(allowed, forbidden)); !slices.Equal(got, forbidden) {
+		t.Errorf("forbiddenDeps = %v, want %v", got, forbidden)
 	}
 }
 

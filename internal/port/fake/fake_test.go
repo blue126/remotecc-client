@@ -70,6 +70,66 @@ func TestClockTimersReceiveOwnDeadline(t *testing.T) {
 	}
 }
 
+func TestClockBlockUntil(t *testing.T) {
+	c := NewClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	limit, cancelLimit := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelLimit()
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if err := c.BlockUntil(cancelled, 0); err != nil {
+		t.Errorf("no timer wanted: %v", err)
+	}
+	if err := c.BlockUntil(cancelled, 1); !errors.Is(err, context.Canceled) {
+		t.Errorf("no timer, cancelled: %v", err)
+	}
+
+	// Two waiters, one timer each time: the first is released after the
+	// first timer, the second only after the second.
+	results := make([]chan error, 2)
+	for i := range results {
+		results[i] = make(chan error, 1)
+		go func() { results[i] <- c.BlockUntil(limit, i+1) }()
+	}
+	first := c.NewTimer(time.Second)
+	if err := <-results[0]; err != nil {
+		t.Fatalf("one timer: %v", err)
+	}
+	select {
+	case err := <-results[1]:
+		t.Fatalf("released with one of two timers: %v", err)
+	default:
+	}
+	second := c.NewTimer(time.Minute)
+	if err := <-results[1]; err != nil {
+		t.Fatalf("two timers: %v", err)
+	}
+
+	// Timers that fired, were stopped, or fired at once do not count.
+	c.Advance(time.Second)
+	<-first.C()
+	if err := c.BlockUntil(cancelled, 2); !errors.Is(err, context.Canceled) {
+		t.Errorf("a fired timer counts: %v", err)
+	}
+	if err := c.BlockUntil(cancelled, 1); err != nil {
+		t.Errorf("the pending timer does not count: %v", err)
+	}
+	second.Stop()
+	c.NewTimer(0)
+	if err := c.BlockUntil(cancelled, 1); !errors.Is(err, context.Canceled) {
+		t.Errorf("a stopped or expired timer counts: %v", err)
+	}
+
+	// A waiter can be cancelled while it waits.
+	ctx, stop := context.WithCancel(context.Background())
+	waiting := make(chan error, 1)
+	go func() { waiting <- c.BlockUntil(ctx, 1) }()
+	stop()
+	if err := <-waiting; !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled while waiting: %v", err)
+	}
+}
+
 func TestCancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

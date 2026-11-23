@@ -20,7 +20,8 @@ type Secret struct {
 	reveal func() []byte
 }
 
-func newSecret(data []byte) Secret {
+// NewSecret returns a Secret holding a copy of data.
+func NewSecret(data []byte) Secret {
 	own := bytes.Clone(data)
 	return Secret{reveal: func() []byte { return bytes.Clone(own) }}
 }

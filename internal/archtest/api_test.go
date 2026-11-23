@@ -103,6 +103,7 @@ var bundleAPI = []string{
 	`field RootPart.WGKeyFile Secret`,
 	`func Constraints() []Constraint`,
 	`func InnerFileNames() []string`,
+	`func NewSecret(data []byte) Secret`,
 	`func Open(zipData, digest []byte, keys trust.BundleKeys) (*Bundle, error)`,
 	`func TunnelName(deviceID string) string`,
 	`method (e *Error) Error() string`,
