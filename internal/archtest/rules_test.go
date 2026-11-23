@@ -2,6 +2,7 @@ package archtest
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -53,6 +54,8 @@ func TestRepositoryConformsToDependencyRules(t *testing.T) {
 		"internal/platform/windows/doc.go",
 		"internal/buildinfo/buildinfo.go",
 		"internal/tools/gencodes/main.go",
+		"internal/tools/genschema/main.go",
+		"internal/tools/genvectors/main.go",
 	} {
 		if !slices.Contains(rep.Files, want) {
 			t.Errorf("scan did not include %s", want)
@@ -130,6 +133,9 @@ func TestSyntheticViolationsAreReported(t *testing.T) {
 	// gencodes
 	bad("internal/tools/gencodes/cli.go", "main", "", mod+"/internal/app/cli", "gencodes may import only")
 	bad("internal/tools/gencodes/third.go", "main", "", "github.com/other/lib", "gencodes must not import third-party")
+	// genschema
+	bad("internal/tools/genschema/codes.go", "main", "", mod+"/internal/core/codes", "genschema may import only")
+	bad("internal/tools/genschema/third.go", "main", "", "github.com/other/lib", "genschema must not import third-party")
 
 	// Allowed imports and excluded locations: none of these may be reported.
 	writeFiles(t, root, map[string]string{
@@ -143,6 +149,7 @@ func TestSyntheticViolationsAreReported(t *testing.T) {
 		"internal/app/cli/ok.go":         "package cli\n\nimport (\n\t\"" + mod + "/internal/core/codes\"\n\t\"" + mod + "/internal/platform/darwin\"\n)\n",
 		"test/e2e/ok.go":                 "package e2e\n\nimport (\n\t\"" + mod + "/internal/port/fake\"\n\t\"" + mod + "/internal/core/codes\"\n)\n",
 		"internal/tools/gencodes/ok.go":  "package main\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/core/codes\"\n)\n",
+		"internal/tools/genschema/ok.go": "package main\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/core/bundle\"\n)\n",
 		"prototype/main.go":              "package main\n\nimport \"" + mod + "/internal/app/daemon\"\n",
 		"internal/core/nested/go.mod":    "module example.com/nested\n",
 		"internal/core/nested/x.go":      "package nested\n\nimport \"os\"\n",
@@ -185,6 +192,40 @@ func TestSyntheticViolationsAreReported(t *testing.T) {
 			strings.HasPrefix(f, "internal/core/nested/") || strings.HasPrefix(f, "_bmad/") ||
 			strings.HasSuffix(f, "_test.go") {
 			t.Errorf("scan included excluded file %s", f)
+		}
+	}
+}
+
+// TestBinaryDependsOnNoTool proves for every release target that the
+// generators, and with them the signing code, stay out of the binary.
+func TestBinaryDependsOnNoTool(t *testing.T) {
+	root := repoRoot(t)
+	mod, err := ModulePath(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{
+		"darwin/amd64", "darwin/arm64", "linux/amd64", "linux/arm64", "windows/amd64", "windows/arm64",
+	} {
+		goos, goarch, _ := strings.Cut(target, "/")
+		cmd := exec.Command("go", "list", "-deps", "./cmd/remotecc")
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Errorf("%s: go list: %v\n%s", target, err, stderr.String())
+			continue
+		}
+		deps := strings.Fields(string(out))
+		if !slices.Contains(deps, mod+"/cmd/remotecc") || !slices.Contains(deps, mod+"/internal/app/cli") {
+			t.Errorf("%s: go list does not list the binary's own packages", target)
+		}
+		for _, d := range deps {
+			if under(d, mod+"/internal/tools") {
+				t.Errorf("%s: cmd/remotecc depends on %s", target, d)
+			}
 		}
 	}
 }

@@ -11,10 +11,11 @@ GOEXE   := $(shell $(GO) env GOEXE)
 TARGETS := darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64
 
 # Files rendered by "go generate" from the result code registry
-# (internal/core/codes). Never edit them by hand.
-GENERATED := docs/contracts/result-codes.md docs/contracts/tui-copy.md docs/contracts/cli-output.schema.json
+# (internal/core/codes) and the manifest types (internal/core/bundle).
+# Never edit them by hand.
+GENERATED := docs/contracts/result-codes.md docs/contracts/tui-copy.md docs/contracts/cli-output.schema.json docs/contracts/bundle-v3.schema.json
 
-.PHONY: build test cross clean check-version generate check-generated
+.PHONY: build test cross clean check-version generate check-generated vectors
 
 check-version:
 	@if [ -z "$(strip $(VERSION))" ]; then \
@@ -44,6 +45,11 @@ check-generated: generate
 		echo "$$status" >&2; \
 		exit 1; \
 	fi
+
+# Replaces every signed test vector with ones signed by new throwaway keys.
+# Not part of "generate": the output is random by design.
+vectors:
+	$(GO) run ./internal/tools/genvectors
 
 cross: check-version
 	@mkdir -p dist

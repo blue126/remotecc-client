@@ -6,8 +6,9 @@ it and must not be edited by hand.
 
 ## Generated
 
-Rendered by `make generate` (`go generate ./...`) from the result code
-registry in `internal/core/codes`:
+Rendered by `make generate` (`go generate ./...`).
+
+From the result code registry in `internal/core/codes`:
 
 - `result-codes.md`: every result code with its meaning, next step and exit
   code, plus the exit code categories. The README refers to this table.
@@ -17,17 +18,34 @@ registry in `internal/core/codes`:
 - `cli-output.schema.json`: JSON Schema (draft 2020-12) of the single JSON
   line every CLI subcommand writes to stdout.
 
-`go test ./...` fails when one of these files differs from the registry, and
+From the manifest types in `internal/core/bundle`:
+
+- `bundle-v3.schema.json`: JSON Schema (draft 2020-12) of the device bundle
+  manifest v3.
+
+`go test ./...` fails when one of these files differs from its Go source, and
 `make check-generated` fails when a regenerated file differs from the
 committed one.
+
+## Written by hand
+
+- `bundle-v3.md`: the device bundle v3 contract: outer and inner files,
+  manifest fields and the order of validation.
+- `signing.md`: minisign signature format and key sets, with a worked sample.
+
+## Test vectors
+
+`testdata/bundle-v3/` holds complete signed device bundles with their expected
+result code and first failing layer. `make vectors` replaces the whole set
+with one signed by new throwaway keys; it is not part of `make generate`,
+because its output is random. The device keys inside the zips are for tests
+only; no signing key is ever written.
 
 ## Planned
 
 Added by later stories:
 
-- `bundle-v3.md` and its generated schema: device bundle manifest v3
 - `releases.md`: release manifest
-- `signing.md`: minisign format and key sets, with signed test vectors
 
 Examples use documentation-reserved addresses only. No employee data, Hub
 addresses or credentials belong in this directory.

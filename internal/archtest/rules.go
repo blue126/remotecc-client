@@ -242,6 +242,15 @@ func checkImport(module, pkgDir, imp string) string {
 		case !internal && !std:
 			return "gencodes must not import third-party modules"
 		}
+
+	case under(pkgDir, "internal/tools/genschema"):
+		// Same reason as gencodes: it depends on the manifest types alone.
+		switch {
+		case internal && target != "internal/core/bundle":
+			return "genschema may import only the standard library and internal/core/bundle"
+		case !internal && !std:
+			return "genschema must not import third-party modules"
+		}
 	}
 
 	// Rules for every package; a layer rule above takes precedence.
