@@ -32,7 +32,7 @@
 | | `internal/core/control` | 换行 JSON 控制协议与白名单 |
 | | `internal/core/verify` | TLS 指纹、ssh 主机密钥检查 |
 | | `internal/core/{codes,state,paths}` | 结果码注册表、安装目录状态、路径表 |
-| 端口 | `internal/port` | 15 个接口，每个在 `port/fake` 有假实现 |
+| 端口 | `internal/port` | 16 个接口，每个在 `port/fake` 有假实现 |
 | 适配器 | `internal/platform/{darwin,linux,windows}` | 端口的平台实现 |
 
 ## 平台差异
