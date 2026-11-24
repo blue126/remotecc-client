@@ -338,19 +338,30 @@ func TestOnlyPathsSpellsTheEndpoint(t *testing.T) {
 	if !slices.ContainsFunc(endpointParts, func(part string) bool { return strings.Contains(low, part) }) {
 		t.Errorf("the check does not know %q", low)
 	}
-	// The other endpoints are in the same package.
+	// The other endpoints are in a table of the same package.
+	endpoints := 0
 	for _, f := range parseDir(t, filepath.Join(root, filepath.FromSlash(pathsPkg))) {
 		ast.Inspect(f, func(n ast.Node) bool {
-			if kv, ok := n.(*ast.KeyValueExpr); ok {
-				if s, ok := constantString(kv.Value); ok && strings.Contains(s, "remotecc") {
+			table, ok := n.(*ast.ValueSpec)
+			if !ok || len(table.Names) != 1 || table.Names[0].Name != "controlEndpoints" {
+				return true
+			}
+			ast.Inspect(table, func(n ast.Node) bool {
+				if kv, ok := n.(*ast.KeyValueExpr); ok {
+					s, ok := constantString(kv.Value)
 					low := strings.ToLower(s)
-					if !slices.ContainsFunc(endpointParts, func(part string) bool { return strings.Contains(low, part) }) {
+					if !ok || !slices.ContainsFunc(endpointParts, func(part string) bool { return strings.Contains(low, part) }) {
 						t.Errorf("the check does not know %q", s)
 					}
+					endpoints++
 				}
-			}
-			return true
+				return true
+			})
+			return false
 		})
+	}
+	if endpoints != 3 {
+		t.Errorf("%d endpoints found, want 3", endpoints)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"net/netip"
+	"reflect"
 	"testing"
 	"time"
 
@@ -305,5 +306,92 @@ func TestNetEventsReentrantHandler(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("deadlock: re-entrant handler did not finish")
+	}
+}
+
+func TestPrivFSRecordsAndFails(t *testing.T) {
+	f := NewPrivFS()
+	if err := f.MkdirAll("/d", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("old")
+	if err := f.WriteFileAtomic("/d/f", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	copy(data, "xxx")
+	want := []PrivFSCall{
+		{Op: "MkdirAll", Path: "/d", Perm: 0o700},
+		{Op: "WriteFileAtomic", Path: "/d/f", Data: []byte("old"), Perm: 0o600},
+	}
+	got := f.Writes()
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("writes %+v", got)
+	}
+	// The snapshot is the caller's own.
+	got[0].Path, got[1].Data[0] = "", 'x'
+	if got := f.Writes(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("writes %+v", got)
+	}
+
+	content := func(path string) string {
+		t.Helper()
+		data, err := f.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	if err := f.WriteFileAtomic("/d/g", []byte("other"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bad := errors.New("bad")
+	f.FailWrite("/d/./f", bad, false) // the same file, spelled differently
+	if err := f.WriteFileAtomic("/d/f", []byte("new"), 0o600); err != bad || content("/d/f") != "old" {
+		t.Errorf("not replaced: %v, %q", err, content("/d/f"))
+	}
+	f.FailWrite("/d/f", bad, true)
+	if err := f.WriteFileAtomic("/d/f", []byte("new"), 0o600); err != bad || content("/d/f") != "new" {
+		t.Errorf("replaced: %v, %q", err, content("/d/f"))
+	}
+	if err := f.WriteFileAtomic("/d/g", []byte("more"), 0o600); err != nil || content("/d/g") != "more" {
+		t.Errorf("other path: %v", err)
+	}
+	f.FailWrite("/d/f", nil, false)
+	if err := f.WriteFileAtomic("/d/f", []byte("last"), 0o600); err != nil {
+		t.Errorf("after the failure: %v", err)
+	}
+	if n := len(f.Writes()); n != 7 {
+		t.Errorf("%d writes recorded, want 7 with the failed ones", n)
+	}
+
+	f.FailRead("/d/f", bad)
+	if _, err := f.ReadFile("/d/f"); err != bad {
+		t.Errorf("read: %v", err)
+	}
+	if content("/d/g") != "more" {
+		t.Error("another path is affected")
+	}
+	f.FailRead("/d/f", nil)
+	before := len(f.Reads())
+	if content("/d/f") != "last" {
+		t.Error("the content changed")
+	}
+	if _, err := f.ReadDir("/d"); err != nil {
+		t.Error(err)
+	}
+	if _, err := f.Lstat("/d/f"); err != nil {
+		t.Error(err)
+	}
+	reads := f.Reads()[before:]
+	if !reflect.DeepEqual(reads, []PrivFSCall{{Op: "ReadFile", Path: "/d/f"}, {Op: "ReadDir", Path: "/d"}, {Op: "Lstat", Path: "/d/f"}}) {
+		t.Errorf("reads %+v", reads)
+	}
+
+	f.Err = bad
+	if err := f.Remove("/d/f"); err != bad {
+		t.Errorf("Remove: %v", err)
+	}
+	if w := f.Writes(); w[len(w)-1].Op != "Remove" {
+		t.Error("a refused call is not recorded")
 	}
 }

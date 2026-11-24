@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,6 +23,15 @@ const (
 	bundlePkg = "internal/core/bundle"
 	trustPkg  = "internal/core/trust"
 )
+
+// statePkg reads and writes the state files.
+const statePkg = "internal/core/state"
+
+// stateImporters are the only packages that may import statePkg: who may
+// write state, and what is derived from its types.
+var stateImporters = []string{
+	"internal/app/daemon", "internal/app/install", "internal/core/update", "internal/tools/genschema", "test/e2e",
+}
 
 // The user-space network stack, which must not ship in the binary.
 const (
@@ -270,8 +280,8 @@ func checkImport(module, pkgDir, imp string) string {
 		// Only its direct imports are limited: core/bundle itself imports
 		// other core packages, and those have to build too.
 		switch {
-		case internal && target != "internal/core/bundle":
-			return "genschema may import only the standard library and internal/core/bundle"
+		case internal && target != bundlePkg && target != statePkg:
+			return "genschema may import only the standard library, internal/core/bundle and internal/core/state"
 		case !internal && !std:
 			return "genschema must not import third-party modules"
 		}
@@ -285,6 +295,9 @@ func checkImport(module, pkgDir, imp string) string {
 	case internal && under(target, "internal/platform") &&
 		!under(pkgDir, "internal/app") && !under(pkgDir, "internal/platform"):
 		return "only internal/app may import platform packages"
+	case internal && under(target, statePkg) && !under(pkgDir, statePkg) &&
+		!slices.ContainsFunc(stateImporters, func(dir string) bool { return under(pkgDir, dir) }):
+		return "only app/daemon, app/install, core/update, genschema and test/e2e may import core/state (others go through the control channel)"
 	case isNetstack(imp) && !under(pkgDir, "test/e2e"):
 		return "only tests and test/e2e may import the user-space network stack (it must not ship in the binary)"
 	}

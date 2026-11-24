@@ -111,8 +111,8 @@ type hooks struct {
 
 // NewServer returns a server for cfg, or ErrEmployee.
 func NewServer(cfg Config) (*Server, error) {
-	if err := validateEmployee(cfg.Employee); err != nil {
-		return nil, err
+	if !cfg.Employee.WellFormed() {
+		return nil, ErrEmployee
 	}
 	return &Server{cfg: cfg}, nil
 }

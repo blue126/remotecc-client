@@ -1,0 +1,108 @@
+package paths
+
+import (
+	"errors"
+	"io/fs"
+	"path"
+	"runtime"
+	"strings"
+)
+
+// ErrRoots reports a root directory that is empty or not absolute.
+var ErrRoots = errors.New("paths: a root directory is not an absolute path")
+
+// Roots are the directories everything remotecc installs is in.
+type Roots struct {
+	// Program holds what is executed.
+	Program string
+	// Data holds state, the private key and logs.
+	Data string
+}
+
+// defaultRoots are the fixed roots per operating system. On Windows they
+// depend on the installation, and its adapter finds them.
+var defaultRoots = map[string]Roots{
+	"darwin": {Program: "/Library/Application Support/remotecc", Data: "/Library/Application Support/remotecc"},
+	"linux":  {Program: "/opt/remotecc", Data: "/opt/remotecc"},
+}
+
+// DefaultRoots returns the roots that are constants of the operating system.
+// It returns false when they are not known, as on Windows.
+func DefaultRoots() (Roots, bool) { return defaultRootsOf(runtime.GOOS) }
+
+func defaultRootsOf(goos string) (Roots, bool) {
+	r, ok := defaultRoots[goos]
+	return r, ok
+}
+
+// File is the place of a file and the mode it is created with. On Windows
+// the adapter maps the mode to a security descriptor.
+type File struct {
+	Path string
+	Mode fs.FileMode
+}
+
+// StateFileSet is every state file of the data root.
+type StateFileSet struct {
+	// State is state.json.
+	State File
+	// AntiRollback is antirollback.json, which uninstall keeps.
+	AntiRollback File
+	// Device is device.json.
+	Device File
+	// WGKey is the WireGuard private key.
+	WGKey File
+}
+
+const privateMode fs.FileMode = 0o600
+
+// StateFiles returns the state files below roots, or ErrRoots.
+func StateFiles(roots Roots) (StateFileSet, error) { return stateFiles(runtime.GOOS, roots) }
+
+func stateFiles(goos string, roots Roots) (StateFileSet, error) {
+	if !isAbs(goos, roots.Program) || !isAbs(goos, roots.Data) {
+		return StateFileSet{}, ErrRoots
+	}
+	file := func(name string) File {
+		if goos == "windows" {
+			return File{Path: strings.TrimRight(roots.Data, `\/`) + `\` + name, Mode: privateMode}
+		}
+		return File{Path: path.Join(roots.Data, name), Mode: privateMode}
+	}
+	return StateFileSet{
+		State:        file("state.json"),
+		AntiRollback: file("antirollback.json"),
+		Device:       file("device.json"),
+		WGKey:        file("wg.key"),
+	}, nil
+}
+
+func isAbs(goos, p string) bool {
+	if goos == "windows" {
+		return IsWindowsAbs(p)
+	}
+	return strings.HasPrefix(p, "/")
+}
+
+// IsWindowsAbs reports whether p is an absolute Windows path: one that
+// starts with a drive and a separator, or a UNC path of a server and a share.
+// Device paths such as \\?\ and \\.\ are neither. The answer is the same on
+// every operating system.
+func IsWindowsAbs(p string) bool {
+	isSep := func(c byte) bool { return c == '\\' || c == '/' }
+	if len(p) < 3 {
+		return false
+	}
+	if c := p[0] | 0x20; 'a' <= c && c <= 'z' {
+		return p[1] == ':' && isSep(p[2])
+	}
+	if !isSep(p[0]) || !isSep(p[1]) {
+		return false
+	}
+	i := strings.IndexAny(p[2:], `\/`)
+	if i < 0 {
+		return false
+	}
+	server, share := p[2:2+i], p[2+i+1:]
+	return server != "" && server != "." && server != "?" && share != "" && !isSep(share[0])
+}

@@ -1,7 +1,9 @@
 package fake
 
 import (
+	"bytes"
 	"io/fs"
+	"slices"
 	"sync"
 
 	"github.com/blue126/remotecc-client/internal/port"
@@ -9,12 +11,36 @@ import (
 
 var _ port.PrivFS = (*PrivFS)(nil)
 
-// PrivFS is an in-memory port.PrivFS. The zero value is ready to use.
+// PrivFS is an in-memory port.PrivFS that records its calls. The zero value
+// is ready to use.
 type PrivFS struct {
 	once sync.Once
 	fs   *memFS
 	// Err, when set, is returned by every method.
 	Err error
+
+	mu         sync.Mutex
+	reads      []PrivFSCall
+	writes     []PrivFSCall
+	readErrs   map[string]error
+	writeFails map[string]writeFailure
+}
+
+// PrivFSCall is one call of a PrivFS, whether it succeeded or not.
+type PrivFSCall struct {
+	// Op is the name of the method.
+	Op string
+	// Path is the path as it was given.
+	Path string
+	// Data is what WriteFileAtomic was given.
+	Data []byte
+	// Perm is what WriteFileAtomic or MkdirAll was given.
+	Perm fs.FileMode
+}
+
+type writeFailure struct {
+	err      error
+	replaced bool
 }
 
 // NewPrivFS returns an empty file tree containing only "/". The zero value
@@ -26,50 +52,127 @@ func (f *PrivFS) mem() *memFS {
 	return f.fs
 }
 
+// Reads returns the calls of ReadFile, ReadDir and Lstat so far.
+func (f *PrivFS) Reads() []PrivFSCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.reads)
+}
+
+// Writes returns the calls of WriteFileAtomic, MkdirAll and Remove so far.
+func (f *PrivFS) Writes() []PrivFSCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := slices.Clone(f.writes)
+	for i := range out {
+		out[i].Data = bytes.Clone(out[i].Data)
+	}
+	return out
+}
+
+// FailRead makes ReadFile of path return err. A nil err ends that.
+func (f *PrivFS) FailRead(path string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.readErrs == nil {
+		f.readErrs = map[string]error{}
+	}
+	f.readErrs[cleanKey(path)] = err
+}
+
+// FailWrite makes WriteFileAtomic to path return err: without any effect, or
+// when replaced is set after it has replaced the file. A nil err ends that.
+func (f *PrivFS) FailWrite(path string, err error, replaced bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.writeFails == nil {
+		f.writeFails = map[string]writeFailure{}
+	}
+	f.writeFails[cleanKey(path)] = writeFailure{err: err, replaced: replaced}
+}
+
+// cleanKey is the form of p that errors are registered under.
+func cleanKey(p string) string {
+	if c, err := clean("", p); err == nil {
+		return c
+	}
+	return p
+}
+
+func (f *PrivFS) read(op, path string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reads = append(f.reads, PrivFSCall{Op: op, Path: path})
+	return f.Err
+}
+
+func (f *PrivFS) write(c PrivFSCall) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c.Data = bytes.Clone(c.Data)
+	f.writes = append(f.writes, c)
+	return f.Err
+}
+
 // ReadFile implements port.PrivFS.
 func (f *PrivFS) ReadFile(path string) ([]byte, error) {
-	if f.Err != nil {
-		return nil, f.Err
+	if err := f.read("ReadFile", path); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	err := f.readErrs[cleanKey(path)]
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
 	}
 	return f.mem().readFile(path)
 }
 
 // WriteFileAtomic implements port.PrivFS.
 func (f *PrivFS) WriteFileAtomic(path string, data []byte, perm fs.FileMode) error {
-	if f.Err != nil {
-		return f.Err
+	if err := f.write(PrivFSCall{Op: "WriteFileAtomic", Path: path, Data: data, Perm: perm}); err != nil {
+		return err
 	}
-	return f.mem().writeFileAtomic(path, data, perm)
+	f.mu.Lock()
+	fail := f.writeFails[cleanKey(path)]
+	f.mu.Unlock()
+	if fail.err != nil && !fail.replaced {
+		return fail.err
+	}
+	if err := f.mem().writeFileAtomic(path, data, perm); err != nil {
+		return err
+	}
+	return fail.err
 }
 
 // MkdirAll implements port.PrivFS.
 func (f *PrivFS) MkdirAll(path string, perm fs.FileMode) error {
-	if f.Err != nil {
-		return f.Err
+	if err := f.write(PrivFSCall{Op: "MkdirAll", Path: path, Perm: perm}); err != nil {
+		return err
 	}
 	return f.mem().mkdirAll(path, perm)
 }
 
 // ReadDir implements port.PrivFS.
 func (f *PrivFS) ReadDir(path string) ([]fs.DirEntry, error) {
-	if f.Err != nil {
-		return nil, f.Err
+	if err := f.read("ReadDir", path); err != nil {
+		return nil, err
 	}
 	return f.mem().readDir(path)
 }
 
 // Remove implements port.PrivFS.
 func (f *PrivFS) Remove(path string) error {
-	if f.Err != nil {
-		return f.Err
+	if err := f.write(PrivFSCall{Op: "Remove", Path: path}); err != nil {
+		return err
 	}
 	return f.mem().remove(path)
 }
 
 // Lstat implements port.PrivFS.
 func (f *PrivFS) Lstat(path string) (fs.FileInfo, error) {
-	if f.Err != nil {
-		return nil, f.Err
+	if err := f.read("Lstat", path); err != nil {
+		return nil, err
 	}
 	return f.mem().lstat(path)
 }

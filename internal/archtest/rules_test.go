@@ -144,6 +144,19 @@ func TestSyntheticViolationsAreReported(t *testing.T) {
 	bad("internal/tools/genschema/codes.go", "main", "", mod+"/internal/core/codes", "genschema may import only")
 	bad("internal/tools/genschema/third.go", "main", "", "github.com/other/lib", "genschema must not import third-party")
 
+	// core/state
+	const stateReason = "may import core/state"
+	bad("internal/app/cli/state.go", "cli", "", mod+"/internal/core/state", stateReason)
+	bad("internal/app/tui/state_windows.go", "tui", "st", mod+"/internal/core/state", stateReason)
+	bad("internal/app/daemonize/state.go", "daemonize", "", mod+"/internal/core/state", stateReason)
+	bad("internal/core/control/state.go", "control", ".", mod+"/internal/core/state", stateReason)
+	bad("internal/core/verify/state.go", "verify", "", mod+"/internal/core/state/sub", stateReason)
+	bad("internal/tools/genvectors/state.go", "main", "_", mod+"/internal/core/state", stateReason)
+	bad("internal/tools/gencodes/state.go", "main", "", mod+"/internal/core/state", "gencodes may import only")
+	bad("internal/tools/genschema/state.go", "main", "", mod+"/internal/core/state/sub", "genschema may import only")
+	bad("internal/platform/darwin/state.go", "darwin", "", mod+"/internal/core/state", "platform must not import internal/core")
+	bad("cmd/remotecc/state.go", "main", "", mod+"/internal/core/state", "cmd may import only")
+
 	// the user-space network stack
 	const netstackReason = "only tests and test/e2e may import the user-space network stack"
 	bad("internal/core/tunnel/net.go", "tunnel", "", "golang.zx2c4.com/wireguard/tun/netstack", netstackReason)
@@ -168,7 +181,16 @@ func TestSyntheticViolationsAreReported(t *testing.T) {
 		"internal/core/tunnel/ok_test.go": "package tunnel\n\nimport (\n\t\"golang.zx2c4.com/wireguard/tun/netstack\"\n\t\"gvisor.dev/gvisor/pkg/tcpip\"\n)\n",
 		"test/e2e/fakehub/ok.go":          "package fakehub\n\nimport (\n\t\"golang.zx2c4.com/wireguard/tun/netstack\"\n\t\"gvisor.dev/gvisor/pkg/tcpip\"\n)\n",
 		"internal/tools/gencodes/ok.go":   "package main\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/core/codes\"\n)\n",
-		"internal/tools/genschema/ok.go":  "package main\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/core/bundle\"\n)\n",
+		"internal/tools/genschema/ok.go":  "package main\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/core/bundle\"\n\t\"" + mod + "/internal/core/state\"\n)\n",
+		"internal/app/daemon/state.go":    "package daemon\n\nimport \"" + mod + "/internal/core/state\"\n",
+		"internal/app/daemon/sub/st.go":   "package sub\n\nimport \"" + mod + "/internal/core/state\"\n",
+		"internal/app/install/state.go":   "package install\n\nimport \"" + mod + "/internal/core/state\"\n",
+		"internal/core/update/state.go":   "package update\n\nimport \"" + mod + "/internal/core/state\"\n",
+		"internal/core/state/sub/st.go":   "package sub\n\nimport \"" + mod + "/internal/core/state\"\n",
+		"internal/core/stateless/ok.go":   "package stateless\n",
+		"internal/app/cli/stateless.go":   "package cli\n\nimport \"" + mod + "/internal/core/stateless\"\n",
+		"internal/app/cli/state_test.go":  "package cli\n\nimport \"" + mod + "/internal/core/state\"\n",
+		"test/e2e/state.go":               "package e2e\n\nimport \"" + mod + "/internal/core/state\"\n",
 		"prototype/main.go":               "package main\n\nimport \"" + mod + "/internal/app/daemon\"\n",
 		"internal/core/nested/go.mod":     "module example.com/nested\n",
 		"internal/core/nested/x.go":       "package nested\n\nimport \"os\"\n",

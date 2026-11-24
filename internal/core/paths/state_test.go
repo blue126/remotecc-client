@@ -1,0 +1,113 @@
+package paths
+
+import (
+	"errors"
+	"runtime"
+	"testing"
+)
+
+func TestDefaultRoots(t *testing.T) {
+	for goos, want := range map[string]Roots{
+		"darwin": {"/Library/Application Support/remotecc", "/Library/Application Support/remotecc"},
+		"linux":  {"/opt/remotecc", "/opt/remotecc"},
+	} {
+		got, ok := defaultRootsOf(goos)
+		if !ok || got != want {
+			t.Errorf("%s: %+v, %v", goos, got, ok)
+		}
+		if _, err := stateFiles(goos, got); err != nil {
+			t.Errorf("%s: %v", goos, err)
+		}
+	}
+	for _, goos := range []string{"windows", "plan9"} {
+		if got, ok := defaultRootsOf(goos); ok || got != (Roots{}) {
+			t.Errorf("%s: %+v, %v", goos, got, ok)
+		}
+	}
+}
+
+func TestStateFiles(t *testing.T) {
+	for _, tc := range []struct {
+		goos  string
+		roots Roots
+		dir   string
+	}{
+		{"darwin", Roots{"/p", "/d"}, "/d/"},
+		{"linux", Roots{"/p", "/d/"}, "/d/"},
+		{"linux", Roots{"/", "/"}, "/"},
+		{"windows", Roots{`C:\Program Files\remotecc`, `D:\ProgramData\remotecc`}, `D:\ProgramData\remotecc\`},
+		{"windows", Roots{`C:\p`, `d:/data/`}, `d:/data\`},
+		{"windows", Roots{`C:\`, `C:\`}, `C:\`},
+		{"windows", Roots{`\\srv\share`, `\\srv\share\d`}, `\\srv\share\d\`},
+	} {
+		got, err := stateFiles(tc.goos, tc.roots)
+		want := StateFileSet{
+			State:        File{tc.dir + "state.json", 0o600},
+			AntiRollback: File{tc.dir + "antirollback.json", 0o600},
+			Device:       File{tc.dir + "device.json", 0o600},
+			WGKey:        File{tc.dir + "wg.key", 0o600},
+		}
+		if err != nil || got != want {
+			t.Errorf("%s %+v: %+v, %v", tc.goos, tc.roots, got, err)
+		}
+	}
+}
+
+func TestStateFilesRefusesRoots(t *testing.T) {
+	good := map[string]string{"darwin": "/r", "linux": "/r", "windows": `C:\r`}
+	bad := map[string][]string{
+		"darwin":  {"", ".", "r", "./r", "../r", `C:\r`, `\r`, " /r"},
+		"linux":   {"", ".", "r", "./r", "../r", `C:\r`, `\r`, " /r"},
+		"windows": {"", ".", "r", `.\r`, `..\r`, "/r", `\r`, "C:", "C:r", `1:\r`, `\\`, `\\srv`, `\\srv\`, `\\\share`, `\\srv\\share`, `\\.\C:\r`, `\\?\C:\r`},
+	}
+	for goos, list := range bad {
+		for _, root := range list {
+			for _, roots := range []Roots{{Program: good[goos], Data: root}, {Program: root, Data: good[goos]}} {
+				if got, err := stateFiles(goos, roots); !errors.Is(err, ErrRoots) || got != (StateFileSet{}) {
+					t.Errorf("%s: %+v: %+v, %v", goos, roots, got, err)
+				}
+			}
+		}
+	}
+}
+
+func TestStateFilesIgnoreTheEnvironment(t *testing.T) {
+	fixed := Roots{"/p", "/d"}
+	if runtime.GOOS == "windows" {
+		fixed = Roots{`C:\p`, `D:\d`}
+	}
+	type answer struct {
+		roots         Roots
+		ok            bool
+		files, others StateFileSet
+	}
+	ask := func() answer {
+		var a answer
+		a.roots, a.ok = DefaultRoots()
+		if a.ok {
+			var err error
+			if a.files, err = StateFiles(a.roots); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var err error
+		if a.others, err = StateFiles(fixed); err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	want := ask()
+	for _, name := range []string{
+		"HOME", "USERPROFILE", "ProgramFiles", "ProgramData", "ProgramW6432", "SystemDrive", "ALLUSERSPROFILE",
+		"APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "PATH", "TMPDIR", "PWD",
+	} {
+		for _, value := range []string{"", "/elsewhere", `E:\elsewhere`} {
+			t.Run(name+"="+value, func(t *testing.T) {
+				t.Setenv(name, value)
+				if got := ask(); got != want {
+					t.Errorf("%+v, want %+v", got, want)
+				}
+			})
+		}
+	}
+}
