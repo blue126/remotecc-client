@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strings"
@@ -365,47 +366,154 @@ func TestStdoutWriteFailure(t *testing.T) {
 	}
 }
 
-func TestSubcommandPanic(t *testing.T) {
+// leaks returns what out, of either stream, gives away of a failure: secret
+// material, the text of a panic or an error, the name of a type, a stack.
+func leaks(out string) []string {
+	var found []string
+	for _, s := range []string{
+		secretMarker, "leaky", "cli.", "json: ", "runtime error", "interface conversion", "unsupported",
+		"func()", "chan int", "nil map", "0x", "goroutine ", ".go:", "MarshalJSON",
+	} {
+		if strings.Contains(out, s) {
+			found = append(found, s)
+		}
+	}
+	return found
+}
+
+// leakyError is an error whose text and value show secret material.
+type leakyError struct{ key string }
+
+func (e leakyError) Error() string { return "cannot read " + e.key }
+
+// leakyField is a field value whose JSON encoding panics with v, or fails.
+type leakyField struct{ v any }
+
+func (f leakyField) MarshalJSON() ([]byte, error) {
+	if err, ok := f.v.(error); ok {
+		return nil, err
+	}
+	panic(f.v)
+}
+
+func TestFailuresDoNotLeak(t *testing.T) {
 	schema := loadSchema(t)
-	const panicValue = "boom-from-test"
-	cmds := []Command{{
-		Name: "explode", Summary: "panics",
-		Run: func(Deps, []string) Result { panic(panicValue) },
-	}}
-	deps := Deps{Version: secretMarker}
-	stdout, stderr, exit := runCLI(cmds, deps, "explode")
-	assertContract(t, schema, stdout, stderr, exit, codes.InternalError)
-	if exit != 1 {
-		t.Errorf("exit code = %d, want 1", exit)
+	const (
+		panicked     = "remotecc: panic\n"
+		rejected     = "remotecc: subcommand result rejected: field cannot be encoded as JSON\n"
+		collides     = "remotecc: subcommand result rejected: field collides with the output envelope\n"
+		unregistered = "remotecc: subcommand returned an unregistered result code\n"
+	)
+	panics := func(f func()) func(Deps, []string) Result {
+		return func(Deps, []string) Result { f(); return Result{Code: codes.OK} }
 	}
-	if stdout != `{"schema_version":1,"code":"INTERNAL_ERROR"}`+"\n" {
-		t.Errorf("stdout = %q", stdout)
+	returns := func(name string, v any) func(Deps, []string) Result {
+		return func(Deps, []string) Result {
+			return Result{Code: codes.OK, Fields: map[string]any{name: v}, Detail: secretMarker}
+		}
 	}
-	if !strings.Contains(stderr, panicValue) {
-		t.Errorf("stderr lacks the panic value: %q", stderr)
-	}
-	if strings.Contains(stderr, secretMarker) || strings.Contains(stderr, "goroutine ") {
-		t.Errorf("stderr shows more than the panic value: %q", stderr)
+	for name, tc := range map[string]struct {
+		run    func(Deps, []string) Result
+		detail string
+	}{
+		"panic, string": {panics(func() { panic(secretMarker) }), "remotecc: panic in x\n"},
+		"panic, error":  {panics(func() { panic(leakyError{secretMarker}) }), "remotecc: panic in x\n"},
+		"panic, struct": {panics(func() { panic(leakyField{secretMarker}) }), "remotecc: panic in x\n"},
+		"panic, nil":    {panics(func() { panic(nil) }), "remotecc: panic in x\n"},
+		"panic, conversion": {panics(func() {
+			var v any = leakyError{secretMarker}
+			_ = v.(fmt.Stringer)
+		}), "remotecc: panic in x\n"},
+		"panic, nil map": {panics(func() { var m map[string]string; m[secretMarker] = "" }), "remotecc: panic in x\n"},
+
+		"MarshalJSON panics, string": {returns("f", leakyField{secretMarker}), panicked},
+		"MarshalJSON panics, struct": {returns(secretMarker, leakyField{leakyField{secretMarker}}), panicked},
+		"MarshalJSON panics, nested": {returns(secretMarker, map[string]any{secretMarker: []any{leakyField{secretMarker}}}), panicked},
+
+		"MarshalJSON fails":   {returns(secretMarker, leakyField{leakyError{secretMarker}}), rejected},
+		"MarshalJSON, syntax": {returns(secretMarker, json.RawMessage(secretMarker)), rejected},
+		"func":                {returns(secretMarker, func() {}), rejected},
+		"chan":                {returns(secretMarker, struct{ F chan int }{}), rejected},
+		"number":              {returns(secretMarker, json.Number(secretMarker)), rejected},
+		"map key":             {returns(secretMarker, map[leakyField]string{{secretMarker}: secretMarker}), rejected},
+		"reserved field":      {returns("Code", secretMarker), collides},
+
+		"unregistered code": {func(Deps, []string) Result {
+			return Result{Code: secretMarker, Detail: secretMarker, Fields: map[string]any{secretMarker: secretMarker}}
+		}, unregistered},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cmds := []Command{{Name: "x", Summary: "s", Run: tc.run}}
+			stdout, stderr, exit := runCLI(cmds, Deps{Version: secretMarker}, "x")
+			assertContract(t, schema, stdout, stderr, exit, codes.InternalError)
+			if stdout != `{"schema_version":1,"code":"INTERNAL_ERROR"}`+"\n" || exit != 1 {
+				t.Errorf("stdout = %q, exit = %d", stdout, exit)
+			}
+			if want := tc.detail + explanation(codes.InternalError); stderr != want {
+				t.Errorf("stderr = %q, want %q", stderr, want)
+			}
+			if l := leaks(stdout + stderr); l != nil {
+				t.Errorf("leaked %q", l)
+			}
+
+			// The same when stdout cannot be written to.
+			var errOut bytes.Buffer
+			if exit := run(cmds, []string{"x"}, &failingWriter{}, &errOut, Deps{Version: secretMarker}); exit != 1 {
+				t.Errorf("stdout fails: exit = %d", exit)
+			}
+			if l := leaks(errOut.String()); l != nil {
+				t.Errorf("stdout fails: leaked %q", l)
+			}
+		})
 	}
 }
 
-// panickyField is a field value whose JSON encoding panics.
-type panickyField struct{}
-
-func (panickyField) MarshalJSON() ([]byte, error) { panic("marshal-boom") }
-
-func TestPanicWhileEncodingBecomesInternalError(t *testing.T) {
-	schema := loadSchema(t)
-	cmds := []Command{{Name: "x", Summary: "s", Run: func(Deps, []string) Result {
-		return Result{Code: codes.OK, Fields: map[string]any{"f": panickyField{}}}
-	}}}
-	stdout, stderr, exit := runCLI(cmds, fixtureDeps(), "x")
-	assertContract(t, schema, stdout, stderr, exit, codes.InternalError)
-	if stdout != `{"schema_version":1,"code":"INTERNAL_ERROR"}`+"\n" || exit != 1 {
-		t.Errorf("stdout = %q, exit = %d", stdout, exit)
+// TestLeaksAreFound proves that the check above is not vacuous: it finds each
+// text that a failure could give away.
+func TestLeaksAreFound(t *testing.T) {
+	recovered := func(f func()) (v any) {
+		defer func() { v = recover() }()
+		f()
+		return nil
 	}
-	if !strings.Contains(stderr, "marshal-boom") || strings.Contains(stderr, "goroutine ") {
-		t.Errorf("stderr = %q, want the panic value and no stack trace", stderr)
+	encoding := func(v any) error {
+		_, err := json.Marshal(v)
+		return err
+	}
+	for name, text := range map[string]string{
+		"secret":          fmt.Sprint(recovered(func() { panic(secretMarker) })),
+		"struct":          fmt.Sprintf("%v", leakyField{secretMarker}),
+		"type of a value": fmt.Sprintf("%T", leakyField{}),
+		"conversion":      fmt.Sprint(recovered(func() { var v any = 1; _ = v.(fmt.Stringer) })),
+		"nil map":         fmt.Sprint(recovered(func() { var m map[string]string; m["a"] = "" })),
+		"index":           fmt.Sprint(recovered(func() { var a []int; _ = a[len(os.Args)] })),
+		"func":            encoding(func() {}).Error(),
+		"chan":            encoding(make(chan int)).Error(),
+		"MarshalJSON":     encoding(leakyField{errors.New("no")}).Error(),
+		"field name":      fmt.Sprintf("field %q cannot be encoded as JSON", secretMarker),
+		"pointer":         fmt.Sprintf("%v", new(int)),
+		"stack":           string(debug.Stack()),
+	} {
+		if leaks("remotecc: "+text+"\n"+explanation(codes.InternalError)) == nil {
+			t.Errorf("%s: not found in %q", name, text)
+		}
+	}
+	if l := leaks(explanation(codes.InternalError)); l != nil {
+		t.Errorf("%q found in the explanation", l)
+	}
+
+	// The former texts, through the real exit.
+	for name, detail := range map[string]string{
+		"value": fmt.Sprintf("panic in x: %v", secretMarker),
+		"field": fmt.Sprintf("subcommand result rejected: field %q cannot be encoded as JSON", secretMarker),
+		"code":  fmt.Sprintf("subcommand returned unregistered result code %q", secretMarker),
+	} {
+		cmds := []Command{{Name: "x", Summary: "s", Run: func(Deps, []string) Result {
+			return Result{Code: codes.InternalError, Detail: detail}
+		}}}
+		if stdout, stderr, _ := runCLI(cmds, Deps{}, "x"); leaks(stdout+stderr) == nil {
+			t.Errorf("%s: not found in %q", name, stderr)
+		}
 	}
 }
 

@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"go/ast"
 	"go/parser"
@@ -277,9 +276,9 @@ func TestIdleLimit(t *testing.T) {
 // TestIdleTimeStartsAfterTheResponse also counts handling out.
 func TestIdleTimeStartsAfterTheResponse(t *testing.T) {
 	b := newBlocker()
-	h := start(t, options{handlers: map[string]Handler{"block": b.handle}})
+	h := start(t, options{handlers: map[string]Handler{CmdUp: Handle(b.handle)}})
 	c := h.connect()
-	c.send(`{"id":"1","cmd":"block"}` + "\n")
+	c.send(`{"id":"1","cmd":"up"}` + "\n")
 	c.await(phaseHandle, 1)
 	h.clock.Advance(idleTimeout + time.Minute)
 	close(b.release)
@@ -327,14 +326,14 @@ func TestRequestLimit(t *testing.T) {
 	causes := make(chan error, 1)
 	b := newBlocker()
 	h := start(t, options{handlers: map[string]Handler{
-		"wait": func(ctx context.Context, _ json.RawMessage) (Result, error) {
+		CmdDown: Handle(func(ctx context.Context, _ NoArgs) (Result, error) {
 			<-ctx.Done()
 			causes <- context.Cause(ctx)
 			return Result{}, ctx.Err()
-		},
-		"block": b.handle,
+		}),
+		CmdUp: Handle(b.handle),
 	}})
-	for _, cmd := range []string{"wait", "block"} {
+	for _, cmd := range []string{CmdDown, CmdUp} {
 		c := h.connect()
 		c.send(`{"id":"1","cmd":"` + cmd + `"}` + "\n")
 		c.await(phaseHandle, 1)
@@ -342,7 +341,7 @@ func TestRequestLimit(t *testing.T) {
 		if len(causes) != 0 {
 			t.Error("cancelled too early")
 		}
-		if cmd == "block" {
+		if cmd == CmdUp {
 			close(b.release)
 			c.expect(`{"id":"1","code":"OK","data":null,"next":null}`)
 			continue
@@ -358,11 +357,11 @@ func TestRequestLimit(t *testing.T) {
 
 func TestHandlersGiveTheirSlotBack(t *testing.T) {
 	b := newBlocker()
-	h := start(t, options{handlers: map[string]Handler{"block": b.handle}})
+	h := start(t, options{handlers: map[string]Handler{CmdUp: Handle(b.handle)}})
 	var clients []*client
 	for range maxSessions {
 		c := h.connect()
-		c.send(`{"id":"1","cmd":"block"}` + "\n")
+		c.send(`{"id":"1","cmd":"up"}` + "\n")
 		c.await(phaseHandle, 1)
 		_ = c.Close()
 		clients = append(clients, c)
@@ -469,10 +468,10 @@ func TestAcceptGivesUp(t *testing.T) {
 			}
 			return fake.PeerOf(c)
 		},
-		handlers: map[string]Handler{"block": newBlocker().handle},
+		handlers: map[string]Handler{CmdUp: Handle(newBlocker().handle)},
 	})
 	idle, handling, identifying := h.connect(), h.connect(), h.dial(root)
-	handling.send(`{"id":"1","cmd":"block"}` + "\n")
+	handling.send(`{"id":"1","cmd":"up"}` + "\n")
 	handling.await(phaseHandle, 1)
 	identifying.await(phaseIdentify, 1)
 	for i := range maxAcceptFailures - 1 {
@@ -546,7 +545,7 @@ func TestStop(t *testing.T) {
 		},
 		"handling": func(h *harness) *client {
 			c := h.connect()
-			c.send(`{"id":"1","cmd":"block"}` + "\n" + statusReq + "\n")
+			c.send(`{"id":"1","cmd":"up"}` + "\n" + statusReq + "\n")
 			c.await(phaseHandle, 1)
 			return c
 		},
@@ -573,7 +572,7 @@ func TestStop(t *testing.T) {
 				}
 				return fake.PeerOf(c)
 			},
-			handlers: map[string]Handler{"block": newBlocker().handle},
+			handlers: map[string]Handler{CmdUp: Handle(newBlocker().handle)},
 		})
 	}
 	check := func(h *harness, clients ...*client) {
@@ -619,20 +618,20 @@ func TestStopSkipsBufferedRequests(t *testing.T) {
 		// The connections are closed after the listener.
 		closing: func() { <-gate },
 		handlers: map[string]Handler{
-			"wait": func(ctx context.Context, _ json.RawMessage) (Result, error) {
+			CmdUp: Handle(func(ctx context.Context, _ NoArgs) (Result, error) {
 				close(entered)
 				<-ctx.Done()
 				return Result{}, ctx.Err()
-			},
-			"count": func(context.Context, json.RawMessage) (Result, error) {
+			}),
+			CmdDown: Handle(func(context.Context, NoArgs) (Result, error) {
 				calls.Add(1)
 				return Result{}, nil
-			},
+			}),
 		},
 	})
 	t.Cleanup(open) // before the harness waits for Serve
 	c := h.connect()
-	c.send(`{"id":"1","cmd":"wait"}` + "\n" + `{"id":"2","cmd":"count"}` + "\n")
+	c.send(`{"id":"1","cmd":"up"}` + "\n" + `{"id":"2","cmd":"down"}` + "\n")
 	receive(t, entered)
 	h.cancel()
 	c.expect(`{"id":"1","code":"INTERNAL_ERROR","data":null,"next":null}`)

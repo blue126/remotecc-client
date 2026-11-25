@@ -3,7 +3,6 @@ package control
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -36,7 +35,7 @@ var (
 	root     = port.Identity{Kind: port.IdentityUID, Value: "0"}
 )
 
-func statusHandler(context.Context, json.RawMessage) (Result, error) {
+func statusHandler(context.Context, NoArgs) (Result, error) {
 	return Result{Code: codes.OK, Data: StatusData{Version: "1.2.3"}}, nil
 }
 
@@ -194,8 +193,8 @@ func start(t *testing.T, o options) *harness {
 	if o.handlers == nil {
 		o.handlers = map[string]Handler{}
 	}
-	if o.handlers[CmdStatus] == nil {
-		o.handlers[CmdStatus] = statusHandler
+	if _, ok := o.handlers[CmdStatus]; !ok {
+		o.handlers[CmdStatus] = Handle(statusHandler)
 	}
 	srv, err := NewServer(Config{
 		Employee: o.employee,
@@ -381,7 +380,7 @@ func newBlocker() *blocker {
 }
 
 // handle waits for release, or for ctx.
-func (b *blocker) handle(ctx context.Context, _ json.RawMessage) (Result, error) {
+func (b *blocker) handle(ctx context.Context, _ NoArgs) (Result, error) {
 	b.entered <- struct{}{}
 	select {
 	case <-b.release:

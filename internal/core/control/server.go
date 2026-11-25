@@ -2,9 +2,9 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"sync"
 	"time"
@@ -42,24 +42,15 @@ const (
 	acceptRetry = time.Second
 )
 
-// Handler executes one command. Requests of one connection are handled one
-// at a time, those of different connections concurrently.
-//
-// It must return within a bounded time once ctx is cancelled, which happens
-// when the server stops and 10 minutes after the request. An error, whatever
-// it is, is answered with codes.InternalError; its text is not sent.
-//
-// Paging is up to the handler, by the length of the whole encoded response
-// line: one longer than MaxLine is answered with codes.InternalError.
-type Handler func(ctx context.Context, args json.RawMessage) (Result, error)
-
 // Result is what a Handler answers.
 type Result struct {
 	// Code must be a registered code.
 	Code codes.Code
 	// Data must encode to a JSON object or to null.
 	Data any
-	// Next is the cursor of the next page, or empty when there is none.
+	// Next is the cursor of the next page, or empty when there is none. A
+	// client can send it back only if it is a valid LogsArgs.Cursor: 1 to 64
+	// of the characters A-Z, a-z, 0-9, _ and -. It is not checked here.
 	Next string
 }
 
@@ -70,13 +61,14 @@ type Config struct {
 	Employee port.Identity
 	Peers    port.PeerCred
 	Clock    port.Clock
-	// Handlers has the commands by name. Others are rejected.
+	// Handlers has the handlers by the name of their command. A command
+	// without one is rejected like one that does not exist.
 	Handlers map[string]Handler
 }
 
 // Server serves the control protocol.
 type Server struct {
-	cfg   Config
+	cfg   Config // Handlers is a copy
 	hooks hooks
 }
 
@@ -109,10 +101,14 @@ type hooks struct {
 	conns func(n int)     // the number of registered connections changed
 }
 
-// NewServer returns a server for cfg, or ErrEmployee.
+// NewServer returns a server for cfg, or ErrEmployee or ErrHandler.
 func NewServer(cfg Config) (*Server, error) {
 	if !cfg.Employee.WellFormed() {
 		return nil, ErrEmployee
+	}
+	cfg.Handlers = maps.Clone(cfg.Handlers)
+	if err := checkHandlers(cfg.Handlers); err != nil {
+		return nil, err
 	}
 	return &Server{cfg: cfg}, nil
 }
@@ -386,12 +382,26 @@ func (r *run) handshake(p *peer, lines *lineReader) bool {
 
 // handle answers one request and reports whether p may send another.
 func (r *run) handle(p *peer, line []byte) (answer []byte, ok bool) {
+	// Everything is covered: the checks, the handler, and the encoding, which
+	// runs methods of the handler's data.
+	var id *string
+	defer func() {
+		if recover() != nil {
+			answer, ok = failure(id, codes.InternalError), false
+		}
+	}()
+
 	req, id, valid := parseRequest(line)
 	if !valid {
 		return failure(id, codes.CommandRejected), true
 	}
+	cmd, known := lookup(req.Cmd)
 	h := r.cfg.Handlers[req.Cmd]
-	if h == nil {
+	if !known || h.call == nil {
+		return failure(id, codes.CommandRejected), true
+	}
+	args, valid := cmd.parseArgs(req.Args)
+	if !valid {
 		return failure(id, codes.CommandRejected), true
 	}
 
@@ -408,13 +418,7 @@ func (r *run) handle(p *peer, line []byte) (answer []byte, ok bool) {
 	})
 	r.report(p.conn, phaseHandle)
 
-	// Encoding is covered too: it runs methods of the handler's data.
-	defer func() {
-		if recover() != nil {
-			answer, ok = failure(id, codes.InternalError), false
-		}
-	}()
-	res, err := h(ctx, req.Args)
+	res, err := h.call(ctx, args)
 	if err == nil {
 		if answer, ok = success(req.ID, res); ok {
 			return answer, true

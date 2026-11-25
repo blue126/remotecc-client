@@ -3,7 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"sort"
 	"strings"
 
@@ -21,15 +21,16 @@ type Envelope struct {
 // encodeLine renders res as one newline-terminated JSON object: the
 // envelope fields first, then res.Fields sorted by key. A field whose name
 // equals an envelope field, ignoring case, or that cannot be marshaled is
-// an error.
+// an error. The error has neither the name nor the value of the field, nor
+// the text of another error.
 func encodeLine(res Result) ([]byte, error) {
 	head, err := json.Marshal(Envelope{SchemaVersion: codes.SchemaVersion, Code: res.Code})
 	if err != nil {
-		return nil, fmt.Errorf("marshal envelope: %w", err)
+		return nil, errors.New("envelope cannot be encoded as JSON")
 	}
 	var reserved map[string]json.RawMessage
 	if err := json.Unmarshal(head, &reserved); err != nil {
-		return nil, fmt.Errorf("decode envelope: %w", err)
+		return nil, errors.New("envelope is not a JSON object")
 	}
 	keys := make([]string, 0, len(res.Fields))
 	for k := range res.Fields {
@@ -38,7 +39,7 @@ func encodeLine(res Result) ([]byte, error) {
 		// as the result code.
 		for r := range reserved {
 			if strings.EqualFold(k, r) {
-				return nil, fmt.Errorf("field %q collides with the output envelope", k)
+				return nil, errors.New("field collides with the output envelope")
 			}
 		}
 		keys = append(keys, k)
@@ -48,15 +49,13 @@ func encodeLine(res Result) ([]byte, error) {
 	var b bytes.Buffer
 	b.Write(head[:len(head)-1]) // drop the closing brace
 	for _, k := range keys {
-		// The errors below name the field only: the underlying error text
-		// may quote the value, and it ends up on stderr.
 		kb, err := marshalPlain(k)
 		if err != nil {
-			return nil, fmt.Errorf("field name %q cannot be encoded as JSON", k)
+			return nil, errors.New("field name cannot be encoded as JSON")
 		}
 		vb, err := marshalPlain(res.Fields[k])
 		if err != nil {
-			return nil, fmt.Errorf("field %q cannot be encoded as JSON", k)
+			return nil, errors.New("field cannot be encoded as JSON")
 		}
 		b.WriteByte(',')
 		b.Write(kb)

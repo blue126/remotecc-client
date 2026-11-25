@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 
 	"github.com/blue126/remotecc-client/internal/core/codes"
@@ -34,7 +33,7 @@ func Run(ctx context.Context, deps Deps) error {
 		Peers:    deps.Peers,
 		Clock:    deps.Clock,
 		Handlers: map[string]control.Handler{
-			control.CmdStatus: status(deps.Version),
+			control.CmdStatus: control.Handle(status(deps.Version)),
 		},
 	})
 	if err != nil {
@@ -63,9 +62,9 @@ func Run(ctx context.Context, deps Deps) error {
 	return nil
 }
 
-// status returns the handler of control.CmdStatus.
-func status(version string) control.Handler {
-	return func(context.Context, json.RawMessage) (control.Result, error) {
+// status returns what handles control.CmdStatus.
+func status(version string) func(context.Context, control.NoArgs) (control.Result, error) {
+	return func(context.Context, control.NoArgs) (control.Result, error) {
 		return control.Result{Code: codes.OK, Data: control.StatusData{Version: version}}, nil
 	}
 }

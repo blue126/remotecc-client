@@ -15,6 +15,10 @@ import (
 //
 // Version 1.0 has the commands of FR-17 and logs; the ones without a handler
 // are answered with codes.CommandRejected.
+//
+// A new command raises the minor version, and so does a new argument of a
+// command: arguments are closed, so a client sends a new one only to a server
+// whose minor version in the handshake is high enough.
 const Version = "1.0"
 
 // MaxLine is the longest line in bytes, including its newline, in either
@@ -23,9 +27,6 @@ const MaxLine = 4096
 
 // maxID is the longest request ID in bytes.
 const maxID = 64
-
-// CmdStatus reports the state of the daemon.
-const CmdStatus = "status"
 
 // Hello is the first line of either side.
 //
@@ -40,10 +41,14 @@ type Request struct {
 	// ID is 1 to 64 visible ASCII characters and is repeated in the
 	// response.
 	ID string `json:"id"`
-	// Cmd names the command.
+	// Cmd names the command, one of the Cmd constants.
 	Cmd string `json:"cmd"`
-	// Args is a JSON object. A request without args, or with null, has the
-	// empty object.
+	// Args is a JSON object, the arguments of the command. A request without
+	// args, or with null, has the empty object.
+	//
+	// Other members of a request than these three are ignored and the last
+	// of several equal ones counts; of the arguments, unknown and repeated
+	// ones are refused.
 	Args json.RawMessage `json:"args"`
 }
 

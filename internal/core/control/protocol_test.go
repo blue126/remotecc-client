@@ -70,10 +70,10 @@ func TestUnauthorizedPeers(t *testing.T) {
 			calls := make(chan struct{}, 1)
 			h := start(t, options{
 				employee: tc.employee, identify: tc.identify,
-				handlers: map[string]Handler{CmdStatus: func(context.Context, json.RawMessage) (Result, error) {
+				handlers: map[string]Handler{CmdStatus: Handle(func(context.Context, NoArgs) (Result, error) {
 					calls <- struct{}{}
 					return Result{Code: codes.OK}, nil
-				}},
+				})},
 			})
 			c := h.dial(tc.peer)
 			c.expect(denied)
@@ -138,43 +138,35 @@ func TestHandshake(t *testing.T) {
 	})
 }
 
-// argsHandler answers with the arguments it got.
-func argsHandler(_ context.Context, args json.RawMessage) (Result, error) {
-	return Result{Code: codes.OK, Data: map[string]string{"args": string(args)}}, nil
+// cursorHandler answers with the cursor it got.
+func cursorHandler(_ context.Context, args LogsArgs) (Result, error) {
+	return Result{Code: codes.OK, Data: map[string]string{"cursor": args.Cursor}}, nil
 }
 
 func TestRequests(t *testing.T) {
+	// What the handler of route answers, by the name it gets.
+	results := map[string]func() (Result, error){
+		"page":       func() (Result, error) { return Result{Code: codes.OK, Next: `c"1<`}, nil },
+		"code":       func() (Result, error) { return Result{Code: codes.TunnelDown, Data: json.RawMessage(nil)}, nil },
+		"bad-code":   func() (Result, error) { return Result{}, nil },
+		"other-code": func() (Result, error) { return Result{Code: "NOT_REGISTERED"}, nil },
+		"bad-array":  func() (Result, error) { return Result{Code: codes.OK, Data: []int{1}}, nil },
+		"bad-string": func() (Result, error) { return Result{Code: codes.OK, Data: "x"}, nil },
+		"bad-raw":    func() (Result, error) { return Result{Code: codes.OK, Data: json.RawMessage{}}, nil },
+		"bad-type":   func() (Result, error) { return Result{Code: codes.OK, Data: make(chan int)}, nil },
+		"error":      func() (Result, error) { return Result{Code: codes.OK}, errors.New("MARKER") },
+	}
 	h := start(t, options{handlers: map[string]Handler{
-		"args": argsHandler,
-		"page": func(context.Context, json.RawMessage) (Result, error) {
-			return Result{Code: codes.OK, Next: `c"1<`}, nil
-		},
-		"code": func(context.Context, json.RawMessage) (Result, error) {
-			return Result{Code: codes.TunnelDown, Data: json.RawMessage(nil)}, nil
-		},
-		"bad code": func(context.Context, json.RawMessage) (Result, error) { return Result{}, nil },
-		"other code": func(context.Context, json.RawMessage) (Result, error) {
-			return Result{Code: "NOT_REGISTERED"}, nil
-		},
-		"bad array": func(context.Context, json.RawMessage) (Result, error) {
-			return Result{Code: codes.OK, Data: []int{1}}, nil
-		},
-		"bad string": func(context.Context, json.RawMessage) (Result, error) { return Result{Code: codes.OK, Data: "x"}, nil },
-		"bad raw": func(context.Context, json.RawMessage) (Result, error) {
-			return Result{Code: codes.OK, Data: json.RawMessage{}}, nil
-		},
-		"bad type": func(context.Context, json.RawMessage) (Result, error) {
-			return Result{Code: codes.OK, Data: make(chan int)}, nil
-		},
-		"error": func(context.Context, json.RawMessage) (Result, error) {
-			return Result{Code: codes.OK}, errors.New("MARKER")
-		},
-		"nil": nil,
+		CmdLogs: Handle(cursorHandler),
+		CmdRoute: Handle(func(_ context.Context, args RouteArgs) (Result, error) {
+			return results[args.Name]()
+		}),
+		CmdDown: {},
+		CmdUp:   Handle[NoArgs](nil),
 	}})
 	c := h.connect()
-	ok := func(id, args string) string {
-		a, _ := json.Marshal(args)
-		return `{"id":"` + id + `","code":"OK","data":{"args":` + string(a) + `},"next":null}`
+	ok := func(id, cursor string) string {
+		return `{"id":"` + id + `","code":"OK","data":{"cursor":"` + cursor + `"},"next":null}`
 	}
 	coded := func(id, code string) string {
 		return `{"id":` + id + `,"code":"` + code + `","data":null,"next":null}`
@@ -182,72 +174,90 @@ func TestRequests(t *testing.T) {
 	id64 := strings.Repeat("i", 64)
 	for _, tc := range []struct{ line, want string }{
 		{statusReq, statusOK},
-		{`{"id":"s","cmd":"status","args":{"any":1}}`, statusOK},
+		{`{"id":"s","cmd":"status","args":{"any":1}}`, coded(`"s"`, "COMMAND_REJECTED")},
 
 		// Commands without a handler.
 		{`{"id":"1","cmd":"dial"}`, coded(`"1"`, "COMMAND_REJECTED")},
+		{`{"id":"1","cmd":"exec"}`, coded(`"1"`, "COMMAND_REJECTED")},
 		{`{"id":"1","cmd":"up","args":{}}`, coded(`"1"`, "COMMAND_REJECTED")},
 		{`{"id":"1","cmd":""}`, coded(`"1"`, "COMMAND_REJECTED")},
 		{`{"id":"1","cmd":"Status"}`, coded(`"1"`, "COMMAND_REJECTED")},
-		{`{"id":"1","cmd":"nil"}`, coded(`"1"`, "COMMAND_REJECTED")},
+		{`{"id":"1","cmd":"status "}`, coded(`"1"`, "COMMAND_REJECTED")},
+		{`{"id":"1","cmd":"status\ud800"}`, coded(`"1"`, "COMMAND_REJECTED")},
+		{`{"id":"1","cmd":"down"}`, coded(`"1"`, "COMMAND_REJECTED")},
 
-		// Arguments.
-		{`{"id":"1","cmd":"args"}`, ok("1", `{}`)},
-		{`{"id":"1","cmd":"args","args":null}`, ok("1", `{}`)},
-		{`{"id":"1","cmd":"args","args": {"a": 1} }`, ok("1", `{"a": 1}`)},
-		{`{"id":"1","cmd":"args","args":{"a":1},"args":{"b":2}}`, ok("1", `{"b":2}`)},
-		{`{"id":"1","cmd":"args","args":[],"args":{"b":2}}`, ok("1", `{"b":2}`)},
-		{`{"id":"1","cmd":"args","args":{"a":1},"args":null}`, ok("1", `{}`)},
-		{`{"id":"1","cmd":"args","Args":[],"x":{"args":[]}}`, ok("1", `{}`)},
-		{`{"id":"1","cmd":"args","args":[]}`, coded(`"1"`, "COMMAND_REJECTED")},
-		{`{"id":"1","cmd":"args","args":{},"args":[]}`, coded(`"1"`, "COMMAND_REJECTED")},
-		{`{"id":"1","cmd":"args","args":"{}"}`, coded(`"1"`, "COMMAND_REJECTED")},
-		{`{"id":"1","cmd":"args","args":1}`, coded(`"1"`, "COMMAND_REJECTED")},
-		{`{"id":"1","cmd":"args","args":false}`, coded(`"1"`, "COMMAND_REJECTED")},
+		// Choice of the arguments: the last ones count, whatever they are.
+		{`{"id":"1","cmd":"logs"}`, ok("1", "")},
+		{`{"id":"1","cmd":"logs","args":null}`, ok("1", "")},
+		{`{"id":"1","cmd":"logs","args": { "cursor" : "a" } }`, ok("1", "a")},
+		{`{"id":"1","cmd":"logs","args":{"cursor":"a"},"args":{"cursor":"b"}}`, ok("1", "b")},
+		{`{"id":"1","cmd":"logs","args":{"cursor":"a"},"args":{}}`, ok("1", "")},
+		{`{"id":"1","cmd":"logs","args":{"cursor":"a"},"\u0061rgs":{"cursor":"b"}}`, ok("1", "b")},
+		{`{"id":"1","cmd":"logs","args":[],"args":{"cursor":"b"}}`, ok("1", "b")},
+		{`{"id":"1","cmd":"logs","args":{"x":1},"args":{"cursor":"b"}}`, ok("1", "b")},
+		{`{"id":"1","cmd":"logs","args":{"cursor":"a"},"args":null}`, ok("1", "")},
+		{`{"id":"1","cmd":"logs","args":[],"args":null}`, ok("1", "")},
+		{`{"id":"1","cmd":"logs","Args":[],"x":{"args":[]}}`, ok("1", "")},
+		{`{"id":"1","cmd":"logs","args":[]}`, coded(`"1"`, "COMMAND_REJECTED")},
+		{`{"id":"1","cmd":"logs","args":{},"args":[]}`, coded(`"1"`, "COMMAND_REJECTED")},
+		{`{"id":"1","cmd":"logs","args":{},"args":{"x":""}}`, coded(`"1"`, "COMMAND_REJECTED")},
+		{`{"id":"1","cmd":"logs","args":{"cursor":"a"},"args":{"cursor":null}}`, coded(`"1"`, "COMMAND_REJECTED")},
+		{`{"id":"1","cmd":"logs","args":{"cursor":"a"},"args":{"cursor":""}}`, coded(`"1"`, "COMMAND_REJECTED")},
+		{`{"id":"1","cmd":"logs","args":"{}"}`, coded(`"1"`, "COMMAND_REJECTED")},
+		{`{"id":"1","cmd":"logs","args":1}`, coded(`"1"`, "COMMAND_REJECTED")},
+		{`{"id":"1","cmd":"logs","args":false}`, coded(`"1"`, "COMMAND_REJECTED")},
+
+		// Unknown members next to them.
+		{`{"id":"1","cmd":"logs","x":1e99999999999,"y":-0.1E+400}`, ok("1", "")},
+		{`{"id":"1","cmd":"logs","x":` + strings.Repeat("[", 2000) + strings.Repeat("]", 2000) + `}`, ok("1", "")},
+		{`{"id":"1","cmd":"logs","x":` + strings.Repeat(`{"x":`, 600) + "1" + strings.Repeat("}", 600) + `}`, ok("1", "")},
+		{`{"id":"1","cmd":"logs","x":1,"x":"\ud800","\udc00":{"a":1,"a":2}}`, ok("1", "")},
+		{`{"cmd":"logs","id":"1","cmd":"dial"}`, coded(`"1"`, "COMMAND_REJECTED")},
+		{`{"id":"1","cmd":"logs","cmd":null}`, coded(`"1"`, "COMMAND_REJECTED")},
 
 		// IDs and commands.
-		{`{"id":"1","id":"2","cmd":"args"}`, ok("2", `{}`)},
-		{`{"id":7,"id":"2","cmd":"dial","cmd":"args"}`, ok("2", `{}`)},
-		{`{"id":"` + id64 + `","cmd":"args"}`, ok(id64, `{}`)},
-		{`{"id":"!<&>~","cmd":"args"}`, ok("!<&>~", `{}`)},
-		{`{"id":"\u0041\"\\","cmd":"args"}`, ok(`A\"\\`, `{}`)},
+		{`{"id":"1","id":"2","cmd":"logs"}`, ok("2", "")},
+		{`{"id":7,"id":"2","cmd":"dial","cmd":"logs"}`, ok("2", "")},
+		{`{"id":"` + id64 + `","cmd":"logs"}`, ok(id64, "")},
+		{`{"id":"!<&>~","cmd":"logs"}`, ok("!<&>~", "")},
+		{`{"id":"\u0041\"\\","cmd":"logs"}`, ok(`A\"\\`, "")},
 		{`{"id":"1"}`, coded(`"1"`, "COMMAND_REJECTED")},
 		{`{"id":"1","cmd":null}`, coded(`"1"`, "COMMAND_REJECTED")},
 		{`{"id":"1","cmd":1}`, coded(`"1"`, "COMMAND_REJECTED")},
-		{`{"id":"1","Cmd":"args"}`, coded(`"1"`, "COMMAND_REJECTED")},
-		{`{"cmd":"args"}`, rejected},
-		{`{"id":null,"cmd":"args"}`, rejected},
-		{`{"ID":"1","cmd":"args"}`, rejected},
-		{`{"id":1,"cmd":"args"}`, rejected},
-		{`{"id":"","cmd":"args"}`, rejected},
-		{`{"id":"` + id64 + `i","cmd":"args"}`, rejected},
-		{`{"id":"a b","cmd":"args"}`, rejected},
-		{`{"id":"a\u0000","cmd":"args"}`, rejected},
-		{`{"id":"a\u007f","cmd":"args"}`, rejected},
-		{`{"id":"é","cmd":"args"}`, rejected},
-		{`{"id":"1","id":"","cmd":"args"}`, rejected},
+		{`{"id":"1","Cmd":"logs"}`, coded(`"1"`, "COMMAND_REJECTED")},
+		{`{"cmd":"logs"}`, rejected},
+		{`{"id":null,"cmd":"logs"}`, rejected},
+		{`{"ID":"1","cmd":"logs"}`, rejected},
+		{`{"id":1,"cmd":"logs"}`, rejected},
+		{`{"id":"","cmd":"logs"}`, rejected},
+		{`{"id":"` + id64 + `i","cmd":"logs"}`, rejected},
+		{`{"id":"a b","cmd":"logs"}`, rejected},
+		{`{"id":"a\u0000","cmd":"logs"}`, rejected},
+		{`{"id":"a\u007f","cmd":"logs"}`, rejected},
+		{`{"id":"é","cmd":"logs"}`, rejected},
+		{`{"id":"1","id":"","cmd":"logs"}`, rejected},
 
 		// Not one JSON object.
 		{``, rejected}, {`x`, rejected}, {`null`, rejected}, {`[]`, rejected}, {`"id"`, rejected},
-		{`{"id":"1","cmd":"args"`, rejected},
-		{`{"id":"1","cmd":"args",}`, rejected},
-		{`{"id":"1","cmd":"args"}{"id":"2","cmd":"args"}`, rejected},
-		{`{"id":"1","cmd":"args"} 1`, rejected},
-		{`{"id":"1","cmd":"args","args":{"a":}}`, rejected},
-		{"{\"id\":\"1\",\"cmd\":\"args\",\"x\":\"\xff\"}", rejected},
+		{`{"id":"1","cmd":"logs"`, rejected},
+		{`{"id":"1","cmd":"logs",}`, rejected},
+		{`{"id":"1","cmd":"logs"}{"id":"2","cmd":"logs"}`, rejected},
+		{`{"id":"1","cmd":"logs"} 1`, rejected},
+		{`{"id":"1","cmd":"logs","args":{"a":}}`, rejected},
+		{"{\"id\":\"1\",\"cmd\":\"logs\",\"x\":\"\xff\"}", rejected},
 		{"\ufeff" + statusReq, rejected},
 		{strings.Repeat("[", MaxLine-1), rejected},
 
 		// Results.
-		{`{"id":"1","cmd":"page"}`, `{"id":"1","code":"OK","data":null,"next":"c\"1<"}`},
-		{`{"id":"1","cmd":"code"}`, coded(`"1"`, "TUNNEL_DOWN")},
-		{`{"id":"1","cmd":"bad code"}`, coded(`"1"`, "INTERNAL_ERROR")},
-		{`{"id":"1","cmd":"other code"}`, coded(`"1"`, "INTERNAL_ERROR")},
-		{`{"id":"1","cmd":"bad array"}`, coded(`"1"`, "INTERNAL_ERROR")},
-		{`{"id":"1","cmd":"bad string"}`, coded(`"1"`, "INTERNAL_ERROR")},
-		{`{"id":"1","cmd":"bad raw"}`, coded(`"1"`, "INTERNAL_ERROR")},
-		{`{"id":"1","cmd":"bad type"}`, coded(`"1"`, "INTERNAL_ERROR")},
-		{`{"id":"1","cmd":"error"}`, coded(`"1"`, "INTERNAL_ERROR")},
+		{`{"id":"1","cmd":"route","args":{"name":"page"}}`, `{"id":"1","code":"OK","data":null,"next":"c\"1<"}`},
+		{`{"id":"1","cmd":"route","args":{"name":"code"}}`, coded(`"1"`, "TUNNEL_DOWN")},
+		{`{"id":"1","cmd":"route","args":{"name":"bad-code"}}`, coded(`"1"`, "INTERNAL_ERROR")},
+		{`{"id":"1","cmd":"route","args":{"name":"other-code"}}`, coded(`"1"`, "INTERNAL_ERROR")},
+		{`{"id":"1","cmd":"route","args":{"name":"bad-array"}}`, coded(`"1"`, "INTERNAL_ERROR")},
+		{`{"id":"1","cmd":"route","args":{"name":"bad-string"}}`, coded(`"1"`, "INTERNAL_ERROR")},
+		{`{"id":"1","cmd":"route","args":{"name":"bad-raw"}}`, coded(`"1"`, "INTERNAL_ERROR")},
+		{`{"id":"1","cmd":"route","args":{"name":"bad-type"}}`, coded(`"1"`, "INTERNAL_ERROR")},
+		{`{"id":"1","cmd":"route","args":{"name":"error"}}`, coded(`"1"`, "INTERNAL_ERROR")},
 	} {
 		c.send(tc.line + "\n")
 		if got := c.receive(); got != tc.want {
@@ -259,21 +269,23 @@ func TestRequests(t *testing.T) {
 
 func TestRequestLines(t *testing.T) {
 	t.Run("longest", func(t *testing.T) {
-		h := start(t, options{handlers: map[string]Handler{"args": argsHandler}})
+		h := start(t, options{handlers: map[string]Handler{CmdLogs: Handle(cursorHandler)}})
 		c := h.connect()
 		c.send(statusReq + strings.Repeat(" ", MaxLine-len(statusReq)-1) + "\n")
 		c.expect(statusOK)
 		c.status()
 	})
 	t.Run("too long", func(t *testing.T) {
-		h := start(t, options{handlers: map[string]Handler{"args": argsHandler}})
-		c := h.connect()
+		h := start(t, options{handlers: map[string]Handler{CmdLogs: Handle(cursorHandler)}})
+		c, other := h.connect(), h.connect()
 		c.send(`{"id":"1","cmd":"status"}` + strings.Repeat(" ", MaxLine-len(`{"id":"1","cmd":"status"}`)))
 		c.expect(rejected)
 		c.closed()
+		other.status()
+		h.connect().status()
 	})
 	t.Run("in pieces", func(t *testing.T) {
-		h := start(t, options{handlers: map[string]Handler{"args": argsHandler}})
+		h := start(t, options{handlers: map[string]Handler{CmdLogs: Handle(cursorHandler)}})
 		c := h.connect()
 		for _, b := range []byte(statusReq + "\n") {
 			c.send(string(b))
@@ -281,13 +293,13 @@ func TestRequestLines(t *testing.T) {
 		c.expect(statusOK)
 	})
 	t.Run("several at once", func(t *testing.T) {
-		h := start(t, options{handlers: map[string]Handler{"args": argsHandler}})
+		h := start(t, options{handlers: map[string]Handler{CmdLogs: Handle(cursorHandler)}})
 		c := h.connect()
 		var lines, want []string
 		for i := range 20 {
 			id := strconv.Itoa(i)
-			lines = append(lines, `{"id":"`+id+`","cmd":"args"}`+"\n")
-			want = append(want, `{"id":"`+id+`","code":"OK","data":{"args":"{}"},"next":null}`)
+			lines = append(lines, `{"id":"`+id+`","cmd":"logs"}`+"\n")
+			want = append(want, `{"id":"`+id+`","code":"OK","data":{"cursor":""},"next":null}`)
 		}
 		c.send(strings.Join(lines, "") + statusReq[:5])
 		var got []string
@@ -301,14 +313,14 @@ func TestRequestLines(t *testing.T) {
 		c.expect(statusOK)
 	})
 	t.Run("handshake and request at once", func(t *testing.T) {
-		h := start(t, options{handlers: map[string]Handler{"args": argsHandler}})
+		h := start(t, options{handlers: map[string]Handler{CmdLogs: Handle(cursorHandler)}})
 		c := h.dial(employee)
 		c.send(hello + "\n" + statusReq + "\n")
 		c.expect(hello)
 		c.expect(statusOK)
 	})
 	t.Run("CRLF", func(t *testing.T) {
-		h := start(t, options{handlers: map[string]Handler{"args": argsHandler}})
+		h := start(t, options{handlers: map[string]Handler{CmdLogs: Handle(cursorHandler)}})
 		c := h.dial(employee)
 		c.send(hello + "\r\n")
 		c.expect(hello)
@@ -316,7 +328,7 @@ func TestRequestLines(t *testing.T) {
 		c.expect(statusOK)
 	})
 	t.Run("half a line", func(t *testing.T) {
-		h := start(t, options{handlers: map[string]Handler{"args": argsHandler}})
+		h := start(t, options{handlers: map[string]Handler{CmdLogs: Handle(cursorHandler)}})
 		c := h.connect()
 		c.send(statusReq)
 		_ = c.Close()
@@ -329,13 +341,13 @@ func TestRequestLines(t *testing.T) {
 
 func TestResponseLength(t *testing.T) {
 	var data any
-	h := start(t, options{handlers: map[string]Handler{"data": func(context.Context, json.RawMessage) (Result, error) {
+	h := start(t, options{handlers: map[string]Handler{CmdLogs: Handle(func(context.Context, LogsArgs) (Result, error) {
 		return Result{Code: codes.OK, Data: data}, nil
-	}}})
+	})}})
 	c := h.connect()
 	ask := func(s string) string {
 		data = map[string]string{"p": s} // the server is waiting for a request
-		c.send(`{"id":"1","cmd":"data"}` + "\n")
+		c.send(`{"id":"1","cmd":"logs"}` + "\n")
 		return c.receive()
 	}
 	const frame = `{"id":"1","code":"OK","data":{"p":""},"next":null}` + "\n"
@@ -369,14 +381,12 @@ func (bomb) MarshalJSON() ([]byte, error) { panic("MARKER") }
 
 func TestHandlerPanics(t *testing.T) {
 	h := start(t, options{handlers: map[string]Handler{
-		"panic": func(context.Context, json.RawMessage) (Result, error) { panic("MARKER") },
-		"error": func(context.Context, json.RawMessage) (Result, error) { panic(errors.New("MARKER")) },
-		"bomb": func(context.Context, json.RawMessage) (Result, error) {
-			return Result{Code: codes.OK, Data: bomb{}}, nil
-		},
+		CmdUp:          Handle(func(context.Context, NoArgs) (Result, error) { panic("MARKER") }),
+		CmdDown:        Handle(func(context.Context, NoArgs) (Result, error) { panic(errors.New("MARKER")) }),
+		CmdCheckUpdate: Handle(func(context.Context, NoArgs) (Result, error) { return Result{Code: codes.OK, Data: bomb{}}, nil }),
 	}})
 	other := h.connect()
-	for _, cmd := range []string{"panic", "error", "bomb"} {
+	for _, cmd := range []string{CmdUp, CmdDown, CmdCheckUpdate} {
 		c := h.connect()
 		c.send(`{"id":"1","cmd":"` + cmd + `"}` + "\n" + statusReq + "\n")
 		c.expect(`{"id":"1","code":"INTERNAL_ERROR","data":null,"next":null}`)
@@ -385,11 +395,24 @@ func TestHandlerPanics(t *testing.T) {
 	}
 }
 
+// TestCheckPanics makes the check of the arguments panic.
+func TestCheckPanics(t *testing.T) {
+	table := commands
+	t.Cleanup(func() { commands = table }) // after the server stopped
+	commands = append(slices.Clone(table), define("bad", func(members) (NoArgs, bool) { panic("MARKER") }))
+	h := start(t, options{handlers: map[string]Handler{"bad": Handle(statusHandler)}})
+	other, c := h.connect(), h.connect()
+	c.send(`{"id":"1","cmd":"bad"}` + "\n" + statusReq + "\n")
+	c.expect(`{"id":"1","code":"INTERNAL_ERROR","data":null,"next":null}`)
+	c.closed()
+	other.status()
+}
+
 func TestRequestsOfOneConnectionAreSerial(t *testing.T) {
 	b := newBlocker()
-	h := start(t, options{handlers: map[string]Handler{"block": b.handle}})
+	h := start(t, options{handlers: map[string]Handler{CmdUp: Handle(b.handle)}})
 	c, other := h.connect(), h.connect()
-	c.send(`{"id":"1","cmd":"block"}` + "\n" + statusReq + "\n")
+	c.send(`{"id":"1","cmd":"up"}` + "\n" + statusReq + "\n")
 	receive(t, b.entered)
 	other.status() // connections are served concurrently
 	if n := h.rec.count(c.server, phaseHandle); n != 1 {

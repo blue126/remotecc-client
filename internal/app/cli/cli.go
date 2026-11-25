@@ -109,16 +109,16 @@ type prepared struct {
 // prepare runs the subcommand and renders both output streams in memory.
 // A panic anywhere on the way, in the subcommand, in the JSON encoding of
 // its fields or in the rendering of the stderr text, becomes an
-// INTERNAL_ERROR result.
+// INTERNAL_ERROR result. Its value is dropped: it may hold anything.
 func prepare(cmds []Command, args []string, deps Deps) (out prepared) {
 	defer func() {
-		if r := recover(); r != nil {
-			out = render(Result{Code: codes.InternalError, Detail: fmt.Sprintf("panic: %v", r)}, "")
+		if recover() != nil {
+			out = render(Result{Code: codes.InternalError, Detail: "panic"}, "")
 		}
 	}()
 	res, showUsage := dispatch(cmds, args, deps)
 	if _, ok := codes.Lookup(res.Code); !ok {
-		res = Result{Code: codes.InternalError, Detail: fmt.Sprintf("subcommand returned unregistered result code %q", string(res.Code))}
+		res = Result{Code: codes.InternalError, Detail: "subcommand returned an unregistered result code"}
 		showUsage = false
 	}
 	usageText := ""
@@ -129,7 +129,7 @@ func prepare(cmds []Command, args []string, deps Deps) (out prepared) {
 }
 
 // render turns res into a prepared run. A result that cannot be encoded is
-// replaced by INTERNAL_ERROR.
+// replaced by INTERNAL_ERROR and the fixed text of encodeLine.
 func render(res Result, usageText string) prepared {
 	line, err := encodeLine(res)
 	if err != nil {
@@ -175,12 +175,11 @@ func dispatch(cmds []Command, args []string, deps Deps) (Result, bool) {
 }
 
 // invoke runs c and turns a panic into an INTERNAL_ERROR result that names
-// the subcommand. Only the panic value is reported; no stack trace or other
-// state is printed.
+// the subcommand and nothing else.
 func invoke(c Command, deps Deps, args []string) (res Result) {
 	defer func() {
-		if r := recover(); r != nil {
-			res = Result{Code: codes.InternalError, Detail: fmt.Sprintf("panic in %s: %v", c.Name, r)}
+		if recover() != nil {
+			res = Result{Code: codes.InternalError, Detail: "panic in " + c.Name}
 		}
 	}()
 	return c.Run(deps, args)

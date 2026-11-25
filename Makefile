@@ -15,7 +15,12 @@ TARGETS := darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windo
 # Never edit them by hand.
 GENERATED := docs/contracts/result-codes.md docs/contracts/tui-copy.md docs/contracts/cli-output.schema.json docs/contracts/bundle-v3.schema.json
 
-.PHONY: build test cross clean check-version generate check-generated vectors
+# How long "make fuzz" spends on each target, and the package it fuzzes: the
+# control protocol, which takes bytes from other processes.
+FUZZTIME ?= 60s
+FUZZPKG  := ./internal/core/control
+
+.PHONY: build test fuzz cross clean check-version generate check-generated vectors
 
 check-version:
 	@if [ -z "$(strip $(VERSION))" ]; then \
@@ -29,6 +34,20 @@ build: check-version
 test:
 	$(GO) vet ./...
 	$(GO) test -race ./...
+
+# Fuzzes every target of the package; go test takes one at a time. The limit on
+# minimizing is there because the coverage of a server with several goroutines
+# varies: by default, most of the time would go into minimizing in vain.
+fuzz:
+	@set -e; list="$$($(GO) test -list '^Fuzz' $(FUZZPKG))"; \
+	targets="$$(echo "$$list" | grep '^Fuzz')" || { \
+		echo "error: no fuzz targets in $(FUZZPKG)" >&2; \
+		exit 1; \
+	}; \
+	for t in $$targets; do \
+		echo "fuzzing $$t for $(FUZZTIME)"; \
+		$(GO) test -run '^$$' -fuzz "^$$t\$$" -fuzztime $(FUZZTIME) -fuzzminimizetime 10x $(FUZZPKG); \
+	done
 
 generate:
 	$(GO) generate ./...

@@ -116,6 +116,15 @@ func TestRun(t *testing.T) {
 				t.Errorf("%s: %s", cmd, got)
 			}
 		}
+		// Valid arguments do not change that.
+		for _, req := range []string{
+			`"up","args":{}`, `"down","args":{}`, `"route","args":{"name":"主线路"}`, `"check-update","args":{}`, `"apply-update","args":null`,
+			`"set-auto-check","args":{"state":"on"}`, `"logs","args":{}`, `"logs","args":{"cursor":"a"}`,
+		} {
+			if got := exchange(t, c, r, `{"id":"2","cmd":`+req+`}`); got != `{"id":"2","code":"COMMAND_REJECTED","data":null,"next":null}`+"\n" {
+				t.Errorf("%s: %s", req, got)
+			}
+		}
 	}
 
 	cancel()
