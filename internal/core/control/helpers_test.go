@@ -36,7 +36,7 @@ var (
 )
 
 func statusHandler(context.Context, NoArgs) (Result, error) {
-	return Result{Code: codes.OK, Data: StatusData{Version: "1.2.3"}}, nil
+	return Result{Code: codes.OK, Data: map[string]string{"version": "1.2.3"}}, nil
 }
 
 // recorder counts what the hooks report.

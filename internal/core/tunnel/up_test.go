@@ -59,6 +59,15 @@ func TestInvalidConfig(t *testing.T) {
 			bind := newStubBind()
 			cfg.Bind = bind
 			tc.edit(&cfg)
+			// PublicKey and Up agree about wg.key.
+			public, err := PublicKey(cfg.WGKeyFile)
+			if strings.HasPrefix(tc.reason, "wg.key") {
+				if public != [32]byte{} || !errors.Is(err, ErrConfig) || err.Error() != ErrConfig.Error()+": "+tc.reason {
+					t.Errorf("PublicKey = %x, %v", public, err)
+				}
+			} else if public != own.Public || err != nil {
+				t.Errorf("PublicKey = %x, %v", public, err)
+			}
 			log := &journal{}
 			dev := newTestTUN()
 			dev.Called = func(m string) { log.add("%s", m) }

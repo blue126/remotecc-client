@@ -233,13 +233,78 @@ func TestInstanceLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.Acquire(); !errors.Is(err, ErrLocked) {
+	if _, err := l.Acquire(); !errors.Is(err, ErrLocked) || !errors.Is(err, port.ErrInstanceHeld) {
 		t.Fatalf("second Acquire: %v", err)
 	}
 	release()
 	release()
 	if l.Held() {
 		t.Fatal("lock still held after release")
+	}
+	l.Err = errors.New("no")
+	if _, err := l.Acquire(); err != l.Err || l.Held() {
+		t.Errorf("Acquire with Err: %v, held %v", err, l.Held())
+	}
+}
+
+func TestResolverLookups(t *testing.T) {
+	addr := netip.MustParseAddr("192.0.2.1")
+	r := Resolver{Hosts: map[string][]netip.Addr{"h": {addr}}}
+	if got, err := r.LookupIP(context.Background(), "h"); err != nil || len(got) != 1 || got[0] != addr {
+		t.Errorf("%v, %v", got, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	entered := make(chan struct{})
+	r.OnLookup = func(ctx context.Context, _ string) error {
+		close(entered)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	result := make(chan error, 1)
+	go func() { _, err := r.LookupIP(ctx, "other"); result <- err }()
+	<-entered
+	cancel()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled: %v", err)
+	}
+	if got := r.Lookups(); !reflect.DeepEqual(got, []string{"h", "other"}) {
+		t.Errorf("lookups %q", got)
+	}
+}
+
+func TestNetConfigReset(t *testing.T) {
+	a := netip.MustParseAddr("192.0.2.1")
+	var n NetConfig
+	configure := func(name string) {
+		t.Helper()
+		if err := n.Configure(name, a, a, netip.PrefixFrom(a, 32), 1280); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := n.Reset("none"); err != nil {
+		t.Errorf("no interface: %v", err)
+	}
+	configure("ours")
+	if err := n.Reset("ours"); err != nil || len(n.Interfaces) != 0 {
+		t.Errorf("%v, left %v", err, n.Interfaces)
+	}
+	configure("theirs")
+	n.Taken = map[string]bool{"theirs": true}
+	if err := n.Reset("theirs"); err != nil || len(n.Interfaces) != 1 {
+		t.Errorf("%v, left %v", err, n.Interfaces)
+	}
+	no := errors.New("no")
+	n.Taken = nil
+	n.OnReset = func(string) error { return no }
+	if err := n.Reset("theirs"); err != no || len(n.Interfaces) != 1 {
+		t.Errorf("%v, left %v", err, n.Interfaces)
+	}
+	n.OnConfigure = func(string) error { return no }
+	if err := n.Configure("x", a, a, netip.PrefixFrom(a, 32), 1280); err != no || len(n.Interfaces) != 1 {
+		t.Errorf("%v, left %v", err, n.Interfaces)
+	}
+	if n.Resets != 4 {
+		t.Errorf("%d resets", n.Resets)
 	}
 }
 

@@ -23,11 +23,20 @@ type Net struct {
 // exactly once, and not while traffic is in flight: see Settle.
 func NewNet(t testing.TB, mtu int, addrs ...netip.Addr) *Net {
 	t.Helper()
-	dev, stack, err := netstack.CreateNetTUN(addrs, nil, mtu)
+	n, err := CreateNet(mtu, addrs...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &Net{Device: dev, Net: stack}
+	return n
+}
+
+// CreateNet is NewNet for any goroutine.
+func CreateNet(mtu int, addrs ...netip.Addr) (*Net, error) {
+	dev, stack, err := netstack.CreateNetTUN(addrs, nil, mtu)
+	if err != nil {
+		return nil, err
+	}
+	return &Net{Device: dev, Net: stack}, nil
 }
 
 func (n *Net) Read(bufs [][]byte, sizes []int, offset int) (int, error) {

@@ -1,0 +1,499 @@
+package daemon
+
+import (
+	"context"
+	"slices"
+	"sync"
+	"time"
+
+	"golang.zx2c4.com/wireguard/tun"
+
+	"github.com/blue126/remotecc-client/internal/core/codes"
+	"github.com/blue126/remotecc-client/internal/core/state"
+	"github.com/blue126/remotecc-client/internal/core/tunnel"
+	"github.com/blue126/remotecc-client/internal/port"
+)
+
+const (
+	// upBudget is how long up waits for a handshake.
+	upBudget = 120 * time.Second
+	// handshakeAge is how old a handshake may be to count.
+	handshakeAge = 180 * time.Second
+	// pollInterval is how often the handshake is read while up waits.
+	pollInterval = time.Second
+	// retryDelay runs from a failure, or from the loss of the device, until
+	// the next attempt. [ASSUMPTION]
+	retryDelay = 5 * time.Second
+	// resolveTimeout limits the resolution of a host.
+	resolveTimeout = 10 * time.Second
+)
+
+// link is the part of tunnel.Tunnel that the daemon uses.
+type link interface {
+	Stats() (tunnel.Stats, error)
+	Done() <-chan struct{}
+	Close() error
+}
+
+// upFunc brings up a tunnel, under the rules of tunnel.Up.
+type upFunc func(tunnel.Config, tun.Device, port.NetConfig, port.Clock) (link, error)
+
+func realUp(cfg tunnel.Config, dev tun.Device, nc port.NetConfig, clock port.Clock) (link, error) {
+	t, err := tunnel.Up(cfg, dev, nc, clock)
+	if err != nil {
+		return nil, err // not a nil *Tunnel
+	}
+	return t, nil
+}
+
+// controller keeps the tunnel as it is meant to be.
+//
+// All of its state is behind mu, and changes in update. What can block runs
+// in tasks: at most one operation on the interface at a time (an attempt to
+// connect, or a cleanup), and reads, timers and watchers, which take part
+// only by update. Who waits for a result waits on a channel, without mu.
+type controller struct {
+	ctx     context.Context // of Run
+	deps    Deps
+	upFunc  upFunc
+	store   *state.Store
+	keyPath string
+
+	tasks sync.WaitGroup
+
+	mu      sync.Mutex
+	stopped bool // no operation starts any more
+	connect bool // what the tunnel is meant to be
+	gen     *generation
+	inst    *instance // nil without a tunnel
+
+	busy    bool     // an operation is running
+	running *attempt // the one that it is, if it is of this generation
+	pending *attempt // the next one, waiting for the operation to end
+	retry   *timer
+	poll    *timer
+	waiters []*waiter
+	round   *round      // of down, nil without one
+	debris  []*leftover // what is left to clean up, of any generation
+
+	deviceID  *string // as of the last read of the device file
+	autoCheck bool
+}
+
+// generation is the time between two changes by down, or the end.
+type generation struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+// attempt is one try to connect.
+type attempt struct{ gen *generation }
+
+// instance is a tunnel that was published.
+type instance struct {
+	link            link
+	deviceID, route string
+	retired         chan struct{} // closed when it is not the current one any more
+	reading         bool          // a poll is running
+}
+
+// waiter is an up that waits.
+type waiter struct {
+	deadline time.Time
+	attempt  *attempt   // the one it joined, if any
+	failure  codes.Code // of that attempt, once it has failed
+	due      bool       // the timer of the deadline has fired
+	final    bool       // the last read is running
+
+	done chan struct{} // closed when code is final
+	code codes.Code
+}
+
+// round is one cleanup that any number of downs wait for. clean is valid once
+// done is closed.
+type round struct {
+	done  chan struct{}
+	clean bool
+}
+
+// leftover is something to clean up.
+type leftover struct {
+	link   link   // closed again, if there is one
+	ifname string // reset otherwise
+	fresh  bool   // not tried yet
+}
+
+func (l *leftover) clean(nc port.NetConfig) bool {
+	if l.link != nil {
+		return l.link.Close() == nil
+	}
+	return nc.Reset(l.ifname) == nil
+}
+
+func newController(ctx context.Context, deps Deps, up upFunc, store *state.Store, keyPath string, autoCheck bool) *controller {
+	c := &controller{
+		ctx: ctx, deps: deps, upFunc: up, store: store, keyPath: keyPath,
+		connect: true, autoCheck: autoCheck,
+	}
+	c.gen = c.newGeneration()
+	return c
+}
+
+func (c *controller) newGeneration() *generation {
+	g := &generation{}
+	g.ctx, g.cancel = context.WithCancel(c.ctx)
+	return g
+}
+
+// update changes the state by f, and then does what follows from that.
+func (c *controller) update(f func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// What has happened already counts, whether its notice was first or not.
+	if c.ctx.Err() != nil {
+		c.halt()
+	}
+	if c.inst != nil && isClosed(c.inst.link.Done()) {
+		c.lose()
+	}
+	f()
+	c.settle()
+	c.pump()
+}
+
+// start begins the first attempt to connect.
+func (c *controller) start() {
+	c.update(func() { c.request() })
+}
+
+// stop ends the current generation for good. An operation that is running
+// goes on, but no other starts.
+func (c *controller) stop() { c.update(c.halt) }
+
+// close waits for all tasks after stop, and cleans up. It reports whether
+// nothing is left.
+func (c *controller) close() bool {
+	c.tasks.Wait()
+	c.cleanUp(context.Background(), true) // the tunnel
+	return c.cleanUp(context.Background(), false)
+}
+
+// ---- called with mu held ----
+
+// halt is stop.
+func (c *controller) halt() {
+	if c.stopped {
+		return
+	}
+	c.stopped = true
+	c.renew()
+	c.gen.cancel()
+}
+
+// renew begins a generation. What is left of the old one is its operation,
+// if one is running, and the duty to clean up.
+func (c *controller) renew() {
+	c.gen.cancel()
+	c.gen = c.newGeneration()
+	for len(c.waiters) > 0 {
+		c.commit(c.waiters[0], codes.TunnelDown)
+	}
+	c.running, c.pending = nil, nil
+	c.retry.stop()
+	c.retire()
+}
+
+// retire hands the instance over to the cleanup.
+func (c *controller) retire() {
+	if c.inst == nil {
+		return
+	}
+	close(c.inst.retired)
+	c.debris = append(c.debris, &leftover{link: c.inst.link, fresh: true})
+	c.inst = nil
+}
+
+// lose is called when the device has shut down by itself.
+func (c *controller) lose() {
+	c.retire()
+	c.retryLater()
+}
+
+func (c *controller) retryLater() {
+	c.retry.stop()
+	c.retry = c.after(retryDelay, func() { c.request() })
+}
+
+// request returns the attempt that is under way, or the next one, which
+// starts as soon as it can.
+func (c *controller) request() *attempt {
+	if c.stopped {
+		return nil
+	}
+	if c.running != nil {
+		return c.running
+	}
+	if c.pending == nil {
+		c.retry.stop()
+		c.pending = &attempt{gen: c.gen}
+	}
+	return c.pending
+}
+
+// commit gives w its result and forgets it.
+func (c *controller) commit(w *waiter, code codes.Code) {
+	w.code = code
+	close(w.done)
+	c.waiters = slices.DeleteFunc(c.waiters, func(x *waiter) bool { return x == w })
+}
+
+// settle gives the waiters their results as far as they follow from the
+// state, and polls for the others. A change of the generation and a
+// handshake have done so by themselves, before.
+func (c *controller) settle() {
+	now := c.deps.Clock.Now()
+	polling := false
+	for _, w := range slices.Clone(c.waiters) {
+		switch {
+		case w.due || !now.Before(w.deadline):
+			w.due = true
+			if c.inst == nil {
+				c.commit(w, codes.TunnelDown)
+			} else if !w.final {
+				w.final = true
+				c.lastRead(w)
+			}
+		case w.failure != "":
+			c.commit(w, w.failure)
+		default:
+			polling = true
+		}
+	}
+	switch {
+	case !polling || c.inst == nil:
+		c.poll.stop()
+	case !c.poll.running():
+		c.poll = c.after(pollInterval, func() { c.read() })
+	}
+}
+
+// read looks for a handshake of the current instance, for all waiters.
+func (c *controller) read() {
+	inst := c.inst
+	if inst == nil || inst.reading {
+		return
+	}
+	inst.reading = true
+	c.stats(inst, func() { inst.reading = false })
+}
+
+// lastRead does so for w, whose time is up.
+func (c *controller) lastRead(w *waiter) {
+	c.stats(c.inst, func() {
+		if !slices.Contains(c.waiters, w) {
+			return
+		}
+		code := codes.NoRecentHandshake
+		if c.inst == nil {
+			code = codes.TunnelDown
+		}
+		c.commit(w, code)
+	})
+}
+
+// stats reads the state of inst, lets the waiters have the result, and then
+// calls done. A result that is not of the current instance any more does
+// not count, and neither does one that could not be read.
+func (c *controller) stats(inst *instance, done func()) {
+	c.tasks.Go(func() {
+		s, err := inst.link.Stats()
+		c.update(func() {
+			if err == nil && inst == c.inst && recent(c.deps.Clock.Now(), s.LastHandshake) {
+				for len(c.waiters) > 0 {
+					c.commit(c.waiters[0], codes.OK)
+				}
+			}
+			done()
+		})
+	})
+}
+
+// recent reports whether a handshake counts. One in the future does.
+func recent(now, handshake time.Time) bool {
+	return !handshake.IsZero() && now.Sub(handshake) <= handshakeAge
+}
+
+// pump starts the next operation.
+func (c *controller) pump() {
+	if c.stopped || c.busy {
+		return
+	}
+	if r := c.round; r != nil {
+		if len(c.debris) > 0 {
+			c.operate(func() {
+				clean := c.cleanUp(context.Background(), false)
+				c.update(func() {
+					c.busy = false
+					c.finish(r, clean)
+				})
+			})
+			return
+		}
+		c.finish(r, true)
+	}
+	if a := c.pending; a != nil {
+		c.running, c.pending = a, nil
+		c.operate(func() { c.try(a) })
+		return
+	}
+	if slices.ContainsFunc(c.debris, func(l *leftover) bool { return l.fresh }) {
+		c.operate(func() {
+			c.cleanUp(context.Background(), true)
+			c.update(func() { c.busy = false })
+		})
+	}
+}
+
+// operate runs op as the operation. op has to reset busy at its end.
+func (c *controller) operate(op func()) {
+	c.busy = true
+	c.tasks.Go(op)
+}
+
+func (c *controller) finish(r *round, clean bool) {
+	r.clean = clean
+	close(r.done)
+	c.round = nil
+}
+
+// publish makes l the current instance.
+func (c *controller) publish(o outcome) {
+	inst := &instance{link: o.link, deviceID: o.deviceID, route: o.route, retired: make(chan struct{})}
+	c.inst = inst
+	if len(c.waiters) > 0 {
+		c.read()
+	}
+	c.tasks.Go(func() {
+		select {
+		case <-inst.link.Done():
+			c.update(func() {})
+		case <-inst.retired:
+		}
+	})
+}
+
+// ---- operations ----
+
+// try makes the attempt a.
+func (c *controller) try(a *attempt) {
+	o := c.build(a.gen)
+	stale := false
+	c.update(func() {
+		if o.leftover != "" {
+			c.debris = append(c.debris, &leftover{ifname: o.leftover})
+		}
+		stale = a.gen != c.gen
+		if stale && o.link != nil {
+			return // it is still this operation that closes the tunnel
+		}
+		c.busy = false
+		switch {
+		case stale:
+		case o.link != nil:
+			c.running = nil
+			c.publish(o)
+		default:
+			c.running = nil
+			for _, w := range c.waiters {
+				if w.attempt == a {
+					w.failure = o.code
+				}
+			}
+			c.retryLater()
+		}
+	})
+	if !stale || o.link == nil {
+		return
+	}
+	err := o.link.Close()
+	c.update(func() {
+		if err != nil {
+			c.debris = append(c.debris, &leftover{link: o.link})
+		}
+		c.busy = false
+	})
+}
+
+// cleanUp tries everything that is left once, or only what has not been
+// tried yet. It stops early when ctx is done. It reports whether nothing is
+// left. Only the operation may call it, or Run after the last one.
+func (c *controller) cleanUp(ctx context.Context, freshOnly bool) bool {
+	c.mu.Lock()
+	list := slices.Clone(c.debris)
+	c.mu.Unlock()
+	for _, l := range list {
+		if freshOnly && !l.fresh {
+			continue
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+		clean := l.clean(c.deps.NetConfig)
+		c.mu.Lock()
+		l.fresh = false
+		if clean {
+			c.debris = slices.DeleteFunc(c.debris, func(x *leftover) bool { return x == l })
+		}
+		c.mu.Unlock()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.debris) == 0
+}
+
+// ---- timers ----
+
+// timer calls a function once. A nil timer is not running.
+type timer struct {
+	ended bool // it has fired or was stopped; behind mu
+	quit  chan struct{}
+}
+
+// after runs f, in an update, once d has passed. mu is held.
+func (c *controller) after(d time.Duration, f func()) *timer {
+	t := &timer{quit: make(chan struct{})}
+	pt := c.deps.Clock.NewTimer(d)
+	c.tasks.Go(func() {
+		select {
+		case <-pt.C():
+			c.update(func() {
+				if !t.ended {
+					t.ended = true
+					f()
+				}
+			})
+		case <-t.quit:
+			pt.Stop()
+		}
+	})
+	return t
+}
+
+// stop is called with mu held.
+func (t *timer) stop() {
+	if t != nil && !t.ended {
+		t.ended = true
+		close(t.quit)
+	}
+}
+
+func (t *timer) running() bool { return t != nil && !t.ended }
+
+func isClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}

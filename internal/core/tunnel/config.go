@@ -49,24 +49,14 @@ func (c Config) route() netip.Prefix { return netip.PrefixFrom(c.Gateway, c.Gate
 
 func (c Config) validate() error {
 	bad := func(reason string) error { return fmt.Errorf("%w: %s", ErrConfig, reason) }
-	key, ok := decodeKeyFile(c.WGKeyFile)
-	if !ok {
-		return bad("wg.key is not a WireGuard private key")
-	}
-	defer clear(key[:])
-	// wireguard-go takes a zero private key for "no identity", and ignores
-	// a peer that has the device's own public key.
-	if key == ([keySize]byte{}) {
-		return bad("wg.key is all zero")
-	}
-	private, err := ecdh.X25519().NewPrivateKey(key[:])
+	public, err := PublicKey(c.WGKeyFile)
 	if err != nil {
-		return bad("wg.key is not a WireGuard private key")
+		return err
 	}
 	switch mtu := c.EffectiveMTU(); {
 	case c.HubPublicKey == [keySize]byte{}:
 		return bad("the Hub public key is all zero")
-	case c.HubPublicKey == [keySize]byte(private.PublicKey().Bytes()):
+	case c.HubPublicKey == public: // wireguard-go ignores such a peer
 		return bad("the Hub public key is the device's own")
 	case !c.Endpoint.Addr().Is4():
 		return bad("the endpoint is not an IPv4 address")
@@ -84,6 +74,25 @@ func (c Config) validate() error {
 		return bad("the MTU is out of range")
 	}
 	return nil
+}
+
+// PublicKey returns the public key that belongs to the content of wg.key. It
+// refuses with ErrConfig what Up refuses.
+func PublicKey(wgKeyFile bundle.Secret) (public [keySize]byte, err error) {
+	key, ok := decodeKeyFile(wgKeyFile)
+	defer clear(key[:])
+	if !ok {
+		return public, fmt.Errorf("%w: wg.key is not a WireGuard private key", ErrConfig)
+	}
+	// wireguard-go takes a zero private key for "no identity".
+	if key == ([keySize]byte{}) {
+		return public, fmt.Errorf("%w: wg.key is all zero", ErrConfig)
+	}
+	private, err := ecdh.X25519().NewPrivateKey(key[:])
+	if err != nil {
+		return public, fmt.Errorf("%w: wg.key is not a WireGuard private key", ErrConfig)
+	}
+	return [keySize]byte(private.PublicKey().Bytes()), nil
 }
 
 // decodeKeyFile decodes wg.key: 32 bytes in canonical base64 and LF.

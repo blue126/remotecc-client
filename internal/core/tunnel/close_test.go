@@ -244,3 +244,29 @@ func logClose(log *journal) func(method string) {
 		}
 	}
 }
+
+func TestDone(t *testing.T) {
+	for name, end := range map[string]func(*Tunnel, *fakehub.TUN) error{
+		"closed": func(tn *Tunnel, _ *fakehub.TUN) error { return tn.Close() },
+		"lost":   func(_ *Tunnel, dev *fakehub.TUN) error { dev.Fail(os.ErrInvalid); return nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := limit(t)
+			cfg := testConfig(t)
+			cfg.Bind = newStubBind()
+			dev, nc := newTestTUN(), &fake.NetConfig{}
+			tn := mustUp(t, cfg, dev, nc, newTestClock())
+			if isClosed(tn.Done()) {
+				t.Error("done from the start")
+			}
+			if err := end(tn, dev); err != nil {
+				t.Fatal(err)
+			}
+			await(t, ctx, tn.Done(), "the device is gone")
+			// Closing a device that is gone still resets the interface.
+			if err := closeTunnel(t, tn); err != nil || nc.Resets != 1 || dev.Closes() != 1 {
+				t.Errorf("Close: %v; %d resets, TUN closed %d times", err, nc.Resets, dev.Closes())
+			}
+		})
+	}
+}

@@ -442,3 +442,28 @@ func TestReadsFollowIdentification(t *testing.T) {
 		t.Errorf("%d reads before the identity was known", reads)
 	}
 }
+
+func TestStatusData(t *testing.T) {
+	line, ok := success("1", Result{Code: codes.OK, Data: StatusData{Version: "1.2.3", Tunnel: TunnelStateDown}})
+	if want := `{"id":"1","code":"OK","data":{"version":"1.2.3","device_id":null,"auto_check":false,"tunnel":"down","route":null,"last_handshake":null},"next":null}` + "\n"; !ok || string(line) != want {
+		t.Errorf("%s, want %s", line, want)
+	}
+
+	// The longest values, with a character that JSON spells in six bytes.
+	device, route, at := strings.Repeat("d", 28), strings.Repeat("\u2028", 32), "2026-01-01T00:00:00Z"
+	line, ok = success(strings.Repeat("i", maxID), Result{Code: codes.OK, Data: StatusData{
+		Version: strings.Repeat("9", 64), DeviceID: &device, AutoCheck: true, Tunnel: TunnelStateConnecting, Route: &route, LastHandshake: &at,
+	}})
+	if !ok || len(line) > MaxLine {
+		t.Fatalf("%d bytes, %v", len(line), ok)
+	}
+	var resp Response
+	if err := json.Unmarshal(line, &resp); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"version":"` + strings.Repeat("9", 64) + `","device_id":"` + device + `","auto_check":true,"tunnel":"connecting","route":"` +
+		strings.Repeat(`\u2028`, 32) + `","last_handshake":"` + at + `"}`
+	if string(resp.Data) != want {
+		t.Errorf("%s, want %s", resp.Data, want)
+	}
+}

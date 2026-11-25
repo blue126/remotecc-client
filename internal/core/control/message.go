@@ -64,10 +64,35 @@ type Response struct {
 	Next *string `json:"next"`
 }
 
-// StatusData is the data of a response to CmdStatus.
+// TunnelState says how far the daemon is with the tunnel. Values may be added.
+type TunnelState string
+
+// Tunnel states.
+const (
+	// TunnelStateDown: disconnected on request.
+	TunnelStateDown TunnelState = "down"
+	// TunnelStateConnecting: there is no tunnel, but there is to be one.
+	TunnelStateConnecting TunnelState = "connecting"
+	// TunnelStateUp: there is a tunnel. That says nothing about handshakes.
+	TunnelStateUp TunnelState = "up"
+)
+
+// StatusData is the data of a response to CmdStatus. Every key is always
+// present; keys may be added.
 type StatusData struct {
 	// Version is the semver of the daemon.
 	Version string `json:"version"`
+	// DeviceID is the device of the tunnel, or without one the device that
+	// was last read; nil when that did not work or has not happened yet.
+	DeviceID *string `json:"device_id"`
+	// AutoCheck says whether the daemon looks for updates by itself.
+	AutoCheck bool        `json:"auto_check"`
+	Tunnel    TunnelState `json:"tunnel"`
+	// Route is the name of the route of the tunnel, nil without one.
+	Route *string `json:"route"`
+	// LastHandshake is the time of the last handshake of the tunnel as UTC
+	// RFC 3339 with seconds, nil when there is none or it is not known.
+	LastHandshake *string `json:"last_handshake"`
 }
 
 // object decodes line as exactly one JSON object. Keys are kept as they are

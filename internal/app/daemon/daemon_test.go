@@ -1,238 +1,626 @@
 package daemon
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"net"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/blue126/remotecc-client/internal/core/bundle"
+	"github.com/blue126/remotecc-client/internal/core/codes"
 	"github.com/blue126/remotecc-client/internal/core/paths"
+	"github.com/blue126/remotecc-client/internal/core/state"
 	"github.com/blue126/remotecc-client/internal/port"
 	"github.com/blue126/remotecc-client/internal/port/fake"
 )
 
-// patience bounds every wait in real time.
-const patience = 20 * time.Second
-
-var employee = port.Identity{Kind: port.IdentityUID, Value: "501"}
-
-func deps(lis *fake.ControlListener) Deps {
-	return Deps{
-		Version:  "1.2.3",
-		Employee: employee,
-		Control:  lis,
-		Peers:    &fake.PeerCred{ByConn: fake.PeerOf},
-		Clock:    fake.NewClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
-	}
-}
-
-// run starts Run and returns what stops it and what it returns.
-func run(t *testing.T, d Deps) (cancel context.CancelFunc, wait func() error) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	result := make(chan error, 1)
-	go func() { result <- Run(ctx, d) }()
-	return cancel, func() error {
-		t.Helper()
-		select {
-		case err := <-result:
-			return err
-		case <-time.After(patience):
-			t.Fatal("Run did not return")
+func TestStart(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		e := newEnv(t)
+		e.lis.OnCleanup = func(context.Context) error {
+			if reads := e.fs.Reads(); len(reads) != 1 || reads[0].Path != e.files.State.Path || !e.lock.Held() || len(e.tuns) != 0 {
+				t.Errorf("at Cleanup: reads %v, lock held: %v, %d interfaces", reads, e.lock.Held(), len(e.tuns))
+			}
 			return nil
 		}
-	}
-}
-
-// await waits for ch to be ready or closed.
-func await(t *testing.T, ch <-chan struct{}) {
-	t.Helper()
-	select {
-	case <-ch:
-	case <-time.After(patience):
-		t.Fatal("waited too long")
-	}
-}
-
-// exchange sends line and returns the answer.
-func exchange(t *testing.T, c net.Conn, r *bufio.Reader, line string) string {
-	t.Helper()
-	if _, err := io.WriteString(c, line+"\n"); err != nil {
-		t.Fatal(err)
-	}
-	answer, err := r.ReadString('\n')
-	if err != nil {
-		t.Fatal(err)
-	}
-	return answer
-}
-
-func TestRun(t *testing.T) {
-	lis := &fake.ControlListener{}
-	listening := make(chan struct{}, 1)
-	lis.OnAccept = func() error {
-		select {
-		case listening <- struct{}{}:
-		default:
-		}
-		return nil
-	}
-	cancel, wait := run(t, deps(lis))
-	await(t, listening)
-
-	endpoint := paths.ControlEndpoint()
-	want := []fake.ControlCall{
-		{Op: fake.ControlCleanup, Endpoint: endpoint},
-		{Op: fake.ControlListen, Endpoint: endpoint, Employee: employee},
-		{Op: fake.ControlAccept},
-	}
-	if got := lis.Calls(); endpoint == "" || !slices.Equal(got, want) {
-		t.Errorf("steps %v, want %v", got, want)
-	}
-
-	ctx, done := context.WithTimeout(context.Background(), patience)
-	defer done()
-	for _, peer := range []port.Identity{employee, {Kind: port.IdentityUID, Value: "0"}} {
-		c, _, err := lis.Dial(ctx, peer)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer c.Close()
-		_ = c.SetDeadline(time.Now().Add(patience))
-		r := bufio.NewReader(c)
-		if got := exchange(t, c, r, `{"v":"1.0"}`); got != `{"v":"1.0"}`+"\n" {
-			t.Errorf("handshake: %s", got)
-		}
-		if got := exchange(t, c, r, `{"id":"1","cmd":"status"}`); got != `{"id":"1","code":"OK","data":{"version":"1.2.3"},"next":null}`+"\n" {
-			t.Errorf("status: %s", got)
-		}
-		for _, cmd := range []string{"up", "down", "route", "check-update", "apply-update", "set-auto-check", "logs", "dial"} {
-			if got := exchange(t, c, r, `{"id":"2","cmd":"`+cmd+`"}`); got != `{"id":"2","code":"COMMAND_REJECTED","data":null,"next":null}`+"\n" {
-				t.Errorf("%s: %s", cmd, got)
+		e.lis.OnListen = func(context.Context) error {
+			if len(e.tuns) != 0 || len(e.res.Lookups()) != 0 {
+				t.Error("connects before Listen")
 			}
+			return nil
 		}
-		// Valid arguments do not change that.
-		for _, req := range []string{
-			`"up","args":{}`, `"down","args":{}`, `"route","args":{"name":"主线路"}`, `"check-update","args":{}`, `"apply-update","args":null`,
-			`"set-auto-check","args":{"state":"on"}`, `"logs","args":{}`, `"logs","args":{"cursor":"a"}`,
-		} {
-			if got := exchange(t, c, r, `{"id":"2","cmd":`+req+`}`); got != `{"id":"2","code":"COMMAND_REJECTED","data":null,"next":null}`+"\n" {
-				t.Errorf("%s: %s", req, got)
+		e.begin()
+		endpoint := paths.ControlEndpoint()
+		want := []fake.ControlCall{
+			{Op: fake.ControlCleanup, Endpoint: endpoint},
+			{Op: fake.ControlListen, Endpoint: endpoint, Employee: employee},
+			{Op: fake.ControlAccept},
+		}
+		if got := e.lis.Calls(); endpoint == "" || !slices.Equal(got, want) {
+			t.Errorf("steps %v, want %v", got, want)
+		}
+		e.wantStatus("up", "demo", firstRoute, "")
+		e.finish()
+	})
+}
+
+func TestCommands(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		e := connected(t)
+		for _, peer := range []port.Identity{employee, root} {
+			cl := e.dial(peer)
+			for _, req := range []string{
+				`"route","args":{"name":"主线路"}`, `"check-update","args":{}`, `"apply-update","args":null`,
+				`"set-auto-check","args":{"state":"on"}`, `"logs","args":{}`, `"logs","args":{"cursor":"a"}`, `"route"`, `"dial"`,
+			} {
+				if got := cl.exchange(`{"id":"2","cmd":` + req + `}`); got != `{"id":"2","code":"COMMAND_REJECTED","data":null,"next":null}` {
+					t.Errorf("%s: %s", req, got)
+				}
 			}
+			for _, req := range []string{"up", "down", "status"} {
+				if got := cl.exchange(`{"id":"2","cmd":"` + req + `","args":{"x":""}}`); got != `{"id":"2","code":"COMMAND_REJECTED","data":null,"next":null}` {
+					t.Errorf("%s: %s", req, got)
+				}
+			}
+			_ = cl.conn.Close()
 		}
-	}
-
-	cancel()
-	if err := wait(); err != nil {
-		t.Errorf("Run: %v", err)
-	}
-	if !lis.Closed() {
-		t.Error("the listener is open")
-	}
+		e.wantTunnel("up")
+		e.finish()
+	})
 }
 
-func TestRunWithSID(t *testing.T) {
-	lis := &fake.ControlListener{}
-	listening := make(chan struct{}, 1)
-	lis.OnAccept = func() error { listening <- struct{}{}; return nil }
-	d := deps(lis)
-	d.Employee = port.Identity{Kind: port.IdentitySID, Value: "S-1-281474976710655-21"}
-	cancel, wait := run(t, d)
-	await(t, listening)
-	if got := lis.Calls()[1].Employee; got != d.Employee {
-		t.Errorf("Listen for %v", got)
-	}
-	cancel()
-	if err := wait(); err != nil {
-		t.Error(err)
-	}
+func TestStartWithSID(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		e := newEnv(t)
+		sid := port.Identity{Kind: port.IdentitySID, Value: "S-1-281474976710655-21"}
+		e.install(func(_ *bundle.Bundle, st *state.State) {
+			st.Employee = state.Employee{Kind: sid.Kind, Value: sid.Value}
+			st.EmployeeStateDir = `C:\Users\e\EmployeeWorkspace\remotecc\demo`
+		})
+		e.begin()
+		if got := e.lis.Calls()[1].Employee; got != sid {
+			t.Errorf("Listen for %v", got)
+		}
+		e.finish()
+	})
 }
 
-func TestRunRejectsEmployee(t *testing.T) {
-	for _, id := range []port.Identity{
-		{},
-		{Kind: port.IdentityUID},
-		{Kind: port.IdentityUID, Value: "4294967295"},
-		{Kind: port.IdentityUID, Value: "0501"},
-		{Kind: port.IdentitySID, Value: "S-1-5"},
-		{Kind: port.IdentitySID, Value: "S-1-281474976710656-21"},
-	} {
-		lis := &fake.ControlListener{}
-		d := deps(lis)
-		d.Employee = id
-		_, wait := run(t, d)
-		if err := wait(); err == nil {
-			t.Errorf("%v: no error", id)
+func TestSecondInstance(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		e := connected(t)
+		before, steps := e.counts(), len(e.lis.Calls())
+		err := run(e.ctx, e.deps, e.up)
+		if !errors.Is(err, port.ErrInstanceHeld) || Code(err) != codes.AlreadyRunning || err.Error() != "daemon: another instance is running" {
+			t.Errorf("Run: %v, code %s", err, Code(err))
 		}
-		if calls := lis.Calls(); len(calls) != 0 {
-			t.Errorf("%v: %v", id, calls)
+		e.wantCounts(before, counts{})
+		if n := len(e.lis.Calls()); n != steps {
+			t.Errorf("%d steps, then %d", steps, n)
 		}
-	}
+		if !e.lock.Held() {
+			t.Error("the lock is gone")
+		}
+		e.wantTunnel("up")
+		e.finish()
+	})
 }
 
-func TestRunStepFails(t *testing.T) {
-	failure := errors.New("no")
-	fail := func(context.Context) error { return failure }
-	for name, tc := range map[string]struct {
-		lis   *fake.ControlListener
+func TestStartFails(t *testing.T) {
+	fail := func(context.Context) error { return errInjected }
+	each(t, map[string]struct {
+		edit  func(*env)
+		is    error
 		steps int
 	}{
-		"cleanup": {&fake.ControlListener{OnCleanup: fail}, 1},
-		"listen":  {&fake.ControlListener{OnListen: fail}, 2},
-		"accept":  {&fake.ControlListener{OnAccept: func() error { return net.ErrClosed }}, 3},
+		"lock":            {func(e *env) { e.lock.Err = errInjected }, errInjected, 0},
+		"no directories":  {func(e *env) { e.deps.Roots = paths.Roots{} }, paths.ErrRoots, 0},
+		"state missing":   {func(e *env) { e.remove(e.files.State) }, state.ErrNotInstalled, 0},
+		"state corrupt":   {func(e *env) { e.put(e.files.State, "{") }, state.ErrCorrupt, 0},
+		"state no access": {func(e *env) { e.fs.FailRead(e.files.State.Path, fs.ErrPermission) }, fs.ErrPermission, 0},
+		"cleanup":         {func(e *env) { e.lis.OnCleanup = fail }, errInjected, 1},
+		"listen":          {func(e *env) { e.lis.OnListen = fail }, errInjected, 2},
+		// An error that only looks like a held lock.
+		"listen, misleading": {func(e *env) {
+			e.lis.OnListen = func(context.Context) error { return port.ErrInstanceHeld }
+		}, port.ErrInstanceHeld, 2},
+	}, func(t *testing.T, tc struct {
+		edit  func(*env)
+		is    error
+		steps int
+	}) {
+		e := newEnv(t)
+		tc.edit(e)
+		e.begin()
+		err := e.returned()
+		if !errors.Is(err, tc.is) || Code(err) != codes.InternalError || strings.Contains(err.Error(), tc.is.Error()) {
+			t.Errorf("Run: %v, code %s", err, Code(err))
+		}
+		if n := len(e.lis.Calls()); n != tc.steps || len(e.tuns) != 0 {
+			t.Errorf("%d steps, %d interfaces", n, len(e.tuns))
+		}
+	})
+}
+
+func TestCode(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want codes.Code
+	}{
+		{nil, codes.OK},
+		{errInjected, codes.InternalError},
+		{port.ErrInstanceHeld, codes.InternalError}, // not an error of Run
 	} {
-		_, wait := run(t, deps(tc.lis))
-		err := wait()
-		if tc.steps < 3 && !errors.Is(err, failure) || tc.steps == 3 && !errors.Is(err, net.ErrClosed) {
-			t.Errorf("%s: %v", name, err)
-		}
-		if calls := tc.lis.Calls(); len(calls) != tc.steps {
-			t.Errorf("%s: %v", name, calls)
-		}
-		if tc.steps == 3 && !tc.lis.Closed() {
-			t.Errorf("%s: the listener is open", name)
+		if got := Code(tc.err); got != tc.want {
+			t.Errorf("%v: %s, want %s", tc.err, got, tc.want)
 		}
 	}
 }
 
-// TestRunCancelledWhileOpening cancels while a step blocks; the step then
-// fails, with or without the error of the context, or succeeds after all.
+// hookLock runs a hook at the start of Acquire, which can make it fail.
+type hookLock struct {
+	port.InstanceLock
+	hook func() error
+}
+
+func (l hookLock) Acquire() (func(), error) {
+	if err := l.hook(); err != nil {
+		return nil, err
+	}
+	return l.InstanceLock.Acquire()
+}
+
+// hookFS does so for reads of path.
+type hookFS struct {
+	port.PrivFS
+	path string
+	hook func() error
+}
+
+func (f hookFS) ReadFile(p string) ([]byte, error) {
+	if p == f.path {
+		if err := f.hook(); err != nil {
+			return nil, err
+		}
+	}
+	return f.PrivFS.ReadFile(p)
+}
+
+// TestRunCancelledWhileOpening cancels during a step; the step then fails,
+// with or without the error of the context, or succeeds after all.
 func TestRunCancelledWhileOpening(t *testing.T) {
 	for name, result := range map[string]error{
-		"context error": context.Canceled, "other error": errors.New("interrupted"), "success": nil,
+		"context error": context.Canceled, "other error": errors.New("interrupted"), "lock held": port.ErrInstanceHeld, "success": nil,
 	} {
-		for step, steps := range map[string]int{"cleanup": 1, "listen": 2} {
+		for step, steps := range map[string]int{"lock": 0, "state": 0, "cleanup": 1, "listen": 2} {
 			t.Run(step+", "+name, func(t *testing.T) {
-				entered := make(chan struct{})
-				block := func(ctx context.Context) error {
-					close(entered)
-					<-ctx.Done()
-					return result
-				}
-				lis := &fake.ControlListener{}
-				if step == "cleanup" {
-					lis.OnCleanup = block
-				} else {
-					lis.OnListen = block
-				}
-				cancel, wait := run(t, deps(lis))
-				await(t, entered)
-				cancel()
-				if err := wait(); err != nil {
-					t.Errorf("Run: %v", err)
-				}
-				if calls := lis.Calls(); len(calls) != steps {
-					t.Errorf("steps %v", calls)
-				}
-				if opened := step == "listen" && result == nil; lis.Closed() != opened {
-					t.Errorf("closed %v, opened %v", lis.Closed(), opened)
-				}
+				bubble(t, func(t *testing.T) {
+					e := newEnv(t)
+					entered := false
+					hook := func() error {
+						entered = true
+						e.cancel()
+						return result
+					}
+					switch step {
+					case "lock":
+						e.deps.Lock = hookLock{e.lock, hook}
+					case "state":
+						e.deps.FS = hookFS{e.fs, e.files.State.Path, hook}
+					case "cleanup":
+						e.lis.OnCleanup = func(context.Context) error { return hook() }
+					case "listen":
+						e.lis.OnListen = func(context.Context) error { return hook() }
+					}
+					e.begin()
+					if !entered {
+						t.Fatal("the step was not reached")
+					}
+					e.finish()
+					if calls := e.lis.Calls(); len(calls) != steps {
+						t.Errorf("steps %v", calls)
+					}
+					if opened := step == "listen" && result == nil; e.lis.Closed() != opened {
+						t.Errorf("closed %v, opened %v", e.lis.Closed(), opened)
+					}
+					if len(e.tuns) != 0 || len(e.res.Lookups()) != 0 {
+						t.Error("tried to connect")
+					}
+				})
 			})
 		}
 	}
+}
+
+// TestFirstAttempt accepts connections whatever becomes of the first attempt.
+func TestFirstAttempt(t *testing.T) {
+	t.Run("stuck", func(t *testing.T) {
+		bubble(t, func(t *testing.T) {
+			e := newEnv(t)
+			var g gate
+			g.close()
+			e.res.OnLookup = func(ctx context.Context, _ string) error { return g.pass(ctx) }
+			e.begin()
+			e.wantStatus("connecting", "demo", "", "")
+			g.open()
+			e.settle()
+			e.wantTunnel("up")
+			e.finish()
+		})
+	})
+	t.Run("fails", func(t *testing.T) {
+		bubble(t, func(t *testing.T) {
+			e := newEnv(t)
+			e.openErr = errInjected
+			e.begin()
+			e.wantStatus("connecting", "demo", "", "")
+			e.openErr = nil
+			e.pass(retryDelay - time.Nanosecond)
+			e.wantTunnel("connecting")
+			e.pass(time.Nanosecond)
+			e.wantTunnel("up")
+			e.finish()
+		})
+	})
+}
+
+// TestRestart connects again although the last thing was down.
+func TestRestart(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		e := disconnected(t)
+		e.finish()
+		e.begin()
+		e.wantTunnel("up")
+		e.ended = false
+		e.finish()
+	})
+}
+
+// ---- the end ----
+
+func TestExit(t *testing.T) {
+	held := func(e *env) *gate { // the resolver waits
+		g := &gate{}
+		g.close()
+		e.res.OnLookup = func(ctx context.Context, _ string) error { return g.pass(ctx) }
+		return g
+	}
+	each(t, map[string]func(*env){
+		"connected": func(e *env) { e.begin(); e.wantTunnel("up") },
+		"resolving": func(e *env) {
+			g := held(e)
+			e.begin()
+			if g.waiting() != 1 {
+				e.t.Error("does not resolve")
+			}
+		},
+		"up waits for a handshake": func(e *env) {
+			e.begin()
+			c := e.send("up")
+			c.want("")
+			e.t.Cleanup(func() { c.wantAbort("TUNNEL_DOWN") })
+		},
+		"up waits for an attempt": func(e *env) {
+			held(e)
+			e.begin()
+			c := e.send("up")
+			c.want("")
+			e.t.Cleanup(func() { c.wantAbort("TUNNEL_DOWN") })
+		},
+		"backing off": func(e *env) {
+			e.openErr = errInjected
+			e.begin()
+			e.wantTunnel("connecting")
+		},
+		"status reads": func(e *env) {
+			g := &gate{}
+			e.newLink = func(l *testLink) { l.onStat = func() { _ = g.pass(e.ctx) } }
+			e.begin()
+			g.close()
+			cl := e.dial(employee)
+			out := cl.send(`{"id":"1","cmd":"status"}`)
+			e.settle()
+			if g.waiting() != 1 {
+				e.t.Error("does not read")
+			}
+			e.cancel()
+			e.settle()
+			if s, ok := <-out; ok && s != `{"id":"1","code":"OK","data":`+statusText("connecting", "demo", "", "")+`,"next":null}` {
+				e.t.Errorf("answer %s", s)
+			}
+			if !e.lock.Held() {
+				e.t.Error("a task is left behind")
+			}
+			g.open() // the read itself cannot be cancelled
+		},
+		"down": func(e *env) { e.begin(); e.do("down", "OK") },
+	}, func(t *testing.T, state func(*env)) {
+		e := newEnv(t)
+		state(e)
+		e.finish()
+		for i, l := range e.links {
+			if l.closes != 1 {
+				t.Errorf("tunnel %d closed %d times", i, l.closes)
+			}
+		}
+	})
+}
+
+func TestExitWhileDownWaits(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		e := newEnv(t)
+		var g gate
+		e.nc.OnReset = func(string) error { return g.pass(e.ctx) }
+		e.begin()
+		g.close()
+		c := e.send("down")
+		c.want("")
+		e.cancel()
+		c.wantAbort("INTERNAL_ERROR")
+		if !e.lock.Held() || e.open != 1 {
+			t.Error("the cleanup was abandoned")
+		}
+		g.open()
+		e.finish()
+		if e.nc.Resets != 1 {
+			t.Errorf("%d resets", e.nc.Resets)
+		}
+	})
+}
+
+// TestExitWhileDownWaitsForAnAttempt ends when the round of down will never
+// come.
+func TestExitWhileDownWaitsForAnAttempt(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		e := newEnv(t)
+		var g gate
+		g.close()
+		e.onOpen = func() { _ = g.pass(e.ctx) }
+		e.begin()
+		c := e.send("down")
+		c.want("")
+		e.cancel()
+		c.wantAbort("INTERNAL_ERROR")
+		if !e.lock.Held() || e.open != 1 {
+			t.Error("the attempt was abandoned")
+		}
+		g.open()
+		e.finish()
+	})
+}
+
+// TestExitWithLateResult ends while a step of an attempt blocks, which then
+// succeeds.
+func TestExitWithLateResult(t *testing.T) {
+	each(t, map[string]func(*env, *gate){
+		"open": func(e *env, g *gate) { e.onOpen = func() { _ = g.pass(e.ctx) } },
+		"configure": func(e *env, g *gate) {
+			e.nc.OnConfigure = func(string) error { return g.pass(e.ctx) }
+		},
+		"up": func(e *env, g *gate) { e.afterUp = func() error { return g.pass(e.ctx) } },
+	}, func(t *testing.T, edit func(*env, *gate)) {
+		e := newEnv(t)
+		var g gate
+		g.close()
+		edit(e, &g)
+		e.begin()
+		if g.waiting() != 1 {
+			t.Fatal("the step was not reached")
+		}
+		e.cancel()
+		e.settle()
+		if !e.lock.Held() || !e.lis.Closed() || e.open != 1 {
+			t.Errorf("lock held: %v, listener closed: %v, %d interfaces", e.lock.Held(), e.lis.Closed(), e.open)
+		}
+		g.open()
+		e.finish()
+	})
+}
+
+func TestExitBecauseOfTheListener(t *testing.T) {
+	each(t, map[string]struct {
+		err error
+		is  error
+	}{
+		"closed":        {net.ErrClosed, net.ErrClosed},
+		"keeps failing": {errInjected, errInjected},
+	}, func(t *testing.T, tc struct{ err, is error }) {
+		e := newEnv(t)
+		var fails error
+		e.lis.OnAccept = func() error { return fails }
+		e.begin()
+		e.wantTunnel("up")
+		waiting := e.send("up")
+		waiting.want("")
+		fails = tc.err
+		_ = e.dial2(t) // wakes Accept
+		for range 10 {
+			e.clock.Advance(time.Second)
+			e.settle()
+		}
+		err := e.returned()
+		if !errors.Is(err, tc.is) || Code(err) != codes.InternalError || err.Error() != "daemon: the control channel failed" {
+			t.Errorf("Run: %v", err)
+		}
+		waiting.wantAbort("TUNNEL_DOWN")
+		if e.nc.Resets != 1 || len(e.nc.Interfaces) != 0 {
+			t.Errorf("%d resets, left %v", e.nc.Resets, e.nc.Interfaces)
+		}
+	})
+}
+
+// dial2 connects without any exchange.
+func (e *env) dial2(t *testing.T) net.Conn {
+	t.Helper()
+	c, _, err := e.lis.Dial(e.ctx, employee)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// TestExitWithLeftovers cannot clean up at the end.
+func TestExitWithLeftovers(t *testing.T) {
+	each(t, map[string]struct {
+		before func(*env)
+		resets int // at the end
+		serve  bool
+	}{
+		// The tunnel is closed, and what is left then is tried once more.
+		"tunnel":         {func(e *env) { e.wantTunnel("up") }, 2, false},
+		"tunnel, accept": {func(e *env) { e.wantTunnel("up") }, 2, true},
+		"after down": {func(e *env) {
+			e.nc.ResetErr = errInjected
+			e.do("down", "INTERNAL_ERROR")
+		}, 1, false},
+		"after a failed attempt": {func(e *env) {
+			e.do("down", "OK")
+			e.nc.ConfigureErr, e.nc.ResetErr = errInjected, errInjected
+			e.do("up", "TUNNEL_DOWN")
+		}, 1, false},
+	}, func(t *testing.T, tc struct {
+		before func(*env)
+		resets int
+		serve  bool
+	}) {
+		e := newEnv(t)
+		var fails error
+		e.lis.OnAccept = func() error { return fails }
+		e.begin()
+		tc.before(e)
+		e.nc.ResetErr = errInjected
+		resets := e.counts().resets
+		if tc.serve {
+			fails = net.ErrClosed
+			_ = e.dial2(t)
+		} else {
+			e.cancel()
+		}
+		err := e.returned()
+		if !errors.Is(err, ErrCleanup) || errors.Is(err, net.ErrClosed) != tc.serve || Code(err) != codes.InternalError ||
+			err.Error() != "daemon: cannot undo the configuration of an interface" {
+			t.Errorf("Run: %v", err)
+		}
+		if n := e.nc.Resets - resets; n != tc.resets {
+			t.Errorf("%d resets, want %d", n, tc.resets)
+		}
+	})
+}
+
+// TestExitCleansUp gets rid of what was left before.
+func TestExitCleansUp(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		e := connected(t)
+		e.nc.ResetErr = errInjected
+		e.do("down", "INTERNAL_ERROR")
+		e.nc.ResetErr = nil
+		e.finish()
+	})
+}
+
+// ---- sessions ----
+
+func TestSessionsWaiting(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		e := connected(t)
+		gone := e.send("up")
+		e.pass(10 * time.Second)
+		var others []*call
+		for range 15 {
+			others = append(others, e.send("up"))
+		}
+		busy := func() {
+			t.Helper()
+			data := make(chan string, 1)
+			c := e.dial2(t)
+			go func() {
+				all, _ := io.ReadAll(c)
+				data <- string(all)
+			}()
+			e.settle()
+			select {
+			case got := <-data:
+				if got != `{"id":null,"code":"CONTROL_BUSY","data":null,"next":null}`+"\n" {
+					t.Errorf("answer %q", got)
+				}
+			default:
+				t.Error("no answer")
+			}
+		}
+		busy()
+		_ = gone.client.conn.Close()
+		e.pass(upBudget - 10*time.Second - time.Second)
+		busy()
+		e.pass(time.Second)
+		e.wantTunnel("up")
+		for _, c := range others {
+			c.want("")
+		}
+		e.pass(9 * time.Second)
+		for _, c := range others {
+			c.want("")
+		}
+		e.pass(time.Second)
+		for _, c := range others {
+			c.want("NO_RECENT_HANDSHAKE")
+		}
+		e.wantCounts(counts{}, counts{opens: 1, lookups: 1, reads: 4})
+		e.finish()
+	})
+}
+
+// ---- files ----
+
+// keyFS hands out the bytes of wg.key and looks at them later.
+type keyFS struct {
+	port.PrivFS
+	path string
+	got  [][]byte
+}
+
+func (f *keyFS) ReadFile(p string) ([]byte, error) {
+	data, err := f.PrivFS.ReadFile(p)
+	if p == f.path {
+		f.got = append(f.got, data)
+	}
+	return data, err
+}
+
+// gatedFS stops reads of path at a gate.
+type gatedFS struct {
+	port.PrivFS
+	path string
+	g    *gate
+}
+
+func (f gatedFS) ReadFile(p string) ([]byte, error) {
+	if p == f.path {
+		_ = f.g.pass(context.Background())
+	}
+	return f.PrivFS.ReadFile(p)
+}
+
+func TestKeyBytesAreCleared(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		e := newEnv(t)
+		k := &keyFS{PrivFS: e.fs, path: e.files.WGKey.Path}
+		e.deps.FS = k
+		e.begin()
+		e.do("down", "OK")
+		e.put(e.files.WGKey, string(make([]byte, 45))+"x") // not a key
+		e.do("up", "INTERNAL_ERROR")
+		if len(k.got) != 2 {
+			t.Fatalf("%d reads", len(k.got))
+		}
+		for _, data := range k.got {
+			if len(data) == 0 || slices.ContainsFunc(data, func(b byte) bool { return b != 0 }) {
+				t.Error("the bytes are still there")
+			}
+		}
+		e.finish()
+	})
 }

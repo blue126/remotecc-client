@@ -243,6 +243,11 @@ func (t *Tunnel) Stats() (Stats, error) {
 	return s, nil
 }
 
+// Done returns a channel that is closed once the WireGuard device is gone,
+// whether Close shut it down or it did so by itself. Close has to be called
+// in either case.
+func (t *Tunnel) Done() <-chan struct{} { return t.eng().Wait() }
+
 // Close undoes the interface configuration and shuts the tunnel down, even
 // if the former fails. Then it returns a *CleanupError, and calling Close
 // again repeats only the failed part. Concurrent calls share one attempt; after a
