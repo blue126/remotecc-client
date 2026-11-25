@@ -201,6 +201,8 @@ func splitUp(err error) (stage error, left *tunnel.CleanupError) {
 
 // logger writes the log of one run. Lines of the same message and reason are
 // written once per logWindow; the next one after it says how many were not.
+// Changes of the target and the tunnel, and first handshakes, are not limited:
+// the last one in the log has to be the state.
 // The fields are behind mu, which is held while a line is written: lines
 // come in order, and none after close. Whoever writes a line may hold other
 // locks, so a handler must not call back into the daemon.
@@ -296,6 +298,9 @@ func (l *logger) failed(level slog.Level, msg, reason string, c cause) {
 func (l *logger) cleanup(reason string, err error) {
 	l.failed(slog.LevelError, msgCleanupFailed, reason, causeOf(err))
 }
+
+// change writes the line about a change of the target or the tunnel.
+func (l *logger) change(msg, reason string) { l.write(slog.LevelInfo, msg, reason, false, nil) }
 
 // handshake writes the line about the first handshake of a tunnel.
 func (l *logger) handshake(at time.Time) {

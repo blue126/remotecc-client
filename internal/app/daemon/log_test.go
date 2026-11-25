@@ -358,6 +358,30 @@ func TestLogOfARun(t *testing.T) {
 	})
 }
 
+// TestLogOfChanges has the same changes several times in less than a minute.
+func TestLogOfChanges(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		e := connected(t, func(e *env) { e.handshake = e.clock.Now() })
+		e.pass(pollInterval)
+		const greeting = "first_handshake handshake_at=2026-01-01T00:00:00Z"
+		e.wantLog(append(begun, greeting)...)
+		for range 3 {
+			e.do("down", "OK")
+			e.wantLog("target_changed disconnect", "tunnel_down disconnect")
+			e.do("up", "OK")
+			e.wantLog("target_changed connect", "tunnel_up", greeting)
+		}
+		e.handshake = time.Time{}
+		for range 3 {
+			e.lose()
+			e.wantLog("tunnel_down device_lost")
+			e.pass(retryDelay)
+			e.wantLog("tunnel_up")
+		}
+		e.finish()
+	})
+}
+
 // TestLogIsOptional has no log at all.
 func TestLogIsOptional(t *testing.T) {
 	bubble(t, func(t *testing.T) {

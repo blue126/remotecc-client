@@ -218,7 +218,7 @@ func (c *controller) aim(connect bool) {
 	if connect {
 		reason = reasonConnect
 	}
-	c.log.info(msgTarget, reason)
+	c.log.change(msgTarget, reason)
 }
 
 // greet logs the first handshake of inst, also when that is not the current
@@ -236,7 +236,7 @@ func (c *controller) retire(reason string) {
 	if c.inst == nil {
 		return
 	}
-	c.log.info(msgTunnelDown, reason)
+	c.log.change(msgTunnelDown, reason)
 	close(c.inst.retired)
 	c.debris = append(c.debris, &leftover{link: c.inst.link, fresh: true})
 	c.inst = nil
@@ -408,7 +408,7 @@ func (c *controller) finish(r *round, clean bool) {
 func (c *controller) publish(o outcome) {
 	inst := &instance{link: o.link, deviceID: o.deviceID, route: o.route, retired: make(chan struct{})}
 	c.inst = inst
-	c.log.info(msgTunnelUp, "")
+	c.log.change(msgTunnelUp, "")
 	if len(c.waiters) > 0 {
 		c.read(true)
 	}
