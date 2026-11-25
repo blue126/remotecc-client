@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"log/slog"
 	"slices"
 	"sync"
 	"time"
@@ -19,7 +20,8 @@ const (
 	upBudget = 120 * time.Second
 	// handshakeAge is how old a handshake may be to count.
 	handshakeAge = 180 * time.Second
-	// pollInterval is how often the handshake is read while up waits.
+	// pollInterval is how often the handshake is read while up waits, and until
+	// there is a first one.
 	pollInterval = time.Second
 	// retryDelay runs from a failure, or from the loss of the device, until
 	// the next attempt. [ASSUMPTION]
@@ -55,6 +57,7 @@ func realUp(cfg tunnel.Config, dev tun.Device, nc port.NetConfig, clock port.Clo
 type controller struct {
 	ctx     context.Context // of Run
 	deps    Deps
+	log     *logger
 	upFunc  upFunc
 	store   *state.Store
 	keyPath string
@@ -95,6 +98,7 @@ type instance struct {
 	deviceID, route string
 	retired         chan struct{} // closed when it is not the current one any more
 	reading         bool          // a poll is running
+	greeted         bool          // its first handshake was seen
 }
 
 // waiter is an up that waits.
@@ -123,16 +127,17 @@ type leftover struct {
 	fresh  bool   // not tried yet
 }
 
-func (l *leftover) clean(nc port.NetConfig) bool {
+// clean returns the error, and what failed.
+func (l *leftover) clean(nc port.NetConfig) (reason string, err error) {
 	if l.link != nil {
-		return l.link.Close() == nil
+		return reasonClose, l.link.Close()
 	}
-	return nc.Reset(l.ifname) == nil
+	return reasonReset, nc.Reset(l.ifname)
 }
 
-func newController(ctx context.Context, deps Deps, up upFunc, store *state.Store, keyPath string, autoCheck bool) *controller {
+func newController(ctx context.Context, deps Deps, log *logger, up upFunc, store *state.Store, keyPath string, autoCheck bool) *controller {
 	c := &controller{
-		ctx: ctx, deps: deps, upFunc: up, store: store, keyPath: keyPath,
+		ctx: ctx, deps: deps, log: log, upFunc: up, store: store, keyPath: keyPath,
 		connect: true, autoCheck: autoCheck,
 	}
 	c.gen = c.newGeneration()
@@ -186,13 +191,13 @@ func (c *controller) halt() {
 		return
 	}
 	c.stopped = true
-	c.renew()
+	c.renew(reasonStopping)
 	c.gen.cancel()
 }
 
 // renew begins a generation. What is left of the old one is its operation,
-// if one is running, and the duty to clean up.
-func (c *controller) renew() {
+// if one is running, and the duty to clean up. reason is for the log.
+func (c *controller) renew(reason string) {
 	c.gen.cancel()
 	c.gen = c.newGeneration()
 	for len(c.waiters) > 0 {
@@ -200,14 +205,38 @@ func (c *controller) renew() {
 	}
 	c.running, c.pending = nil, nil
 	c.retry.stop()
-	c.retire()
+	c.retire(reason)
 }
 
-// retire hands the instance over to the cleanup.
-func (c *controller) retire() {
+// aim changes what the tunnel is meant to be.
+func (c *controller) aim(connect bool) {
+	if c.connect == connect {
+		return
+	}
+	c.connect = connect
+	reason := reasonDisconnect
+	if connect {
+		reason = reasonConnect
+	}
+	c.log.info(msgTarget, reason)
+}
+
+// greet logs the first handshake of inst, also when that is not the current
+// instance any more.
+func (c *controller) greet(inst *instance, s tunnel.Stats) {
+	if inst.greeted || s.LastHandshake.IsZero() {
+		return
+	}
+	inst.greeted = true
+	c.log.handshake(s.LastHandshake)
+}
+
+// retire hands the instance over to the cleanup. reason is for the log.
+func (c *controller) retire(reason string) {
 	if c.inst == nil {
 		return
 	}
+	c.log.info(msgTunnelDown, reason)
 	close(c.inst.retired)
 	c.debris = append(c.debris, &leftover{link: c.inst.link, fresh: true})
 	c.inst = nil
@@ -215,7 +244,7 @@ func (c *controller) retire() {
 
 // lose is called when the device has shut down by itself.
 func (c *controller) lose() {
-	c.retire()
+	c.retire(reasonDeviceLost)
 	c.retryLater()
 }
 
@@ -248,8 +277,8 @@ func (c *controller) commit(w *waiter, code codes.Code) {
 }
 
 // settle gives the waiters their results as far as they follow from the
-// state, and polls for the others. A change of the generation and a
-// handshake have done so by themselves, before.
+// state, and polls for the others, and for the first handshake. A change of
+// the generation and a handshake have done so by themselves, before.
 func (c *controller) settle() {
 	now := c.deps.Clock.Now()
 	polling := false
@@ -270,26 +299,31 @@ func (c *controller) settle() {
 		}
 	}
 	switch {
-	case !polling || c.inst == nil:
+	case c.inst == nil || !polling && c.inst.greeted:
 		c.poll.stop()
 	case !c.poll.running():
-		c.poll = c.after(pollInterval, func() { c.read() })
+		c.poll = c.after(pollInterval, func() {
+			// Without anyone who waits for more than the last read, this is
+			// for the log alone.
+			c.read(slices.ContainsFunc(c.waiters, func(w *waiter) bool { return !w.due }))
+		})
 	}
 }
 
-// read looks for a handshake of the current instance, for all waiters.
-func (c *controller) read() {
+// read looks for a handshake of the current instance, for all waiters if
+// waited.
+func (c *controller) read(waited bool) {
 	inst := c.inst
 	if inst == nil || inst.reading {
 		return
 	}
 	inst.reading = true
-	c.stats(inst, func() { inst.reading = false })
+	c.stats(inst, waited, func() { inst.reading = false })
 }
 
 // lastRead does so for w, whose time is up.
 func (c *controller) lastRead(w *waiter) {
-	c.stats(c.inst, func() {
+	c.stats(c.inst, true, func() {
 		if !slices.Contains(c.waiters, w) {
 			return
 		}
@@ -301,14 +335,18 @@ func (c *controller) lastRead(w *waiter) {
 	})
 }
 
-// stats reads the state of inst, lets the waiters have the result, and then
-// calls done. A result that is not of the current instance any more does
-// not count, and neither does one that could not be read.
-func (c *controller) stats(inst *instance, done func()) {
+// stats reads the state of inst, lets the log and, if waited, the waiters
+// have the result, and then calls done. For the waiters, a result that is not
+// of the current instance any more does not count. One that could not be read
+// counts for nobody.
+func (c *controller) stats(inst *instance, waited bool, done func()) {
 	c.tasks.Go(func() {
 		s, err := inst.link.Stats()
 		c.update(func() {
-			if err == nil && inst == c.inst && recent(c.deps.Clock.Now(), s.LastHandshake) {
+			if err == nil {
+				c.greet(inst, s)
+			}
+			if waited && err == nil && inst == c.inst && recent(c.deps.Clock.Now(), s.LastHandshake) {
 				for len(c.waiters) > 0 {
 					c.commit(c.waiters[0], codes.OK)
 				}
@@ -370,8 +408,9 @@ func (c *controller) finish(r *round, clean bool) {
 func (c *controller) publish(o outcome) {
 	inst := &instance{link: o.link, deviceID: o.deviceID, route: o.route, retired: make(chan struct{})}
 	c.inst = inst
+	c.log.info(msgTunnelUp, "")
 	if len(c.waiters) > 0 {
-		c.read()
+		c.read(true)
 	}
 	c.tasks.Go(func() {
 		select {
@@ -387,10 +426,16 @@ func (c *controller) publish(o outcome) {
 // try makes the attempt a.
 func (c *controller) try(a *attempt) {
 	o := c.build(a.gen)
+	if f := o.fault; f.reason != "" {
+		c.log.failed(slog.LevelWarn, msgConnectFailed, f.reason, f.cause)
+	}
+	if o.left != nil {
+		c.log.cleanup(reasonReset, o.left)
+	}
 	stale := false
 	c.update(func() {
-		if o.leftover != "" {
-			c.debris = append(c.debris, &leftover{ifname: o.leftover})
+		if o.left != nil {
+			c.debris = append(c.debris, &leftover{ifname: o.left.Interface})
 		}
 		stale = a.gen != c.gen
 		if stale && o.link != nil {
@@ -406,7 +451,7 @@ func (c *controller) try(a *attempt) {
 			c.running = nil
 			for _, w := range c.waiters {
 				if w.attempt == a {
-					w.failure = o.code
+					w.failure = o.fault.code
 				}
 			}
 			c.retryLater()
@@ -416,6 +461,9 @@ func (c *controller) try(a *attempt) {
 		return
 	}
 	err := o.link.Close()
+	if err != nil {
+		c.log.cleanup(reasonClose, err)
+	}
 	c.update(func() {
 		if err != nil {
 			c.debris = append(c.debris, &leftover{link: o.link})
@@ -438,10 +486,13 @@ func (c *controller) cleanUp(ctx context.Context, freshOnly bool) bool {
 		if ctx.Err() != nil {
 			return false
 		}
-		clean := l.clean(c.deps.NetConfig)
+		reason, err := l.clean(c.deps.NetConfig)
+		if err != nil {
+			c.log.cleanup(reason, err)
+		}
 		c.mu.Lock()
 		l.fresh = false
-		if clean {
+		if err == nil {
 			c.debris = slices.DeleteFunc(c.debris, func(x *leftover) bool { return x == l })
 		}
 		c.mu.Unlock()

@@ -63,6 +63,7 @@ type env struct {
 	nc    *fake.NetConfig
 	res   *fake.Resolver
 	deps  Deps
+	log   *logBuffer
 
 	// openErr fails OpenTUN. editTUN changes a new interface. onOpen runs in
 	// OpenTUN after the interface was made.
@@ -165,7 +166,7 @@ func (l *testLink) Close() error {
 	err := l.nc.Reset(l.ifname)
 	l.shutDown()
 	if err != nil {
-		return &tunnel.CleanupError{Interface: l.ifname}
+		return errors.Join(&tunnel.CleanupError{Interface: l.ifname}, port.Cause(err))
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -204,8 +205,8 @@ func scriptedUp(cfg tunnel.Config, dev tun.Device, nc port.NetConfig) (*testLink
 		}
 		return nil, stage
 	}
-	if nc.Configure(name, cfg.DeviceAddress, cfg.Gateway, netip.PrefixFrom(cfg.Gateway, 32), cfg.EffectiveMTU()) != nil {
-		return abandon(tunnel.ErrConfigure)
+	if err := nc.Configure(name, cfg.DeviceAddress, cfg.Gateway, netip.PrefixFrom(cfg.Gateway, 32), cfg.EffectiveMTU()); err != nil {
+		return abandon(errors.Join(tunnel.ErrConfigure, port.Cause(err)))
 	}
 	if mtu, err := dev.MTU(); err != nil || mtu != cfg.EffectiveMTU() {
 		return abandon(tunnel.ErrMTU)
@@ -305,6 +306,7 @@ func newEnv(t *testing.T) *env {
 		nc:    &fake.NetConfig{},
 		res:   &fake.Resolver{Hosts: map[string][]netip.Addr{hubHost: {hubAddr}}},
 	}
+	e.log = &logBuffer{}
 	ctx, cancel := context.WithCancel(context.Background())
 	e.ctx = ctx
 	t.Cleanup(cancel)
@@ -319,7 +321,7 @@ func newEnv(t *testing.T) *env {
 	e.deps = Deps{
 		Version: "1.2.3", Roots: testRoots(), Lock: e.lock, FS: e.fs, Control: e.lis,
 		Peers: &fake.PeerCred{ByConn: fake.PeerOf}, Clock: e.clock, NetConfig: e.nc, Resolver: e.res,
-		OpenTUN: e.openTUN, Bind: e.bind,
+		OpenTUN: e.openTUN, Bind: e.bind, Log: e.log.logger(),
 	}
 	return e
 }
@@ -505,6 +507,7 @@ func (e *env) returned() error {
 // checkEnd checks what holds after every run.
 func (e *env) checkEnd() {
 	e.t.Helper()
+	e.log.check(e.t)
 	if e.lock.Held() {
 		e.t.Error("the lock is held")
 	}

@@ -111,7 +111,7 @@ func TestUpOrder(t *testing.T) {
 		dev.Called = func(m string) { log.add("%s", m) }
 		eng := newStubEngine(func() (string, error) { return "", nil })
 		eng.log = log
-		make := func(d tun.Device, b conn.Bind) engine {
+		make := func(d tun.Device, b conn.Bind, _ func(Event)) engine {
 			if d != tun.Device(dev) || b == nil {
 				t.Errorf("device made of %v, %v", d, b)
 			}
@@ -184,8 +184,8 @@ func TestStageFailures(t *testing.T) {
 				}
 				tc.edit(r)
 				var made []engine
-				tn, err := up(r.cfg, r.dev, r.nc, hookClock{newTestClock(), r.onNow}, func(d tun.Device, b conn.Bind) engine {
-					eng := newEngine(d, b)
+				tn, err := up(r.cfg, r.dev, r.nc, hookClock{newTestClock(), r.onNow}, func(d tun.Device, b conn.Bind, event func(Event)) engine {
+					eng := newEngine(d, b, event)
 					made = append(made, eng)
 					return eng
 				})

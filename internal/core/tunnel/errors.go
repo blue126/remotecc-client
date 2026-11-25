@@ -3,11 +3,14 @@ package tunnel
 import (
 	"errors"
 	"strconv"
+
+	"github.com/blue126/remotecc-client/internal/port"
 )
 
-// Every error of this package has a fixed text. Neither wireguard-go's texts
+// Every error of this package has a fixed text. Neither wireguard-go's errors
 // (they quote the configuration, private key included) nor those of the
-// adapters are wrapped.
+// adapters are wrapped. Of the latter, what port.Cause finds is wrapped in
+// ErrInterface, ErrConfigure, ErrMTU and *CleanupError.
 var (
 	// ErrConfig reports a Config that Up does not accept.
 	ErrConfig = errors.New("tunnel: invalid configuration")
@@ -34,13 +37,31 @@ var (
 	ErrClosed = errors.New("tunnel: closed")
 )
 
+// stageError is kind, with the text of kind only, caused by cause.
+type stageError struct {
+	kind  error
+	cause error // a result of port.Cause
+}
+
+// failed returns a new error that is kind, because of err, an error of an
+// adapter or nil.
+func failed(kind, err error) error { return &stageError{kind: kind, cause: port.Cause(err)} }
+
+func (e *stageError) Error() string        { return e.kind.Error() }
+func (e *stageError) Is(target error) bool { return target == e.kind }
+func (e *stageError) Unwrap() error        { return e.cause }
+
 // CleanupError reports that NetConfig.Reset failed, so that what Configure
 // did may still be there. The interface name must not be used again until a
 // Reset for it succeeds.
 type CleanupError struct {
 	Interface string
+	cause     error // a result of port.Cause
 }
 
 func (e *CleanupError) Error() string {
 	return "tunnel: cleanup of interface " + strconv.Quote(e.Interface) + " failed"
 }
+
+// Unwrap returns what port.Cause finds in the error of Reset.
+func (e *CleanupError) Unwrap() error { return e.cause }

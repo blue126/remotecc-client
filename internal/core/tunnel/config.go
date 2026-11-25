@@ -34,6 +34,11 @@ type Config struct {
 	MTU int
 	// Bind carries the encrypted packets; nil means UDP sockets.
 	Bind conn.Bind
+	// Event, when set, is called with what wireguard-go logs, on any
+	// goroutine and possibly while the device holds its locks, even after
+	// Close. It must not block, and must not call the Tunnel: Stats would
+	// deadlock.
+	Event func(Event) `json:"-"`
 }
 
 // EffectiveMTU returns the MTU the interface has to have.

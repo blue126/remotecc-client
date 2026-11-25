@@ -28,9 +28,9 @@ func (c *controller) up(ctx context.Context, _ control.NoArgs) (control.Result, 
 		case c.stopped:
 			c.commit(w, codes.TunnelDown)
 		case c.inst != nil:
-			c.stats(c.inst, func() {})
+			c.stats(c.inst, true, func() {})
 		default:
-			c.connect = true
+			c.aim(true)
 			w.attempt = c.request()
 		}
 	})
@@ -60,8 +60,8 @@ func (c *controller) down(ctx context.Context, _ control.NoArgs) (control.Result
 		if c.stopped {
 			return
 		}
-		c.connect = false
-		c.renew()
+		c.aim(false)
+		c.renew(reasonDisconnect)
 		if c.round == nil {
 			c.round = &round{done: make(chan struct{})}
 		}
@@ -96,6 +96,9 @@ func (c *controller) status(ctx context.Context, _ control.NoArgs) (control.Resu
 		c.tasks.Go(func() {
 			s, err := inst.link.Stats()
 			c.update(func() {
+				if err == nil {
+					c.greet(inst, s)
+				}
 				// Nothing of an earlier instance may be in the answer.
 				data := c.snapshot()
 				if inst == c.inst && err == nil {

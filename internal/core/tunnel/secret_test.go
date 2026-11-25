@@ -1,16 +1,13 @@
 package tunnel
 
 import (
-	"bytes"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
-	"log/slog"
 	"os"
-	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -22,62 +19,11 @@ import (
 	"github.com/blue126/remotecc-client/test/e2e/fakehub"
 )
 
-// spellings are the ways in which a key could show up, whole or in part.
-func spellings(key [32]byte) []string {
-	var out []string
-	clamped := key
-	clamped[0] &= 248
-	clamped[31] = clamped[31]&127 | 64
-	for _, k := range [][]byte{key[:], clamped[:], key[:12], key[12:24]} {
-		out = append(out, hex.EncodeToString(k), strings.ToUpper(hex.EncodeToString(k)),
-			strings.TrimRight(base64.StdEncoding.EncodeToString(k), "="),
-			strings.TrimRight(base64.URLEncoding.EncodeToString(k), "="),
-			strings.Trim(fmt.Sprint(k), "[]"), strings.ReplaceAll(strings.Trim(fmt.Sprint(k), "[]"), " ", ","),
-			strings.TrimSuffix(strings.TrimPrefix(fmt.Sprintf("%#v", k), "[]byte{"), "}"), string(k))
-	}
-	return out
-}
-
+// leaks reports whether text shows key, whole or in part.
 func leaks(key [32]byte, text string) bool {
-	for _, s := range spellings(key) {
-		if strings.Contains(text, s) {
-			return true
-		}
-	}
-	return false
-}
-
-// rendered is v in every way the program could print or log it.
-func rendered(v any) string {
-	var b bytes.Buffer
-	for _, f := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%X", "%d"} {
-		fmt.Fprintf(&b, f+"\n", v)
-	}
-	if data, err := json.Marshal(v); err == nil {
-		b.Write(data)
-	} else {
-		fmt.Fprintln(&b, err)
-	}
-	for _, h := range []slog.Handler{slog.NewTextHandler(&b, nil), slog.NewJSONHandler(&b, nil)} {
-		slog.New(h).With("with", v).Info("m", "v", v, slog.Group("g", "v", v))
-	}
-	return b.String()
-}
-
-// tree is err and everything below it.
-func tree(err error) []error {
-	out := []error{err}
-	switch e := err.(type) {
-	case interface{ Unwrap() error }:
-		if u := e.Unwrap(); u != nil {
-			out = append(out, tree(u)...)
-		}
-	case interface{ Unwrap() []error }:
-		for _, u := range e.Unwrap() {
-			out = append(out, tree(u)...)
-		}
-	}
-	return out
+	var s fakehub.Secrets
+	s.AddKey(key)
+	return s.In(text)
 }
 
 // captured returns what f, and the devices it makes, write to the standard
@@ -107,7 +53,7 @@ func captured(t *testing.T, f func()) string {
 func TestPrivateKeyNeverShows(t *testing.T) {
 	key := fakehub.NewKey(t)
 	marker := fmt.Errorf("private_key=%s, %s", hex.EncodeToString(key.Private[:]), key.File())
-	for _, text := range []string{rendered(marker), rendered(key.Private[:]), rendered(struct{ K [32]byte }{key.Private})} {
+	for _, text := range []string{fakehub.Rendered(marker), fakehub.Rendered(key.Private[:]), fakehub.Rendered(struct{ K [32]byte }{key.Private})} {
 		if !leaks(key.Private, text) {
 			t.Fatal("the scan does not see a leak")
 		}
@@ -120,9 +66,10 @@ func TestPrivateKeyNeverShows(t *testing.T) {
 		return cfg
 	}
 	fails := func() error { return marker }
+	coded := fmt.Errorf("%w, and %w", marker, syscall.EACCES)
 	text := marker.Error() // what a device could return, with the marker
 	errs := map[string]error{}
-	failUp := func(name string, cfg Config, edit func(*fakehub.TUN, *recorder), make func(tun.Device, conn.Bind) engine) {
+	failUp := func(name string, cfg Config, edit func(*fakehub.TUN, *recorder), make func(tun.Device, conn.Bind, func(Event)) engine) {
 		t.Helper()
 		dev, nc := newTestTUN(), &recorder{onReset: fails}
 		edit(dev, nc)
@@ -143,6 +90,11 @@ func TestPrivateKeyNeverShows(t *testing.T) {
 	failUp("name", config(), func(d *fakehub.TUN, _ *recorder) { d.NameErr = marker }, newEngine)
 	failUp("configure", config(), func(_ *fakehub.TUN, n *recorder) { n.configureErr = marker }, newEngine)
 	failUp("MTU", config(), func(d *fakehub.TUN, _ *recorder) { d.MTUErr = marker }, newEngine)
+	failUp("name, errno", config(), func(d *fakehub.TUN, _ *recorder) { d.NameErr = coded }, newEngine)
+	failUp("configure, errno", config(), func(_ *fakehub.TUN, n *recorder) {
+		n.configureErr, n.onReset = coded, func() error { return coded }
+	}, newEngine)
+	failUp("MTU, errno", config(), func(d *fakehub.TUN, _ *recorder) { d.MTUErr = coded }, newEngine)
 	stub := newStubEngine(nil)
 	stub.setErr = marker
 	failUp("write, scripted", config(), none, stub.make)
@@ -154,7 +106,7 @@ func TestPrivateKeyNeverShows(t *testing.T) {
 	}
 	// The same with the library's log on shows that the capture works.
 	out = captured(t, func() {
-		failUp("write, logged", parse, none, func(d tun.Device, b conn.Bind) engine {
+		failUp("write, logged", parse, none, func(d tun.Device, b conn.Bind, _ func(Event)) engine {
 			return device.NewDevice(d, b, device.NewLogger(device.LogLevelVerbose, ""))
 		})
 	})
@@ -222,6 +174,10 @@ func TestPrivateKeyNeverShows(t *testing.T) {
 		t.Errorf("a working device prints %d bytes, key shown: %t", len(out), leaks(key.Private, out))
 	}
 	cfg := config()
+	cfg.Event = func(Event) {}
+	if _, err := json.Marshal(cfg); err != nil { // the scan would see nothing
+		t.Error(err)
+	}
 	values = append(values, stats, live, *cfgWithTime(cfg), &cfg, cfg)
 
 	for name, err := range errs {
@@ -229,14 +185,14 @@ func TestPrivateKeyNeverShows(t *testing.T) {
 			t.Errorf("%s: no error", name)
 			continue
 		}
-		for _, e := range tree(err) {
-			if errors.Is(e, marker) || leaks(key.Private, rendered(e)) {
+		for _, e := range fakehub.Tree(err) {
+			if errors.Is(e, marker) || leaks(key.Private, fakehub.Rendered(e)) {
 				t.Errorf("%s: the error holds the key", name)
 			}
 		}
 	}
 	for _, v := range values {
-		if leaks(key.Private, rendered(v)) {
+		if leaks(key.Private, fakehub.Rendered(v)) {
 			t.Errorf("%T shows the key", v)
 		}
 	}

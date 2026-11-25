@@ -114,7 +114,15 @@ func TestUpWithoutHandshake(t *testing.T) {
 				e.pass(time.Nanosecond)
 				c.want("NO_RECENT_HANDSHAKE")
 				e.wantTunnel("up")
+				// The log waits for the first handshake.
 				n := e.last().readCount()
+				e.pass(10 * time.Second)
+				if got := e.last().readCount() - n; got != 10 {
+					t.Errorf("%d reads after the command", got)
+				}
+				e.last().set(e.clock.Now(), nil)
+				e.pass(pollInterval)
+				n = e.last().readCount()
 				e.pass(10 * time.Second)
 				if e.last().readCount() != n {
 					t.Error("still polls")
@@ -1190,7 +1198,7 @@ func TestStatusEndsWithItsContext(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c := newController(e.ctx, e.deps, e.up, store, e.files.WGKey.Path, true)
+		c := newController(e.ctx, e.deps, newLogger(e.deps.Log, e.clock), e.up, store, e.files.WGKey.Path, true)
 		c.start()
 		e.settle()
 		g.close()
@@ -1290,7 +1298,7 @@ func TestRealTunnel(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return newController(e.ctx, e.deps, realUp, store, e.files.WGKey.Path, true)
+		return newController(e.ctx, e.deps, newLogger(e.deps.Log, e.clock), realUp, store, e.files.WGKey.Path, true)
 	}
 	cases := failures()
 	for _, name := range []string{"interface name", "configure", "MTU", "setup", "start", "key is of another device", "host is the gateway"} {
@@ -1302,7 +1310,7 @@ func TestRealTunnel(t *testing.T) {
 			e := newEnv(t)
 			f.setUp(e)
 			c := newController(t, e)
-			if o := c.build(c.gen); o.link != nil || string(o.code) != f.code || o.leftover != "" {
+			if o := c.build(c.gen); o.link != nil || string(o.fault.code) != f.code || o.left != nil {
 				t.Errorf("%+v, want %s", o, f.code)
 			}
 			if len(e.tuns) != f.opens || e.open != 0 || len(e.nc.Interfaces) != 0 {
@@ -1314,7 +1322,7 @@ func TestRealTunnel(t *testing.T) {
 		e := newEnv(t)
 		e.nc.ConfigureErr, e.nc.ResetErr = errInjected, errInjected
 		c := newController(t, e)
-		if o := c.build(c.gen); o.link != nil || o.code != "TUNNEL_DOWN" || o.leftover != "utun0" {
+		if o := c.build(c.gen); o.link != nil || o.fault.code != "TUNNEL_DOWN" || o.left == nil || o.left.Interface != "utun0" {
 			t.Errorf("%+v", o)
 		}
 	})

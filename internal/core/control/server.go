@@ -64,6 +64,9 @@ type Config struct {
 	// Handlers has the handlers by the name of their command. A command
 	// without one is rejected like one that does not exist.
 	Handlers map[string]Handler
+	// Report, when set, is called with every event, on any goroutine. It must
+	// not block and must not panic.
+	Report func(Event)
 }
 
 // Server serves the control protocol.
@@ -220,6 +223,7 @@ func (r *run) accept() error {
 			return nil
 		}
 		failures++
+		r.event(Event{Kind: EventAcceptFailed, Err: err})
 		if failures == maxAcceptFailures || errors.Is(err, net.ErrClosed) {
 			return fmt.Errorf("control: accept: %w", err)
 		}
@@ -358,7 +362,19 @@ func (r *run) session(p *peer, timer port.Timer) {
 func (r *run) handshake(p *peer, lines *lineReader) bool {
 	r.report(p.conn, phaseIdentify)
 	id, err := r.cfg.Peers.Identify(p.conn)
-	if err != nil || !authorized(r.cfg.Employee, id) {
+	refused := err != nil || !authorized(r.cfg.Employee, id)
+	switch {
+	case err != nil && r.ctx.Err() != nil: // the stop has closed the connection
+	case err != nil:
+		r.event(Event{Kind: EventIdentifyFailed, Err: err})
+	case refused:
+		e := Event{Kind: EventPeerRefused}
+		if id.WellFormed() {
+			e.Peer = id
+		}
+		r.event(e)
+	}
+	if refused {
 		r.report(p.conn, phaseHandshakeWrite)
 		r.send(p, failure(nil, codes.NotAuthorized))
 		return false
@@ -385,8 +401,10 @@ func (r *run) handle(p *peer, line []byte) (answer []byte, ok bool) {
 	// Everything is covered: the checks, the handler, and the encoding, which
 	// runs methods of the handler's data.
 	var id *string
+	name := "" // of the command, once it is known to be one
 	defer func() {
 		if recover() != nil {
+			r.event(Event{Kind: EventHandlerPanicked, Command: name})
 			answer, ok = failure(id, codes.InternalError), false
 		}
 	}()
@@ -400,6 +418,7 @@ func (r *run) handle(p *peer, line []byte) (answer []byte, ok bool) {
 	if !known || h.call == nil {
 		return failure(id, codes.CommandRejected), true
 	}
+	name = cmd.Name
 	args, valid := cmd.parseArgs(req.Args)
 	if !valid {
 		return failure(id, codes.CommandRejected), true
@@ -419,10 +438,14 @@ func (r *run) handle(p *peer, line []byte) (answer []byte, ok bool) {
 	r.report(p.conn, phaseHandle)
 
 	res, err := h.call(ctx, args)
-	if err == nil {
-		if answer, ok = success(req.ID, res); ok {
-			return answer, true
+	if err != nil {
+		if r.ctx.Err() == nil { // at a stop, handlers end with an error
+			r.event(Event{Kind: EventHandlerFailed, Command: name})
 		}
+	} else if answer, ok = success(req.ID, res); ok {
+		return answer, true
+	} else {
+		r.event(Event{Kind: EventResultRejected, Command: name})
 	}
 	return failure(id, codes.InternalError), true
 }

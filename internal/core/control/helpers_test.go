@@ -154,6 +154,7 @@ type options struct {
 	onAccept func() error
 	accepted func(h *harness, conn net.Conn)
 	closing  func()
+	report   func(Event)
 	wantErr  error
 }
 
@@ -206,6 +207,7 @@ func start(t *testing.T, o options) *harness {
 		}},
 		Clock:    h.clock,
 		Handlers: o.handlers,
+		Report:   o.report,
 	})
 	if err != nil {
 		t.Fatal(err)

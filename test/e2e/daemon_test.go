@@ -75,6 +75,16 @@ func startDaemon(t *testing.T, opts fakehub.Options) *machine {
 	t.Helper()
 	key := fakehub.NewKey(t)
 	opts.Client = key.Public
+	m := newMachine(t, opts)
+	m.install(key)
+	t.Cleanup(m.stop)
+	m.start(nil)
+	return m
+}
+
+// newMachine returns a machine on which nothing is installed.
+func newMachine(t *testing.T, opts fakehub.Options) *machine {
+	t.Helper()
 	m := &machine{
 		t: t, ctx: limit(t), hub: fakehub.Start(t, opts),
 		fs: fake.NewPrivFS(), lock: &fake.InstanceLock{}, lis: &fake.ControlListener{}, nc: &fake.NetConfig{},
@@ -83,30 +93,56 @@ func startDaemon(t *testing.T, opts fakehub.Options) *machine {
 	if m.hub.Endpoint.Port() != bundle.WireGuardPort {
 		t.Fatal("the Hub is at another port")
 	}
-	m.install(key)
-
-	listening := make(chan struct{})
-	var once sync.Once
-	m.lis.OnAccept = func() error { once.Do(func() { close(listening) }); return nil }
-	ctx, cancel := context.WithCancel(context.Background())
-	m.cancel = cancel
-	go func() {
-		m.result <- daemon.Run(ctx, daemon.Deps{
-			Version: "1.2.3", Roots: roots(), Lock: m.lock, FS: m.fs, Control: m.lis,
-			Peers: &fake.PeerCred{ByConn: fake.PeerOf}, Clock: systemClock{}, NetConfig: m.nc,
-			Resolver: &fake.Resolver{}, OpenTUN: m.open, Bind: m.hub.ClientBind,
-		})
-	}()
-	t.Cleanup(m.stop)
-	select {
-	case <-listening:
-	case <-m.ctx.Done():
-		t.Fatal("the daemon does not listen")
-	}
 	return m
 }
 
+// start runs the daemon until it listens. edit may change what it depends on.
+func (m *machine) start(edit func(*daemon.Deps)) {
+	m.t.Helper()
+	listening := make(chan struct{})
+	var once sync.Once
+	accept := m.lis.OnAccept
+	m.lis.OnAccept = func() error {
+		once.Do(func() { close(listening) })
+		if accept != nil {
+			return accept()
+		}
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancel = cancel
+	deps := daemon.Deps{
+		Version: "1.2.3", Roots: roots(), Lock: m.lock, FS: m.fs, Control: m.lis,
+		Peers: &fake.PeerCred{ByConn: fake.PeerOf}, Clock: systemClock{}, NetConfig: m.nc,
+		Resolver: &fake.Resolver{}, OpenTUN: m.open, Bind: m.hub.ClientBind,
+	}
+	if edit != nil {
+		edit(&deps)
+	}
+	go func() { m.result <- daemon.Run(ctx, deps) }()
+	select {
+	case <-listening:
+	case <-m.ctx.Done():
+		m.t.Fatal("the daemon does not listen")
+	}
+}
+
 func (m *machine) install(key fakehub.Key) {
+	m.t.Helper()
+	m.installBundle(&bundle.Bundle{
+		DeviceID: "demo", VMHostname: "oci-hub-vm1", IssuedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		Root: bundle.RootPart{
+			WGKeyFile:     bundle.NewSecret(key.File()),
+			HubPublicKey:  m.hub.Key.Public,
+			DeviceAddress: netip.PrefixFrom(fakehub.DeviceAddress, 32),
+			Gateway:       fakehub.Gateway,
+			Endpoints:     []bundle.Endpoint{{Name: "main", Host: m.hub.Endpoint.Addr().String()}},
+			MTU:           bundle.DefaultMTU,
+		},
+	})
+}
+
+func (m *machine) installBundle(b *bundle.Bundle) {
 	m.t.Helper()
 	check := func(err error) {
 		m.t.Helper()
@@ -120,23 +156,13 @@ func (m *machine) install(key fakehub.Key) {
 	check(m.fs.MkdirAll(roots().Data, 0o755))
 	store, err := state.New(m.fs, roots())
 	check(err)
-	p, err := store.PrepareInstall(&bundle.Bundle{
-		DeviceID: "demo", VMHostname: "oci-hub-vm1", IssuedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		Root: bundle.RootPart{
-			WGKeyFile:     bundle.NewSecret(key.File()),
-			HubPublicKey:  m.hub.Key.Public,
-			DeviceAddress: netip.PrefixFrom(fakehub.DeviceAddress, 32),
-			Gateway:       fakehub.Gateway,
-			Endpoints:     []bundle.Endpoint{{Name: "main", Host: m.hub.Endpoint.Addr().String()}},
-			MTU:           bundle.DefaultMTU,
-		},
-	}, state.State{
+	p, err := store.PrepareInstall(b, state.State{
 		Route: "main", Employee: state.Employee{Kind: port.IdentityUID, Value: employeeUID},
 		EmployeeStateDir: "/Users/e/EmployeeWorkspace/remotecc/demo",
 	})
 	check(err)
 	check(p.Commit())
-	check(m.fs.WriteFileAtomic(m.files.WGKey.Path, key.File(), m.files.WGKey.Mode))
+	check(m.fs.WriteFileAtomic(m.files.WGKey.Path, b.Root.WGKeyFile.Reveal(), m.files.WGKey.Mode))
 	m.reads, m.writes = len(m.fs.Reads()), len(m.fs.Writes())
 }
 

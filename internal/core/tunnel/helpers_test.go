@@ -257,13 +257,13 @@ func newStubEngine(get func() (string, error)) *stubEngine {
 	return &stubEngine{get: get, gone: make(chan struct{})}
 }
 
-func (e *stubEngine) IpcSet(string) error               { e.log.add("IpcSet"); return e.setErr }
-func (e *stubEngine) IpcGet() (string, error)           { e.log.add("IpcGet"); return e.get() }
-func (e *stubEngine) Up() error                         { e.log.add("Up"); return e.upErr }
-func (e *stubEngine) Close()                            { e.log.add("Close"); e.lose() }
-func (e *stubEngine) Wait() chan struct{}               { e.log.add("Wait"); return e.gone }
-func (e *stubEngine) lose()                             { e.once.Do(func() { close(e.gone) }) }
-func (e *stubEngine) make(tun.Device, conn.Bind) engine { return e }
+func (e *stubEngine) IpcSet(string) error                            { e.log.add("IpcSet"); return e.setErr }
+func (e *stubEngine) IpcGet() (string, error)                        { e.log.add("IpcGet"); return e.get() }
+func (e *stubEngine) Up() error                                      { e.log.add("Up"); return e.upErr }
+func (e *stubEngine) Close()                                         { e.log.add("Close"); e.lose() }
+func (e *stubEngine) Wait() chan struct{}                            { e.log.add("Wait"); return e.gone }
+func (e *stubEngine) lose()                                          { e.once.Do(func() { close(e.gone) }) }
+func (e *stubEngine) make(tun.Device, conn.Bind, func(Event)) engine { return e }
 
 // peerText is what IpcGet returns for one peer.
 func peerText(handshake time.Time, rx, tx uint64) string {

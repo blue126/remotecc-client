@@ -221,6 +221,12 @@ func TestRunCancelledWhileOpening(t *testing.T) {
 						t.Fatal("the step was not reached")
 					}
 					e.finish()
+					switch {
+					case step == "lock" && result != nil:
+						e.wantLog()
+					case step == "lock", step == "state":
+						e.wantLog("daemon_stopped requested")
+					}
 					if calls := e.lis.Calls(); len(calls) != steps {
 						t.Errorf("steps %v", calls)
 					}

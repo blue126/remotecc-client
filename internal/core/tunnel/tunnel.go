@@ -29,10 +29,8 @@ type engine interface {
 	Wait() chan struct{}
 }
 
-func newEngine(dev tun.Device, bind conn.Bind) engine {
-	// The library's log texts are discarded: they are not fixed and can
-	// hold configuration values.
-	return device.NewDevice(dev, bind, device.NewLogger(device.LogLevelSilent, ""))
+func newEngine(dev tun.Device, bind conn.Bind, event func(Event)) engine {
+	return device.NewDevice(dev, bind, newLogger(event))
 }
 
 // Tunnel is a running tunnel. Its methods may be called concurrently.
@@ -74,7 +72,7 @@ func Up(cfg Config, dev tun.Device, nc port.NetConfig, clock port.Clock) (*Tunne
 	return up(cfg, dev, nc, clock, newEngine)
 }
 
-func up(cfg Config, dev tun.Device, nc port.NetConfig, clock port.Clock, newEngine func(tun.Device, conn.Bind) engine) (*Tunnel, error) {
+func up(cfg Config, dev tun.Device, nc port.NetConfig, clock port.Clock, newEngine func(tun.Device, conn.Bind, func(Event)) engine) (*Tunnel, error) {
 	// Until there is a WireGuard device, which closes both, dev and the bind
 	// have to be closed here.
 	release := func() {
@@ -90,7 +88,7 @@ func up(cfg Config, dev tun.Device, nc port.NetConfig, clock port.Clock, newEngi
 	ifname, err := dev.Name()
 	if err != nil {
 		release()
-		return nil, ErrInterface
+		return nil, failed(ErrInterface, err)
 	}
 	abandon := func(stage error) (*Tunnel, error) {
 		cleanup := reset(nc, ifname)
@@ -100,12 +98,12 @@ func up(cfg Config, dev tun.Device, nc port.NetConfig, clock port.Clock, newEngi
 
 	mtu := cfg.EffectiveMTU()
 	if err := nc.Configure(ifname, cfg.DeviceAddress, cfg.Gateway, cfg.route(), mtu); err != nil {
-		return abandon(ErrConfigure)
+		return abandon(failed(ErrConfigure, err))
 	}
 	// If the device disagrees, wireguard-go would use its own idea of the
 	// MTU without saying so.
 	if got, err := dev.MTU(); err != nil || got != mtu {
-		return abandon(ErrMTU)
+		return abandon(failed(ErrMTU, err))
 	}
 
 	// Nothing can be sent before this point. From here on an EventUp of dev
@@ -114,7 +112,7 @@ func up(cfg Config, dev tun.Device, nc port.NetConfig, clock port.Clock, newEngi
 	if bind == nil {
 		bind = conn.NewDefaultBind()
 	}
-	eng := newEngine(dev, bind)
+	eng := newEngine(dev, bind, cfg.Event)
 	release = eng.Close
 	if err := configure(eng, cfg); err != nil {
 		return abandon(err)
@@ -139,8 +137,8 @@ func up(cfg Config, dev tun.Device, nc port.NetConfig, clock port.Clock, newEngi
 }
 
 func reset(nc port.NetConfig, ifname string) error {
-	if nc.Reset(ifname) != nil {
-		return &CleanupError{Interface: ifname}
+	if err := nc.Reset(ifname); err != nil {
+		return &CleanupError{Interface: ifname, cause: port.Cause(err)}
 	}
 	return nil
 }
