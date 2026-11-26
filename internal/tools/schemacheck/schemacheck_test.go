@@ -22,7 +22,9 @@ const doc = `{
         "flag": {"type": "boolean"},
         "n": {"type": "integer", "minimum": 1, "maximum": 3},
         "list": {"type": "array", "items": {"type": "string", "maxLength": 2}, "minItems": 1, "maxItems": 2},
-        "body": {"type": ["object", "null"]}
+        "body": {"type": ["object", "null"]},
+        "map": {"type": "object", "propertyNames": {"type": "string", "pattern": "^[a-z]+$"}, "additionalProperties": {"type": "string", "maxLength": 2}},
+        "mixed": {"type": "object", "properties": {"n": {"type": "integer"}}, "additionalProperties": {"type": "boolean"}}
       },
       "required": ["kind", "id"],
       "additionalProperties": true,
@@ -52,6 +54,9 @@ func TestAccepts(t *testing.T) {
 		`{"kind":"b","id":"x","body":{"y":1}}`, // the condition is for kind a
 		`{"kind":"a","id":"x","body":null}`,    // the condition needs an object
 		`{"v":"1"}`,
+		`{"kind":"a","id":null,"map":{}}`,
+		`{"kind":"a","id":null,"map":{"ab":"xy","c":""}}`,
+		`{"kind":"a","id":null,"mixed":{"n":1,"x":true}}`,
 	} {
 		if err := Validate([]byte(doc), []byte(inst)); err != nil {
 			t.Errorf("%s: %v", inst, err)
@@ -80,6 +85,16 @@ func TestRejects(t *testing.T) {
 		{"msg", `{"kind":"a","id":null,"body":{}}`, "$/body", "required"},
 		{"msg", `{"kind":"a","id":null,"body":{"x":"1","y":"2"}}`, "$/body/y", "additionalProperties"},
 		{"other", `{"v":"2"}`, "$/v", "const"},
+		{"msg", `{"kind":"a","id":null,"map":{"ab":"xyz"}}`, "$/map/ab", "maxLength"},
+		{"msg", `{"kind":"a","id":null,"map":{"ab":1}}`, "$/map/ab", "type"},
+		{"msg", `{"kind":"a","id":null,"map":{"Ab":"x"}}`, "$/map/Ab", "propertyNames"},
+		{"msg", `{"kind":"a","id":null,"map":{"":"x"}}`, "$/map/", "propertyNames"},
+		{"msg", `{"kind":"a","id":null,"map":{"a/b":"x"}}`, "$/map/a~1b", "propertyNames"},
+		{"msg", `{"kind":"a","id":null,"map":{"ab":"x","a~b":"x"}}`, "$/map/a~0b", "propertyNames"},
+		{"msg", `{"kind":"a","id":null,"body":{"x":"1","y/~":"2"}}`, "$/body/y~1~0", "additionalProperties"},
+		{"msg", `{"kind":"a","id":null,"map":[]}`, "$/map", "type"},
+		{"msg", `{"kind":"a","id":null,"mixed":{"n":true}}`, "$/mixed/n", "type"},
+		{"msg", `{"kind":"a","id":null,"mixed":{"n":1,"x":1}}`, "$/mixed/x", "type"},
 		{"", `{"kind":"c","id":null}`, "$", "anyOf"},
 		{"", `[]`, "$", "anyOf"},
 	} {
@@ -103,8 +118,12 @@ func TestRejectsBadSchemas(t *testing.T) {
 		{`"type": ["string", "null"]`, `"type": ["string", "string"]`, "unsupported type"},
 		{`"if": `, `"else": {}, "if": `, "unknown schema keyword"},
 		{`"additionalProperties": true,
-      "allOf"`, `"additionalProperties": {},
-      "allOf"`, "boolean additionalProperties"},
+      "allOf"`, `"additionalProperties": "yes",
+      "allOf"`, "neither a boolean nor a schema"},
+		{`"additionalProperties": {"type": "string", "maxLength": 2}`, `"additionalProperties": {"type": "string", "minLength": 2}`, "unknown schema keyword"},
+		{`"propertyNames": {"type": "string", "pattern": "^[a-z]+$"}`, `"propertyNames": {"type": "string", "format": "email"}`, "unknown schema keyword"},
+		{`"propertyNames": {"type": "string", "pattern": "^[a-z]+$"}`, `"propertyNames": "^[a-z]+$"`, "want object"},
+		{`"type": "boolean"`, `"type": "boolean", "propertyNames": {}`, "does not apply"},
 		{`"enum": ["a", "b"]`, `"enum": []`, "enum"},
 		{`"properties": {"x": {"type": "string"}}`, `"properties": {"x": {"type": "string", "oneOf": [{}]}}`, "unknown schema keyword"},
 	} {

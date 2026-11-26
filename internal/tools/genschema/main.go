@@ -1,9 +1,10 @@
 // Command genschema renders the JSON Schemas under docs/contracts from Go
 // types and constraint tables: the device bundle manifest from
-// internal/core/bundle and the control protocol messages from
-// internal/core/control. It is the one "go generate" entry for both, and
-// directly imports nothing else from this module; it needs whatever those
-// packages import to build.
+// internal/core/bundle, the control protocol messages from
+// internal/core/control and the three state files from internal/core/state.
+// It is the one "go generate" entry for all of them, and directly imports
+// nothing else from this module; it needs whatever those packages import to
+// build.
 //
 // JSON names, types, optionality and nesting come from the Go types by
 // reflection; a constraint table only adds restrictions and descriptions,
@@ -25,13 +26,17 @@ import (
 
 	"github.com/blue126/remotecc-client/internal/core/bundle"
 	"github.com/blue126/remotecc-client/internal/core/control"
+	"github.com/blue126/remotecc-client/internal/core/state"
 )
 
 // Paths of the artifacts, slash-separated and relative to the repository
 // root.
 const (
-	bundlePath  = "docs/contracts/bundle-v3.schema.json"
-	controlPath = "docs/contracts/control-v1.schema.json"
+	bundlePath       = "docs/contracts/bundle-v3.schema.json"
+	controlPath      = "docs/contracts/control-v1.schema.json"
+	statePath        = "docs/contracts/state-v1.schema.json"
+	devicePath       = "docs/contracts/device-v1.schema.json"
+	antiRollbackPath = "docs/contracts/antirollback-v1.schema.json"
 )
 
 // artifact is one generated file.
@@ -45,6 +50,9 @@ func artifacts() []artifact {
 	return []artifact{
 		{bundlePath, renderBundle},
 		{controlPath, renderControl},
+		{statePath, renderState},
+		{devicePath, renderDevice},
+		{antiRollbackPath, renderAntiRollback},
 	}
 }
 
@@ -100,12 +108,14 @@ var rawMessage = reflect.TypeFor[json.RawMessage]()
 var jsonTypes = []string{"object", "array", "string", "integer", "boolean", "null"}
 
 // renderer turns Go types into schema objects. used records the constraint
-// entries that matched a field; closed reports whether a struct type gets
-// additionalProperties: false.
+// entries that matched a field, usedMaps the map entries; closed reports
+// whether a struct type gets additionalProperties: false.
 type renderer struct {
-	table  map[string]bundle.Constraint
-	used   map[string]bool
-	closed func(reflect.Type) bool
+	table    map[string]bundle.Constraint
+	used     map[string]bool
+	maps     map[string]state.MapConstraint
+	usedMaps map[string]bool
+	closed   func(reflect.Type) bool
 }
 
 func (r *renderer) structSchema(t reflect.Type) (object, error) {
@@ -138,7 +148,7 @@ func (r *renderer) structSchema(t reflect.Type) (object, error) {
 			return nil, fmt.Errorf("%s has no constraint entry", at)
 		}
 		r.used[at] = true
-		s, err := r.typeSchema(ft, &c, nullable)
+		s, err := r.typeSchema(ft, &c, nullable, at)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", at, err)
 		}
@@ -152,9 +162,11 @@ func (r *renderer) structSchema(t reflect.Type) (object, error) {
 	}, nil
 }
 
-// typeSchema renders one value type; c is nil for array elements. A
-// nullable type also takes null.
-func (r *renderer) typeSchema(t reflect.Type, c *bundle.Constraint, nullable bool) (object, error) {
+// typeSchema renders one value type at the place at ("Type.field", with a
+// suffix for what is inside); c is nil for array elements. A nullable type
+// also takes null. A map is an object whose keys and values follow the map
+// entry of at.
+func (r *renderer) typeSchema(t reflect.Type, c *bundle.Constraint, nullable bool, at string) (object, error) {
 	var s object
 	add := func(key string, value any) { s = append(s, member{key, value}) }
 	if c != nil {
@@ -208,6 +220,8 @@ func (r *renderer) typeSchema(t reflect.Type, c *bundle.Constraint, nullable boo
 		types = []string{"array"}
 	case t.Kind() == reflect.Struct:
 		types = []string{"object"}
+	case t.Kind() == reflect.Map && t.Key().Kind() == reflect.String:
+		types = []string{"object"}
 	default:
 		return nil, fmt.Errorf("unsupported Go type %s", t)
 	}
@@ -221,12 +235,29 @@ func (r *renderer) typeSchema(t reflect.Type, c *bundle.Constraint, nullable boo
 
 	switch {
 	case !raw && t.Kind() == reflect.Slice:
-		items, err := r.typeSchema(t.Elem(), nil, false)
+		items, err := r.typeSchema(t.Elem(), nil, false, at+"[]")
 		if err != nil {
 			return nil, err
 		}
 		add("type", typ)
 		add("items", items)
+	case t.Kind() == reflect.Map:
+		m, ok := r.maps[at]
+		if !ok {
+			return nil, errors.New("a map needs a map entry for its keys and values")
+		}
+		r.usedMaps[at] = true
+		keys, err := r.typeSchema(t.Key(), &m.Key, false, at+"{key}")
+		if err != nil {
+			return nil, fmt.Errorf("keys: %w", err)
+		}
+		values, err := r.typeSchema(t.Elem(), &m.Value, false, at+"{value}")
+		if err != nil {
+			return nil, fmt.Errorf("values: %w", err)
+		}
+		add("type", typ)
+		add("propertyNames", keys)
+		add("additionalProperties", values)
 	case t.Kind() == reflect.Struct:
 		obj, err := r.structSchema(t)
 		if err != nil {
@@ -267,6 +298,7 @@ type document struct {
 	source             string
 	title, description string
 	fields             []bundle.Constraint
+	maps               []state.MapConstraint
 	closed             func(reflect.Type) bool
 	// body renders everything between the header and the examples.
 	body     func(r *renderer) (object, error)
@@ -276,13 +308,24 @@ type document struct {
 // render renders d in memory. The result depends only on d, so repeated
 // calls return identical bytes.
 func render(d document) ([]byte, error) {
-	r := &renderer{table: map[string]bundle.Constraint{}, used: map[string]bool{}, closed: d.closed}
+	r := &renderer{
+		table: map[string]bundle.Constraint{}, used: map[string]bool{},
+		maps: map[string]state.MapConstraint{}, usedMaps: map[string]bool{},
+		closed: d.closed,
+	}
 	for _, c := range d.fields {
 		at := c.Object + "." + c.Field
 		if _, dup := r.table[at]; dup {
 			return nil, fmt.Errorf("%s: duplicate constraint entry", at)
 		}
 		r.table[at] = c
+	}
+	for _, m := range d.maps {
+		at := m.Object + "." + m.Field
+		if _, dup := r.maps[at]; dup {
+			return nil, fmt.Errorf("%s: duplicate map entry", at)
+		}
+		r.maps[at] = m
 	}
 	body, err := d.body(r)
 	if err != nil {
@@ -291,6 +334,11 @@ func render(d document) ([]byte, error) {
 	for _, c := range d.fields {
 		if at := c.Object + "." + c.Field; !r.used[at] {
 			return nil, fmt.Errorf("%s: constraint entry matches no field", at)
+		}
+	}
+	for _, m := range d.maps {
+		if at := m.Object + "." + m.Field; !r.usedMaps[at] {
+			return nil, fmt.Errorf("%s: map entry matches no map field", at)
 		}
 	}
 	doc := object{
@@ -542,6 +590,121 @@ func controlBody(r *renderer, cmds []control.Command, descs []control.CommandCon
 
 func renderControl() ([]byte, error) {
 	return render(controlDocument(control.Commands(), control.Constraints(), control.Examples()))
+}
+
+// ---- state files ----
+
+// stateDocument describes the schema of a state file whose content is root,
+// under table.
+func stateDocument(title string, root reflect.Type, table state.Table, examples []any) document {
+	return document{
+		source:      "internal/core/state",
+		title:       title,
+		description: table.Description,
+		fields:      table.Fields,
+		maps:        table.Maps,
+		// Every object of a state file is open, even where the type is
+		// closed in the manifest (AD-17).
+		closed:   func(reflect.Type) bool { return false },
+		body:     func(r *renderer) (object, error) { return stateBody(r, root, table.Kinds) },
+		examples: examples,
+	}
+}
+
+// stateBody renders root. When root records an employee, the kind of the
+// account decides the rules of the account ID and of the state directory:
+// one condition per kind.
+func stateBody(r *renderer, root reflect.Type, kinds []state.KindConstraint) (object, error) {
+	s, err := r.structSchema(root)
+	if err != nil {
+		return nil, err
+	}
+	empField, hasEmployee := root.FieldByName("Employee")
+	if !hasEmployee {
+		if len(kinds) > 0 {
+			return nil, fmt.Errorf("%s: kind entries need a field Employee", root.Name())
+		}
+		return s, nil
+	}
+	dirField, ok := root.FieldByName("EmployeeStateDir")
+	if !ok {
+		return nil, fmt.Errorf("%s has an employee but no EmployeeStateDir", root.Name())
+	}
+	empType := empField.Type
+	valueField, ok := empType.FieldByName("Value")
+	if !ok {
+		return nil, fmt.Errorf("%s has no field Value", empType.Name())
+	}
+	var names [4]string
+	for i, f := range []struct {
+		t    reflect.Type
+		name string
+	}{{root, "Employee"}, {root, "EmployeeStateDir"}, {empType, "Kind"}, {empType, "Value"}} {
+		if names[i], err = jsonName(f.t, f.name); err != nil {
+			return nil, err
+		}
+	}
+	empName, dirName, kindName, valueName := names[0], names[1], names[2], names[3]
+	kindAt := empType.Name() + "." + kindName
+	enum := r.table[kindAt].Enum
+	if enum == nil {
+		return nil, fmt.Errorf("%s: the kinds need an enum", kindAt)
+	}
+
+	var cond []any
+	seen := map[string]bool{}
+	for _, k := range kinds {
+		kind := string(k.Kind)
+		if !slices.Contains(enum, kind) {
+			return nil, fmt.Errorf("kind %q: entry matches no value of %s", kind, kindAt)
+		}
+		if seen[kind] {
+			return nil, fmt.Errorf("kind %q: duplicate entry", kind)
+		}
+		seen[kind] = true
+		value, err := r.typeSchema(valueField.Type, &k.Value, false, empType.Name()+"."+valueName)
+		if err != nil {
+			return nil, fmt.Errorf("kind %q: %s: %w", kind, valueName, err)
+		}
+		dir, err := r.typeSchema(dirField.Type, &k.StateDir, false, root.Name()+"."+dirName)
+		if err != nil {
+			return nil, fmt.Errorf("kind %q: %s: %w", kind, dirName, err)
+		}
+		// The types keep a malformed employee from meeting every condition.
+		isKind := object{
+			{"type", "object"},
+			{"properties", object{{kindName, object{{"type", "string"}, {"const", kind}}}}},
+			{"required", []string{kindName}},
+		}
+		cond = append(cond, object{
+			{"if", object{{"properties", object{{empName, isKind}}}, {"required", []string{empName}}}},
+			{"then", object{{"properties", object{
+				{empName, object{{"properties", object{{valueName, value}}}}},
+				{dirName, dir},
+			}}}},
+		})
+	}
+	for _, kind := range enum {
+		if !seen[kind] {
+			return nil, fmt.Errorf("kind %q has no kind entry", kind)
+		}
+	}
+	return append(s, member{"allOf", cond}), nil
+}
+
+func renderState() ([]byte, error) {
+	s, _, _ := state.Examples()
+	return render(stateDocument("remotecc state file state.json v1", reflect.TypeFor[state.State](), state.StateConstraints(), []any{s}))
+}
+
+func renderDevice() ([]byte, error) {
+	_, d, _ := state.Examples()
+	return render(stateDocument("remotecc state file device.json v1", reflect.TypeFor[state.Device](), state.DeviceConstraints(), []any{d}))
+}
+
+func renderAntiRollback() ([]byte, error) {
+	_, _, a := state.Examples()
+	return render(stateDocument("remotecc state file antirollback.json v1", reflect.TypeFor[state.AntiRollback](), state.AntiRollbackConstraints(), []any{a}))
 }
 
 // ---- files ----

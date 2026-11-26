@@ -32,6 +32,23 @@ From the message types, the command table and the constraint table in
   `$defs`. The envelope, hello and status data are open; the arguments of a
   command are closed. Rules a schema cannot express are in its descriptions.
 
+From the state file types and their constraint tables in
+`internal/core/state`:
+
+- `state-v1.schema.json`, `device-v1.schema.json`,
+  `antirollback-v1.schema.json`: JSON Schemas (draft 2020-12) of the three
+  state files in the install directory: the installation state with the
+  registered employee, the device parameters taken from the device bundle,
+  and the anti-rollback record. Every object is open: unknown members are
+  ignored. `antirollback.json` keeps them when it changes; `state.json` keeps
+  them when the route or `auto_check` changes, but install replaces the whole
+  file; install replaces `device.json` as a whole. A file of a higher
+  `schema_version` is read by the fields this version knows but never
+  written. Integers are plain decimal digits; the client treats `1.0` or
+  `1e0` as corrupt. The rules of the device fields and of `issued_at` are those of the
+  manifest. Rules a schema cannot express (byte and numeric limits, the file
+  size, conditions between fields) are in the descriptions.
+
 `go test ./...` fails when one of these files differs from its Go source, and
 `make check-generated` fails when a regenerated file differs from the
 committed one.

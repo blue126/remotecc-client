@@ -106,7 +106,7 @@ func sortedKeys[V any](m map[string]V) []string {
 // appliesTo lists, for keywords that constrain one type of value, that
 // type. A schema with a single type must not use a keyword of another.
 var appliesTo = map[string]string{
-	"properties": "object", "required": "object", "additionalProperties": "object",
+	"properties": "object", "required": "object", "additionalProperties": "object", "propertyNames": "object",
 	"items": "array", "minItems": "array", "maxItems": "array",
 	"pattern": "string", "maxLength": "string",
 	"minimum": "integer", "maximum": "integer",
@@ -196,9 +196,15 @@ func check(s map[string]any, at string, defs map[string]any) error {
 				}
 			}
 		case "additionalProperties":
+			if _, isSchema := v.(map[string]any); isSchema {
+				if err := sub(v, where); err != nil {
+					return err
+				}
+				continue
+			}
 			b, ok := v.(bool)
 			if !ok {
-				return fmt.Errorf("%s: only a boolean additionalProperties is supported", where)
+				return fmt.Errorf("%s: additionalProperties is neither a boolean nor a schema", where)
 			}
 			if _, has := s["properties"]; !b && !has {
 				return fmt.Errorf("%s: additionalProperties: false needs properties", where)
@@ -209,11 +215,11 @@ func check(s map[string]any, at string, defs map[string]any) error {
 				return fmt.Errorf("%s: %s is not an object", where, k)
 			}
 			for _, name := range sortedKeys(m) {
-				if err := sub(m[name], where+"/"+name); err != nil {
+				if err := sub(m[name], where+"/"+escape(name)); err != nil {
 					return err
 				}
 			}
-		case "items", "if", "then":
+		case "items", "if", "then", "propertyNames":
 			if k == "then" {
 				if _, ok := s["if"]; !ok {
 					return fmt.Errorf("%s: then without if", where)
@@ -246,6 +252,12 @@ func check(s map[string]any, at string, defs map[string]any) error {
 		}
 	}
 	return nil
+}
+
+// escape returns a member name as a JSON Pointer reference token, so that
+// a path stays unambiguous whatever the names hold.
+func escape(name string) string {
+	return strings.NewReplacer("~", "~0", "/", "~1").Replace(name)
 }
 
 // checker validates instances against one checked schema document.
@@ -375,7 +387,7 @@ func (c *checker) validate(schema, inst any, at string) error {
 			props := v.(map[string]any)
 			for _, name := range sortedKeys(obj) {
 				if sub, ok := props[name]; ok {
-					if err := c.validate(sub, obj[name], at+"/"+name); err != nil {
+					if err := c.validate(sub, obj[name], at+"/"+escape(name)); err != nil {
 						return err
 					}
 				}
@@ -384,10 +396,30 @@ func (c *checker) validate(schema, inst any, at string) error {
 			if !isObj || v == true {
 				continue
 			}
-			props := s["properties"].(map[string]any)
+			props, _ := s["properties"].(map[string]any)
 			for _, name := range sortedKeys(obj) {
-				if _, ok := props[name]; !ok {
-					return &Error{Path: at + "/" + name, Keyword: k, Msg: "unknown field"}
+				if _, ok := props[name]; ok {
+					continue
+				}
+				if v == false {
+					return &Error{Path: at + "/" + escape(name), Keyword: k, Msg: "unknown field"}
+				}
+				if err := c.validate(v, obj[name], at+"/"+escape(name)); err != nil {
+					return err
+				}
+			}
+		case "propertyNames":
+			if !isObj {
+				continue
+			}
+			for _, name := range sortedKeys(obj) {
+				err := c.validate(v, name, at+"/"+escape(name))
+				var ve *Error
+				if errors.As(err, &ve) {
+					return &Error{Path: at + "/" + escape(name), Keyword: k, Msg: "name " + ve.Keyword + ": " + ve.Msg}
+				}
+				if err != nil {
+					return err
 				}
 			}
 		case "$ref":

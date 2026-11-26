@@ -11,9 +11,10 @@ GOEXE   := $(shell $(GO) env GOEXE)
 TARGETS := darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64
 
 # Files rendered by "go generate" from the result code registry
-# (internal/core/codes), the manifest types (internal/core/bundle) and the
-# control protocol types (internal/core/control). Never edit them by hand.
-GENERATED := docs/contracts/result-codes.md docs/contracts/tui-copy.md docs/contracts/cli-output.schema.json docs/contracts/bundle-v3.schema.json docs/contracts/control-v1.schema.json
+# (internal/core/codes), the manifest types (internal/core/bundle), the
+# control protocol types (internal/core/control) and the state file types
+# (internal/core/state). Never edit them by hand.
+GENERATED := docs/contracts/result-codes.md docs/contracts/tui-copy.md docs/contracts/cli-output.schema.json docs/contracts/bundle-v3.schema.json docs/contracts/control-v1.schema.json docs/contracts/state-v1.schema.json docs/contracts/device-v1.schema.json docs/contracts/antirollback-v1.schema.json
 
 # How long "make fuzz" spends on each target, and the package it fuzzes: the
 # control protocol, which takes bytes from other processes.

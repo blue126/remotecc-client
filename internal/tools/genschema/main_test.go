@@ -13,6 +13,7 @@ import (
 
 	"github.com/blue126/remotecc-client/internal/core/bundle"
 	"github.com/blue126/remotecc-client/internal/core/control"
+	"github.com/blue126/remotecc-client/internal/core/state"
 	"github.com/blue126/remotecc-client/internal/tools/schemacheck"
 )
 
@@ -91,7 +92,10 @@ func TestDriftIsDetected(t *testing.T) {
 }
 
 func TestRenderingIsDeterministic(t *testing.T) {
-	sources := map[string]string{bundlePath: "internal/core/bundle", controlPath: "internal/core/control"}
+	sources := map[string]string{
+		bundlePath: "internal/core/bundle", controlPath: "internal/core/control",
+		statePath: "internal/core/state", devicePath: "internal/core/state", antiRollbackPath: "internal/core/state",
+	}
 	if len(artifacts()) != len(sources) {
 		t.Fatalf("artifacts = %d, want %d", len(artifacts()), len(sources))
 	}
@@ -418,6 +422,7 @@ func TestValidatorRejectsUnknownKeywords(t *testing.T) {
 	}{
 		{renderBundle, `"maxLength"`, `"minLength"`, editedManifest(t, func(map[string]any) {})},
 		{renderControl, `"enum"`, `"format"`, []byte(`{"v":"1.0"}`)},
+		{renderAntiRollback, `"propertyNames"`, `"patternProperties"`, encodeJSON(t, map[string]any{})},
 	} {
 		schema := bytes.Replace(mustRender(t, tc.render), []byte(tc.old), []byte(tc.new), 1)
 		err := schemacheck.Validate(schema, tc.inst)
@@ -706,4 +711,392 @@ func TestControlSchemaRejects(t *testing.T) {
 			t.Errorf("%s: as a line: error = %v, want anyOf at $", name, err)
 		}
 	}
+}
+
+// ---- state files ----
+
+// stateFile is one state file schema with its example.
+type stateFile struct {
+	path    string
+	render  func() ([]byte, error)
+	example any
+	// objects locates every object of the file, by name, in its schema.
+	objects map[string]func(doc map[string]any) map[string]any
+}
+
+func stateFiles() []stateFile {
+	s, d, a := state.Examples()
+	props := func(doc map[string]any, name string) map[string]any {
+		return doc["properties"].(map[string]any)[name].(map[string]any)
+	}
+	self := func(doc map[string]any) map[string]any { return doc }
+	return []stateFile{
+		{statePath, renderState, s, map[string]func(map[string]any) map[string]any{
+			"State":    self,
+			"Employee": func(doc map[string]any) map[string]any { return props(doc, "employee") },
+		}},
+		{devicePath, renderDevice, d, map[string]func(map[string]any) map[string]any{
+			"Device":   self,
+			"Endpoint": func(doc map[string]any) map[string]any { return props(doc, "endpoints")["items"].(map[string]any) },
+		}},
+		{antiRollbackPath, renderAntiRollback, a, map[string]func(map[string]any) map[string]any{
+			"AntiRollback": self,
+		}},
+	}
+}
+
+func decodeSchema(t *testing.T, data []byte) map[string]any {
+	t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc
+}
+
+// TestStateSchemaShape checks that every object of a state file is open,
+// even the endpoint the manifest closes, and that every field is required.
+func TestStateSchemaShape(t *testing.T) {
+	types := map[string]reflect.Type{
+		"State": reflect.TypeFor[state.State](), "Employee": reflect.TypeFor[state.Employee](),
+		"Device": reflect.TypeFor[state.Device](), "Endpoint": reflect.TypeFor[bundle.Endpoint](),
+		"AntiRollback": reflect.TypeFor[state.AntiRollback](),
+	}
+	for _, f := range stateFiles() {
+		doc := decodeSchema(t, mustRender(t, f.render))
+		for name, locate := range f.objects {
+			o := locate(doc)
+			if o["additionalProperties"] != true {
+				t.Errorf("%s: %s is not open", f.path, name)
+			}
+			var want []string
+			for i := range types[name].NumField() {
+				want = append(want, strings.Split(types[name].Field(i).Tag.Get("json"), ",")[0])
+			}
+			var required []string
+			for _, r := range o["required"].([]any) {
+				required = append(required, r.(string))
+			}
+			if !slices.Equal(required, want) {
+				t.Errorf("%s: %s requires %v, want %v", f.path, name, required, want)
+			}
+		}
+		version := doc["properties"].(map[string]any)["schema_version"].(map[string]any)
+		if version["type"] != "integer" || version["minimum"] != 1.0 || version["const"] != nil {
+			t.Errorf("%s: schema_version = %v", f.path, version)
+		}
+		examples := doc["examples"].([]any)
+		var example any
+		if err := json.Unmarshal(encodeJSON(t, f.example), &example); err != nil {
+			t.Fatal(err)
+		}
+		if len(examples) != 1 || !reflect.DeepEqual(examples[0], example) {
+			t.Errorf("%s: examples = %v", f.path, examples)
+		}
+		if err := schemacheck.Validate(mustRender(t, f.render), encodeJSON(t, f.example)); err != nil {
+			t.Errorf("%s: example: %v", f.path, err)
+		}
+	}
+	// The same Go type stays closed in the manifest.
+	manifest := decodeSchema(t, mustRender(t, renderBundle))
+	endpoint := manifest["properties"].(map[string]any)["endpoints"].(map[string]any)["items"].(map[string]any)
+	if endpoint["additionalProperties"] != false {
+		t.Error("the manifest endpoint is no longer closed")
+	}
+}
+
+// exampleOf returns the example of the file at path as JSON.
+func exampleOf(t *testing.T, path string) []byte {
+	t.Helper()
+	for _, f := range stateFiles() {
+		if f.path == path {
+			return encodeJSON(t, f.example)
+		}
+	}
+	t.Fatalf("no state file %s", path)
+	return nil
+}
+
+func TestStateSchemasAccept(t *testing.T) {
+	employee := func(m map[string]any) map[string]any { return m["employee"].(map[string]any) }
+	first := func(m map[string]any) map[string]any { return m["endpoints"].([]any)[0].(map[string]any) }
+	sid := func(dir string) func(m map[string]any) {
+		return func(m map[string]any) {
+			m["employee"] = map[string]any{"kind": "sid", "value": "S-1-5-21-1-2-3-1001"}
+			m["employee_state_dir"] = dir
+		}
+	}
+	for name, tc := range map[string]struct {
+		path string
+		edit func(m map[string]any)
+	}{
+		"state example":              {statePath, func(map[string]any) {}},
+		"state unknown field":        {statePath, func(m map[string]any) { m["later"] = map[string]any{"a": []any{1}} }},
+		"state version 2":            {statePath, func(m map[string]any) { m["schema_version"] = 2 }},
+		"employee unknown field":     {statePath, func(m map[string]any) { employee(m)["name"] = "e" }},
+		"route with space and tab":   {statePath, func(m map[string]any) { m["route"] = "a b\u3000c" }},
+		"route 32 code points":       {statePath, func(m map[string]any) { m["route"] = strings.Repeat("线", 32) }},
+		"uid 0":                      {statePath, func(m map[string]any) { employee(m)["value"] = "0" }},
+		"uid 4294967294":             {statePath, func(m map[string]any) { employee(m)["value"] = "4294967294" }},
+		"dir 1024 bytes":             {statePath, func(m map[string]any) { m["employee_state_dir"] = "/" + strings.Repeat("a", 1023) }},
+		"sid with drive":             {statePath, sid(`C:\Users\e`)},
+		"sid with slash drive":       {statePath, sid(`c:/e`)},
+		"sid with UNC path":          {statePath, sid(`\\srv\home\e`)},
+		"device example":             {devicePath, func(map[string]any) {}},
+		"device unknown field":       {devicePath, func(m map[string]any) { m["later"] = true }},
+		"device version 2":           {devicePath, func(m map[string]any) { m["schema_version"] = 2 }},
+		"endpoint unknown field":     {devicePath, func(m map[string]any) { first(m)["port"] = 1 }},
+		"mtu 1500":                   {devicePath, func(m map[string]any) { m["mtu"] = 1500 }},
+		"antirollback example":       {antiRollbackPath, func(map[string]any) {}},
+		"antirollback unknown field": {antiRollbackPath, func(m map[string]any) { m["later"] = "x" }},
+		"antirollback version 2":     {antiRollbackPath, func(m map[string]any) { m["schema_version"] = 2 }},
+		"empty releases and times":   {antiRollbackPath, func(m map[string]any) { m["rejected_releases"] = []any{}; m["issued_at"] = map[string]any{} }},
+		"empty highest release":      {antiRollbackPath, func(m map[string]any) { m["highest_release"] = "" }},
+		"times of several devices": {antiRollbackPath, func(m map[string]any) {
+			m["issued_at"] = map[string]any{"a": "0001-01-01T00:00:00Z", "b-2": "9999-12-31T23:59:59Z"}
+		}},
+		"release in any format": {antiRollbackPath, func(m map[string]any) { m["rejected_releases"] = []any{"", "v9 beta"} }},
+	} {
+		if err := schemacheck.Validate(mustRender(t, renderOf(tc.path)), edited(t, exampleOf(t, tc.path), tc.edit)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func renderOf(path string) func() ([]byte, error) {
+	for _, a := range artifacts() {
+		if a.path == path {
+			return a.render
+		}
+	}
+	panic("no artifact " + path)
+}
+
+func TestStateSchemasReject(t *testing.T) {
+	employee := func(m map[string]any) map[string]any { return m["employee"].(map[string]any) }
+	first := func(m map[string]any) map[string]any { return m["endpoints"].([]any)[0].(map[string]any) }
+	type want struct {
+		path        string
+		edit        func(m map[string]any)
+		at, keyword string
+	}
+	cases := map[string]want{
+		"kind gid":               {statePath, func(m map[string]any) { employee(m)["kind"] = "gid" }, "$/employee/kind", "enum"},
+		"uid with a Windows dir": {statePath, func(m map[string]any) { m["employee_state_dir"] = `C:\x` }, "$/employee_state_dir", "pattern"},
+		"sid with a Unix dir": {statePath, func(m map[string]any) {
+			m["employee"] = map[string]any{"kind": "sid", "value": "S-1-5-18"}
+		}, "$/employee_state_dir", "pattern"},
+		"sid with a device path": {statePath, func(m map[string]any) {
+			m["employee"] = map[string]any{"kind": "sid", "value": "S-1-5-18"}
+			m["employee_state_dir"] = `\\?\C:\e`
+		}, "$/employee_state_dir", "pattern"},
+		"uid with a SID": {statePath, func(m map[string]any) { employee(m)["value"] = "S-1-5-18" }, "$/employee/value", "pattern"},
+		"sid with a uid": {statePath, func(m map[string]any) {
+			m["employee"] = map[string]any{"kind": "sid", "value": "501"}
+			m["employee_state_dir"] = `C:\x`
+		}, "$/employee/value", "pattern"},
+		"uid leading zero":      {statePath, func(m map[string]any) { employee(m)["value"] = "0501" }, "$/employee/value", "pattern"},
+		"route 33 code points":  {statePath, func(m map[string]any) { m["route"] = strings.Repeat("线", 33) }, "$/route", "maxLength"},
+		"route with a tab":      {statePath, func(m map[string]any) { m["route"] = "a\tb" }, "$/route", "pattern"},
+		"empty route":           {statePath, func(m map[string]any) { m["route"] = "" }, "$/route", "pattern"},
+		"string auto_check":     {statePath, func(m map[string]any) { m["auto_check"] = "true" }, "$/auto_check", "type"},
+		"employee a string":     {statePath, func(m map[string]any) { m["employee"] = "x" }, "$/employee", "type"},
+		"kind a number":         {statePath, func(m map[string]any) { employee(m)["kind"] = 1 }, "$/employee/kind", "type"},
+		"no employee":           {statePath, func(m map[string]any) { delete(m, "employee") }, "$", "required"},
+		"no kind":               {statePath, func(m map[string]any) { delete(employee(m), "kind") }, "$/employee", "required"},
+		"version 0":             {statePath, func(m map[string]any) { m["schema_version"] = 0 }, "$/schema_version", "minimum"},
+		"string version":        {statePath, func(m map[string]any) { m["schema_version"] = "1" }, "$/schema_version", "type"},
+		"fractional version":    {statePath, func(m map[string]any) { m["schema_version"] = json.Number("1.0") }, "$/schema_version", "type"},
+		"mtu below range":       {devicePath, func(m map[string]any) { m["mtu"] = 1279 }, "$/mtu", "minimum"},
+		"mtu above range":       {devicePath, func(m map[string]any) { m["mtu"] = 1501 }, "$/mtu", "maximum"},
+		"no endpoints":          {devicePath, func(m map[string]any) { m["endpoints"] = []any{} }, "$/endpoints", "minItems"},
+		"endpoint without host": {devicePath, func(m map[string]any) { delete(first(m), "host") }, "$/endpoints/0", "required"},
+		"upper-case host":       {devicePath, func(m map[string]any) { first(m)["host"] = "Hub.example.com" }, "$/endpoints/0/host", "pattern"},
+		"address without /32":   {devicePath, func(m map[string]any) { m["device_address"] = "198.51.100.20" }, "$/device_address", "pattern"},
+		"short key":             {devicePath, func(m map[string]any) { m["hub_public_key"] = "AAAA" }, "$/hub_public_key", "pattern"},
+		"no mtu":                {devicePath, func(m map[string]any) { delete(m, "mtu") }, "$", "required"},
+		"time with a fraction":  {antiRollbackPath, func(m map[string]any) { m["issued_at"] = map[string]any{"demo": "2026-11-20T08:00:00.5Z"} }, "$/issued_at/demo", "pattern"},
+		"time with an offset":   {antiRollbackPath, func(m map[string]any) { m["issued_at"] = map[string]any{"demo": "2026-11-20T08:00:00+00:00"} }, "$/issued_at/demo", "pattern"},
+		"key not a device ID":   {antiRollbackPath, func(m map[string]any) { m["issued_at"] = map[string]any{"Demo": "2026-11-20T08:00:00Z"} }, "$/issued_at/Demo", "propertyNames"},
+		"empty key":             {antiRollbackPath, func(m map[string]any) { m["issued_at"] = map[string]any{"": "2026-11-20T08:00:00Z"} }, "$/issued_at/", "propertyNames"},
+		"null time":             {antiRollbackPath, func(m map[string]any) { m["issued_at"] = map[string]any{"demo": nil} }, "$/issued_at/demo", "type"},
+		"times as an array":     {antiRollbackPath, func(m map[string]any) { m["issued_at"] = []any{} }, "$/issued_at", "type"},
+		"null highest release":  {antiRollbackPath, func(m map[string]any) { m["highest_release"] = nil }, "$/highest_release", "type"},
+		"number release":        {antiRollbackPath, func(m map[string]any) { m["rejected_releases"] = []any{1} }, "$/rejected_releases/0", "type"},
+	}
+	// Every required field, of every file.
+	for _, f := range stateFiles() {
+		for _, name := range decodeSchema(t, mustRender(t, f.render))["required"].([]any) {
+			cases[f.path+" without "+name.(string)] = want{f.path, func(m map[string]any) { delete(m, name.(string)) }, "$", "required"}
+		}
+	}
+	for name, tc := range cases {
+		err := schemacheck.Validate(mustRender(t, renderOf(tc.path)), edited(t, exampleOf(t, tc.path), tc.edit))
+		var ve *schemacheck.Error
+		if !errors.As(err, &ve) || ve.Path != tc.at || ve.Keyword != tc.keyword {
+			t.Errorf("%s: error = %v, want %s at %s", name, err, tc.keyword, tc.at)
+		}
+	}
+}
+
+func TestStateRejectsTableMismatches(t *testing.T) {
+	stateRoot := reflect.TypeFor[state.State]()
+	recordRoot := reflect.TypeFor[state.AntiRollback]()
+	deviceRoot := reflect.TypeFor[state.Device]()
+	st, rec, dev := state.StateConstraints(), state.AntiRollbackConstraints(), state.DeviceConstraints()
+	with := func(base state.Table, edit func(t *state.Table)) state.Table {
+		base.Fields = slices.Clone(base.Fields)
+		base.Maps = slices.Clone(base.Maps)
+		base.Kinds = slices.Clone(base.Kinds)
+		edit(&base)
+		return base
+	}
+	without := func(fields []bundle.Constraint, object, field string) []bundle.Constraint {
+		return slices.DeleteFunc(fields, func(c bundle.Constraint) bool { return c.Object == object && c.Field == field })
+	}
+	one := 1
+	for name, tc := range map[string]struct {
+		root  reflect.Type
+		table state.Table
+		want  string
+	}{
+		"missing entry":         {stateRoot, with(st, func(t *state.Table) { t.Fields = without(t.Fields, "State", "route") }), "State.route"},
+		"missing endpoint":      {deviceRoot, with(dev, func(t *state.Table) { t.Fields = without(t.Fields, "Endpoint", "host") }), "Endpoint.host"},
+		"extra entry":           {stateRoot, with(st, func(t *state.Table) { t.Fields = append(t.Fields, bundle.Constraint{Object: "State", Field: "uptime"}) }), "State.uptime"},
+		"entry of another file": {stateRoot, with(st, func(t *state.Table) { t.Fields = append(t.Fields, dev.Fields[1]) }), "Device.device_id"},
+		"duplicate entry":       {stateRoot, with(st, func(t *state.Table) { t.Fields = append(t.Fields, t.Fields[1]) }), "State.route"},
+		"pattern on boolean": {stateRoot, with(st, func(t *state.Table) {
+			t.Fields = replaced(t.Fields, bundle.Constraint{Object: "State", Field: "auto_check", Pattern: "^x$"})
+		}), "State.auto_check"},
+		"range on string": {stateRoot, with(st, func(t *state.Table) {
+			t.Fields = replaced(t.Fields, bundle.Constraint{Object: "State", Field: "route", Minimum: &one})
+		}), "State.route"},
+		"pattern on a map": {recordRoot, with(rec, func(t *state.Table) {
+			t.Fields = replaced(t.Fields, bundle.Constraint{Object: "AntiRollback", Field: "issued_at", Pattern: "^x$"})
+		}), "AntiRollback.issued_at"},
+		"missing map entry": {recordRoot, with(rec, func(t *state.Table) { t.Maps = nil }), "AntiRollback.issued_at"},
+		"extra map entry": {recordRoot, with(rec, func(t *state.Table) {
+			t.Maps = append(t.Maps, state.MapConstraint{Object: "AntiRollback", Field: "highest_release"})
+		}), "AntiRollback.highest_release"},
+		"duplicate map entry": {recordRoot, with(rec, func(t *state.Table) { t.Maps = append(t.Maps, t.Maps[0]) }), "AntiRollback.issued_at"},
+		"range on map keys":   {recordRoot, with(rec, func(t *state.Table) { t.Maps[0].Key.Minimum = &one }), "AntiRollback.issued_at"},
+		"items on map values": {recordRoot, with(rec, func(t *state.Table) { t.Maps[0].Value.MinItems = &one }), "AntiRollback.issued_at"},
+		"missing kind":        {stateRoot, with(st, func(t *state.Table) { t.Kinds = t.Kinds[1:] }), `"uid"`},
+		"no kinds":            {stateRoot, with(st, func(t *state.Table) { t.Kinds = nil }), `"uid"`},
+		"unknown kind": {stateRoot, with(st, func(t *state.Table) {
+			t.Kinds = append(t.Kinds, state.KindConstraint{Kind: "gid"})
+		}), `"gid"`},
+		"duplicate kind":        {stateRoot, with(st, func(t *state.Table) { t.Kinds = append(t.Kinds, t.Kinds[0]) }), `"uid"`},
+		"range on a kind rule":  {stateRoot, with(st, func(t *state.Table) { t.Kinds[1].StateDir.Maximum = &one }), `"sid"`},
+		"kinds in another file": {deviceRoot, with(dev, func(t *state.Table) { t.Kinds = st.Kinds }), "Device"},
+		"kind without an enum": {stateRoot, with(st, func(t *state.Table) {
+			t.Fields = replaced(t.Fields, bundle.Constraint{Object: "Employee", Field: "kind", Description: "d"})
+		}), "Employee.kind"},
+	} {
+		if _, err := render(stateDocument("t", tc.root, tc.table, nil)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: error = %v, want it to name %s", name, err, tc.want)
+		}
+	}
+}
+
+// TestStateSourceChangesChangeTheSchema proves the drift check sees a change
+// of a field's type and of the tables without regeneration: the rendering
+// fails or differs from the committed file.
+func TestStateSourceChangesChangeTheSchema(t *testing.T) {
+	committed := func(path string) []byte {
+		data, err := os.ReadFile(repoFile(t, path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	s, d, a := state.Examples()
+	changed := func(name, path string, doc document) {
+		t.Helper()
+		data, err := render(doc)
+		if err == nil && bytes.Equal(data, committed(path)) {
+			t.Errorf("%s: the schema did not change", name)
+		}
+	}
+	// The committed file is what the unchanged sources render.
+	unchanged := func(path string, doc document) {
+		t.Helper()
+		data, err := render(doc)
+		if err != nil || !bytes.Equal(data, committed(path)) {
+			t.Fatalf("%s: unchanged sources render something else: %v", path, err)
+		}
+	}
+	unchanged(statePath, stateDocument("remotecc state file state.json v1", reflect.TypeFor[state.State](), state.StateConstraints(), []any{s}))
+	unchanged(devicePath, stateDocument("remotecc state file device.json v1", reflect.TypeFor[state.Device](), state.DeviceConstraints(), []any{d}))
+	unchanged(antiRollbackPath, stateDocument("remotecc state file antirollback.json v1", reflect.TypeFor[state.AntiRollback](), state.AntiRollbackConstraints(), []any{a}))
+
+	{
+		type State struct {
+			SchemaVersion    int            `json:"schema_version"`
+			Route            string         `json:"route"`
+			AutoCheck        string         `json:"auto_check"` // was bool
+			Employee         state.Employee `json:"employee"`
+			EmployeeStateDir string         `json:"employee_state_dir"`
+		}
+		changed("auto_check a string", statePath, stateDocument("remotecc state file state.json v1", reflect.TypeFor[State](), state.StateConstraints(), []any{s}))
+	}
+	{
+		type State struct {
+			SchemaVersion    int            `json:"schema_version"`
+			Route            int            `json:"route"` // was string
+			AutoCheck        bool           `json:"auto_check"`
+			Employee         state.Employee `json:"employee"`
+			EmployeeStateDir string         `json:"employee_state_dir"`
+		}
+		changed("route an integer", statePath, stateDocument("remotecc state file state.json v1", reflect.TypeFor[State](), state.StateConstraints(), []any{s}))
+	}
+	{
+		type Device struct {
+			SchemaVersion   int               `json:"schema_version"`
+			DeviceID        string            `json:"device_id"`
+			VMHostname      string            `json:"vm_hostname"`
+			HubPublicKey    string            `json:"hub_public_key"`
+			ClientPublicKey string            `json:"client_public_key"`
+			DeviceAddress   string            `json:"device_address"`
+			Gateway         string            `json:"gateway"`
+			Endpoints       []bundle.Endpoint `json:"endpoints"`
+			MTU             int               `json:"mtu,omitempty"` // was required
+		}
+		changed("mtu optional", devicePath, stateDocument("remotecc state file device.json v1", reflect.TypeFor[Device](), state.DeviceConstraints(), []any{d}))
+	}
+	{
+		type AntiRollback struct {
+			SchemaVersion    int               `json:"schema_version"`
+			HighestRelease   string            `json:"highest_release"`
+			RejectedReleases map[string]string `json:"rejected_releases"` // was []string
+			IssuedAt         map[string]string `json:"issued_at"`
+		}
+		changed("releases a map", antiRollbackPath, stateDocument("remotecc state file antirollback.json v1", reflect.TypeFor[AntiRollback](), state.AntiRollbackConstraints(), []any{a}))
+	}
+	{
+		type AntiRollback struct {
+			SchemaVersion    int            `json:"schema_version"`
+			HighestRelease   string         `json:"highest_release"`
+			RejectedReleases []string       `json:"rejected_releases"`
+			IssuedAt         map[string]int `json:"issued_at"` // was map[string]string
+		}
+		changed("times integers", antiRollbackPath, stateDocument("remotecc state file antirollback.json v1", reflect.TypeFor[AntiRollback](), state.AntiRollbackConstraints(), []any{a}))
+	}
+
+	looser := state.StateConstraints()
+	looser.Fields = slices.Clone(looser.Fields)
+	for i := range looser.Fields {
+		if looser.Fields[i].Field == "route" {
+			looser.Fields[i].MaxLength++
+		}
+	}
+	changed("looser route", statePath, stateDocument("remotecc state file state.json v1", reflect.TypeFor[state.State](), looser, []any{s}))
+	kinds := state.StateConstraints()
+	kinds.Kinds = slices.Clone(kinds.Kinds)
+	kinds.Kinds[0].Value.Pattern = `^[0-9]+$`
+	changed("another uid rule", statePath, stateDocument("remotecc state file state.json v1", reflect.TypeFor[state.State](), kinds, []any{s}))
+	maps := state.AntiRollbackConstraints()
+	maps.Maps = slices.Clone(maps.Maps)
+	maps.Maps[0].Key.Pattern = `^[a-z]+$`
+	changed("another key rule", antiRollbackPath, stateDocument("remotecc state file antirollback.json v1", reflect.TypeFor[state.AntiRollback](), maps, []any{a}))
 }
