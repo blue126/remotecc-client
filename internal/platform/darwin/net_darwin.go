@@ -76,11 +76,8 @@ func (e *opError) Unwrap() []error {
 
 func fail(kind, cause error) error { return &opError{kind: kind, cause: cause} }
 
-// Time limits of a tool call and of a whole Configure or Reset.
-const (
-	callTimeout = 5 * time.Second
-	opTimeout   = 15 * time.Second
-)
+// opTimeout is the time limit of a whole Configure or Reset.
+const opTimeout = 15 * time.Second
 
 // Net makes utun interfaces and configures them. It is the OpenTUN of
 // daemon.Deps and a port.NetConfig, and keeps one record of the devices it

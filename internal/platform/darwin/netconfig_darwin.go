@@ -4,8 +4,6 @@ import (
 	"context"
 	"net/netip"
 	"strconv"
-
-	"github.com/blue126/remotecc-client/internal/port"
 )
 
 // The system tools, by absolute path.
@@ -15,31 +13,12 @@ const (
 	netstatPath  = "/usr/sbin/netstat"
 )
 
-// toolEnv is the whole environment of a tool: the C locale keeps the output
-// in the form that the parsers expect.
-var toolEnv = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"}
-
 // hostMask is the netmask of a point-to-point address.
 const hostMask = 0xffffffff
 
-// tool runs a system tool for the step kind, within callTimeout, and
-// returns what it printed on stdout. A non-zero exit is kind alone; an
-// error of the runner, such as a context error or the errno of a failed
-// start, is kept as the cause.
+// tool runs a system tool for the step kind, as runTool does.
 func (n *Net) tool(ctx context.Context, kind error, path string, args ...string) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, fail(kind, err)
-	}
-	c, cancel := context.WithTimeout(ctx, callTimeout)
-	defer cancel()
-	res, err := n.run.Run(c, port.Cmd{Path: path, Args: args, Env: toolEnv})
-	if err != nil {
-		return nil, fail(kind, err)
-	}
-	if res.ExitCode != 0 {
-		return nil, fail(kind, nil)
-	}
-	return res.Stdout, nil
+	return runTool(ctx, n.run, kind, path, args...)
 }
 
 // read lists the interfaces and the IPv4 routing table.
