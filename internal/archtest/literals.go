@@ -23,7 +23,11 @@ var codeLike = regexp.MustCompile(`^[A-Z][A-Z0-9]*(_[A-Z0-9]+)+$`)
 // literalAllowlist is the explicit set of string literal values that look
 // like result codes but are not, such as environment variable names. Add a
 // value here only when production code must spell it.
-var literalAllowlist = map[string]bool{}
+var literalAllowlist = map[string]bool{
+	// The variable that makes wireguard-go write the name of a new utun
+	// interface to a file (internal/platform/darwin refuses it).
+	"WG_TUN_NAME_FILE": true,
+}
 
 // LiteralViolation is one place outside internal/core/codes where
 // production code spells a result code instead of using a registry
