@@ -49,7 +49,7 @@ type Request struct {
 	// Other members of a request than these three are ignored and the last
 	// of several equal ones counts; of the arguments, unknown and repeated
 	// ones are refused.
-	Args json.RawMessage `json:"args"`
+	Args json.RawMessage `json:"args,omitempty"`
 }
 
 // Response answers one request. Every key is always present.

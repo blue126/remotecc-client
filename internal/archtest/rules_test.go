@@ -143,6 +143,8 @@ func TestSyntheticViolationsAreReported(t *testing.T) {
 	// genschema
 	bad("internal/tools/genschema/codes.go", "main", "", mod+"/internal/core/codes", "genschema may import only")
 	bad("internal/tools/genschema/third.go", "main", "", "github.com/other/lib", "genschema must not import third-party")
+	bad("internal/tools/genschema/server.go", "main", "", mod+"/internal/core/control/sub", "genschema may import only")
+	bad("internal/tools/genschema/tunnel.go", "main", "", mod+"/internal/core/tunnel", "genschema may import only")
 
 	// core/state
 	const stateReason = "may import core/state"
@@ -181,7 +183,7 @@ func TestSyntheticViolationsAreReported(t *testing.T) {
 		"internal/core/tunnel/ok_test.go": "package tunnel\n\nimport (\n\t\"golang.zx2c4.com/wireguard/tun/netstack\"\n\t\"gvisor.dev/gvisor/pkg/tcpip\"\n)\n",
 		"test/e2e/fakehub/ok.go":          "package fakehub\n\nimport (\n\t\"golang.zx2c4.com/wireguard/tun/netstack\"\n\t\"gvisor.dev/gvisor/pkg/tcpip\"\n)\n",
 		"internal/tools/gencodes/ok.go":   "package main\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/core/codes\"\n)\n",
-		"internal/tools/genschema/ok.go":  "package main\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/core/bundle\"\n\t\"" + mod + "/internal/core/state\"\n)\n",
+		"internal/tools/genschema/ok.go":  "package main\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/core/bundle\"\n\t\"" + mod + "/internal/core/control\"\n\t\"" + mod + "/internal/core/state\"\n)\n",
 		"internal/app/daemon/state.go":    "package daemon\n\nimport \"" + mod + "/internal/core/state\"\n",
 		"internal/app/daemon/sub/st.go":   "package sub\n\nimport \"" + mod + "/internal/core/state\"\n",
 		"internal/app/install/state.go":   "package install\n\nimport \"" + mod + "/internal/core/state\"\n",

@@ -27,6 +27,10 @@ const (
 // statePkg reads and writes the state files.
 const statePkg = "internal/core/state"
 
+// controlPkg holds the control protocol, whose message types genschema
+// renders.
+const controlPkg = "internal/core/control"
+
 // stateImporters are the only packages that may import statePkg: who may
 // write state, and what is derived from its types.
 var stateImporters = []string{
@@ -277,11 +281,11 @@ func checkImport(module, pkgDir, imp string) string {
 		}
 
 	case under(pkgDir, "internal/tools/genschema"):
-		// Only its direct imports are limited: core/bundle itself imports
-		// other core packages, and those have to build too.
+		// Only its direct imports are limited: core/bundle and core/control
+		// import other core packages, and those have to build too.
 		switch {
-		case internal && target != bundlePkg && target != statePkg:
-			return "genschema may import only the standard library, internal/core/bundle and internal/core/state"
+		case internal && target != bundlePkg && target != statePkg && target != controlPkg:
+			return "genschema may import only the standard library, internal/core/bundle, internal/core/control and internal/core/state"
 		case !internal && !std:
 			return "genschema must not import third-party modules"
 		}

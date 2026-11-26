@@ -23,6 +23,15 @@ From the manifest types in `internal/core/bundle`:
 - `bundle-v3.schema.json`: JSON Schema (draft 2020-12) of the device bundle
   manifest v3.
 
+From the message types, the command table and the constraint table in
+`internal/core/control`:
+
+- `control-v1.schema.json`: JSON Schema (draft 2020-12) of one line of the
+  control protocol between the daemon and its clients: hello, request and
+  response, with the status data and the arguments of every command under
+  `$defs`. The envelope, hello and status data are open; the arguments of a
+  command are closed. Rules a schema cannot express are in its descriptions.
+
 `go test ./...` fails when one of these files differs from its Go source, and
 `make check-generated` fails when a regenerated file differs from the
 committed one.

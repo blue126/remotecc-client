@@ -18,6 +18,11 @@ type Constraint struct {
 	Minimum, Maximum *int
 	// MinItems and MaxItems bound an array field when not nil.
 	MinItems, MaxItems *int
+	// Enum lists the legal values of a string field, or is nil.
+	Enum []string
+	// Types lists the JSON types ("object", "null", ...) a json.RawMessage
+	// field may hold. Such a field must have them; no other field may.
+	Types []string
 }
 
 const (

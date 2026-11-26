@@ -5,8 +5,6 @@ import (
 	"encoding/hex"
 )
 
-//go:generate go run ../../tools/genschema
-
 // SchemaVersion is the manifest schema version this client accepts.
 const SchemaVersion = 3
 
