@@ -10,9 +10,7 @@ package darwin
 
 import (
 	"bufio"
-	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -40,42 +38,12 @@ func needRoot(t *testing.T) {
 	}
 }
 
-// execRunner is a minimal port.ProcRunner for these tests alone; the real
-// one belongs to another story.
-type execRunner struct{}
-
-func (execRunner) Run(ctx context.Context, c port.Cmd) (port.Result, error) {
-	if err := c.Validate(); err != nil {
-		return port.Result{}, err
-	}
-	cmd := exec.CommandContext(ctx, c.Path, c.Args...)
-	cmd.Env = append([]string{}, c.Env...)
-	if c.InheritEnv {
-		cmd.Env = append(os.Environ(), c.Env...)
-	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	cmd.WaitDelay = time.Second
-	err := cmd.Run()
-	if ctx.Err() != nil {
-		return port.Result{}, ctx.Err()
-	}
-	var exit *exec.ExitError
-	switch {
-	case errors.As(err, &exit):
-		return port.Result{ExitCode: exit.ExitCode(), Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}, nil
-	case err != nil:
-		return port.Result{}, err
-	}
-	return port.Result{Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}, nil
-}
-
 // output runs a tool and returns its stdout.
 func output(t *testing.T, path string, args ...string) []byte {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	res, err := execRunner{}.Run(ctx, port.Cmd{Path: path, Args: args, Env: toolEnv})
+	res, err := NewProcRunner().Run(ctx, port.Cmd{Path: path, Args: args, Env: toolEnv})
 	if err != nil || res.ExitCode != 0 {
 		t.Fatalf("%s %v: exit %d, %v\n%s", path, args, res.ExitCode, err, res.Stderr)
 	}
@@ -87,7 +55,7 @@ func readNet(t *testing.T) *snapshot {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
 	defer cancel()
-	s, err := New(execRunner{}).read(ctx)
+	s, err := New(NewProcRunner()).read(ctx)
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}
@@ -279,7 +247,7 @@ func TestRootConfigure(t *testing.T) {
 	preflight(t)
 	for _, mtu := range []int{1280, 1420} {
 		t.Run(fmt.Sprint(mtu), func(t *testing.T) {
-			n := New(execRunner{})
+			n := New(NewProcRunner())
 			before := capture(t, "")
 			dev, err := n.OpenTUN(mtu)
 			if err != nil {
@@ -367,7 +335,7 @@ func rootOpen(t *testing.T, n *Net, mtu int) (tun.Device, string) {
 func TestRootMTUChange(t *testing.T) {
 	needRoot(t)
 	preflight(t)
-	n := New(execRunner{})
+	n := New(NewProcRunner())
 	dev, name := rootOpen(t, n, 1280)
 	if err := n.Configure(name, local, peer, host, 1420); err != nil {
 		t.Fatalf("Configure: %v (cause %v)", err, port.Cause(err))
@@ -386,7 +354,7 @@ func TestRootMTUChange(t *testing.T) {
 func TestRootExplicitRoute(t *testing.T) {
 	needRoot(t)
 	preflight(t)
-	n := New(execRunner{})
+	n := New(NewProcRunner())
 	_, name := rootOpen(t, n, 1280)
 	if err := n.Configure(name, local, peer, host, 1280); err != nil {
 		t.Fatalf("Configure: %v (cause %v)", err, port.Cause(err))
@@ -476,7 +444,7 @@ func TestRootHelperProcess(t *testing.T) {
 		t.Skip("runs as the child of TestRootKilledHolder")
 	}
 	needRoot(t)
-	n := New(execRunner{})
+	n := New(NewProcRunner())
 	dev, err := n.OpenTUN(1280)
 	if err != nil {
 		t.Fatal(err)

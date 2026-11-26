@@ -168,35 +168,57 @@ func TestSyntheticViolationsAreReported(t *testing.T) {
 	bad("cmd/remotecc/net.go", "main", ".", "golang.zx2c4.com/wireguard/tun/netstack", netstackReason)
 	bad("test/other/net.go", "other", "", "golang.zx2c4.com/wireguard/tun/netstack", netstackReason)
 
+	// os/exec outside the ProcRunner adapter of a platform
+	const execReason = "only internal/platform/<os>/procrunner_<os>.go may import os/exec"
+	bad("internal/platform/darwin/other_darwin.go", "darwin", "", "os/exec", execReason)
+	bad("internal/platform/darwin/procrunner_linux.go", "darwin", "", "os/exec", execReason)
+	bad("internal/platform/darwin/procrunner.go", "darwin", "", "os/exec", execReason)
+	bad("internal/platform/darwin/sub/procrunner_darwin.go", "sub", "", "os/exec", execReason)
+	bad("internal/platform/procrunner_platform.go", "platform", "", "os/exec", execReason)
+	bad("internal/app/daemon/exec.go", "daemon", "", "os/exec", execReason)
+	bad("internal/app/procrunner_app.go", "app", "", "os/exec", execReason)
+	bad("internal/tools/genschema/exec.go", "main", "", "os/exec", execReason)
+	bad("cmd/remotecc/exec.go", "main", "run", "os/exec", execReason)
+	bad("test/e2e/exec.go", "e2e", "_", "os/exec", execReason)
+	bad("internal/platform/util/procrunner_util.go", "util", "", "os/exec", execReason)
+	bad("internal/platform/darwin/execabs_darwin.go", "darwin", "", "golang.org/x/sys/execabs", "only internal/platform/<os>/procrunner_<os>.go may import golang.org/x/sys/execabs")
+	bad("internal/platform/util/procrunner_util_execabs.go", "util", "", "golang.org/x/sys/execabs", "may import golang.org/x/sys/execabs")
+	bad("internal/app/cli/execabs.go", "cli", "", "golang.org/x/sys/execabs", "may import golang.org/x/sys/execabs")
+	bad("test/e2e/execabs.go", "e2e", "ex", "golang.org/x/sys/execabs", "may import golang.org/x/sys/execabs")
+
 	// Allowed imports and excluded locations: none of these may be reported.
 	writeFiles(t, root, map[string]string{
-		"internal/core/b/ok.go":           "package b\n\nimport (\n\t\"fmt\"\n\t\"io/fs\"\n\t\"" + mod + "/internal/port\"\n\t\"" + mod + "/internal/core/codes\"\n\t\"golang.org/x/crypto/blake2b\"\n)\n",
-		"internal/core/b/ok_test.go":      "package b\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/port/fake\"\n)\n",
-		"internal/core/b/testdata/x.go":   "package x\n\nimport \"os\"\n",
-		"internal/port/ok.go":             "package port\n\nimport (\n\t\"context\"\n\t\"net/netip\"\n)\n",
-		"internal/port/fake/ok.go":        "package fake\n\nimport (\n\t\"sync\"\n\t\"" + mod + "/internal/port\"\n)\n",
-		"internal/platform/darwin/ok.go":  "package darwin\n\nimport (\n\t\"os/exec\"\n\t\"" + mod + "/internal/port\"\n\t\"" + mod + "/internal/platform/darwin/sub\"\n)\n",
-		"cmd/remotecc/ok.go":              "package main\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/app/cli\"\n\t\"" + mod + "/internal/buildinfo\"\n)\n",
-		"internal/app/cli/ok.go":          "package cli\n\nimport (\n\t\"" + mod + "/internal/core/codes\"\n\t\"" + mod + "/internal/platform/darwin\"\n)\n",
-		"test/e2e/ok.go":                  "package e2e\n\nimport (\n\t\"" + mod + "/internal/port/fake\"\n\t\"" + mod + "/internal/core/codes\"\n)\n",
-		"internal/core/tunnel/ok.go":      "package tunnel\n\nimport (\n\t\"golang.zx2c4.com/wireguard/conn\"\n\t\"golang.zx2c4.com/wireguard/device\"\n\t\"golang.zx2c4.com/wireguard/tun\"\n\t\"gvisor.device.example.com/x\"\n)\n",
-		"internal/core/tunnel/ok_test.go": "package tunnel\n\nimport (\n\t\"golang.zx2c4.com/wireguard/tun/netstack\"\n\t\"gvisor.dev/gvisor/pkg/tcpip\"\n)\n",
-		"test/e2e/fakehub/ok.go":          "package fakehub\n\nimport (\n\t\"golang.zx2c4.com/wireguard/tun/netstack\"\n\t\"gvisor.dev/gvisor/pkg/tcpip\"\n)\n",
-		"internal/tools/gencodes/ok.go":   "package main\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/core/codes\"\n)\n",
-		"internal/tools/genschema/ok.go":  "package main\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/core/bundle\"\n\t\"" + mod + "/internal/core/control\"\n\t\"" + mod + "/internal/core/state\"\n)\n",
-		"internal/app/daemon/state.go":    "package daemon\n\nimport \"" + mod + "/internal/core/state\"\n",
-		"internal/app/daemon/sub/st.go":   "package sub\n\nimport \"" + mod + "/internal/core/state\"\n",
-		"internal/app/install/state.go":   "package install\n\nimport \"" + mod + "/internal/core/state\"\n",
-		"internal/core/update/state.go":   "package update\n\nimport \"" + mod + "/internal/core/state\"\n",
-		"internal/core/state/sub/st.go":   "package sub\n\nimport \"" + mod + "/internal/core/state\"\n",
-		"internal/core/stateless/ok.go":   "package stateless\n",
-		"internal/app/cli/stateless.go":   "package cli\n\nimport \"" + mod + "/internal/core/stateless\"\n",
-		"internal/app/cli/state_test.go":  "package cli\n\nimport \"" + mod + "/internal/core/state\"\n",
-		"test/e2e/state.go":               "package e2e\n\nimport \"" + mod + "/internal/core/state\"\n",
-		"prototype/main.go":               "package main\n\nimport \"" + mod + "/internal/app/daemon\"\n",
-		"internal/core/nested/go.mod":     "module example.com/nested\n",
-		"internal/core/nested/x.go":       "package nested\n\nimport \"os\"\n",
-		"_bmad/x.go":                      "package x\n\nimport \"os\"\n",
+		"internal/core/b/ok.go":                         "package b\n\nimport (\n\t\"fmt\"\n\t\"io/fs\"\n\t\"" + mod + "/internal/port\"\n\t\"" + mod + "/internal/core/codes\"\n\t\"golang.org/x/crypto/blake2b\"\n)\n",
+		"internal/core/b/ok_test.go":                    "package b\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/port/fake\"\n)\n",
+		"internal/core/b/testdata/x.go":                 "package x\n\nimport \"os\"\n",
+		"internal/port/ok.go":                           "package port\n\nimport (\n\t\"context\"\n\t\"net/netip\"\n)\n",
+		"internal/port/fake/ok.go":                      "package fake\n\nimport (\n\t\"sync\"\n\t\"" + mod + "/internal/port\"\n)\n",
+		"internal/platform/darwin/procrunner_darwin.go": "package darwin\n\nimport (\n\t\"os/exec\"\n\t\"syscall\"\n\t\"" + mod + "/internal/port\"\n)\n",
+		"internal/platform/linux/procrunner_linux.go":   "package linux\n\nimport (\n\t\"os/exec\"\n\t\"golang.org/x/sys/execabs\"\n)\n",
+		"internal/platform/darwin/exec_test.go":         "package darwin\n\nimport \"os/exec\"\n",
+		"internal/app/cli/exec_test.go":                 "package cli\n\nimport \"os/exec\"\n",
+		"internal/platform/darwin/ok.go":                "package darwin\n\nimport (\n\t\"" + mod + "/internal/port\"\n\t\"" + mod + "/internal/platform/darwin/sub\"\n)\n",
+		"cmd/remotecc/ok.go":                            "package main\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/app/cli\"\n\t\"" + mod + "/internal/buildinfo\"\n)\n",
+		"internal/app/cli/ok.go":                        "package cli\n\nimport (\n\t\"" + mod + "/internal/core/codes\"\n\t\"" + mod + "/internal/platform/darwin\"\n)\n",
+		"test/e2e/ok.go":                                "package e2e\n\nimport (\n\t\"" + mod + "/internal/port/fake\"\n\t\"" + mod + "/internal/core/codes\"\n)\n",
+		"internal/core/tunnel/ok.go":                    "package tunnel\n\nimport (\n\t\"golang.zx2c4.com/wireguard/conn\"\n\t\"golang.zx2c4.com/wireguard/device\"\n\t\"golang.zx2c4.com/wireguard/tun\"\n\t\"gvisor.device.example.com/x\"\n)\n",
+		"internal/core/tunnel/ok_test.go":               "package tunnel\n\nimport (\n\t\"golang.zx2c4.com/wireguard/tun/netstack\"\n\t\"gvisor.dev/gvisor/pkg/tcpip\"\n)\n",
+		"test/e2e/fakehub/ok.go":                        "package fakehub\n\nimport (\n\t\"golang.zx2c4.com/wireguard/tun/netstack\"\n\t\"gvisor.dev/gvisor/pkg/tcpip\"\n)\n",
+		"internal/tools/gencodes/ok.go":                 "package main\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/core/codes\"\n)\n",
+		"internal/tools/genschema/ok.go":                "package main\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/core/bundle\"\n\t\"" + mod + "/internal/core/control\"\n\t\"" + mod + "/internal/core/state\"\n)\n",
+		"internal/app/daemon/state.go":                  "package daemon\n\nimport \"" + mod + "/internal/core/state\"\n",
+		"internal/app/daemon/sub/st.go":                 "package sub\n\nimport \"" + mod + "/internal/core/state\"\n",
+		"internal/app/install/state.go":                 "package install\n\nimport \"" + mod + "/internal/core/state\"\n",
+		"internal/core/update/state.go":                 "package update\n\nimport \"" + mod + "/internal/core/state\"\n",
+		"internal/core/state/sub/st.go":                 "package sub\n\nimport \"" + mod + "/internal/core/state\"\n",
+		"internal/core/stateless/ok.go":                 "package stateless\n",
+		"internal/app/cli/stateless.go":                 "package cli\n\nimport \"" + mod + "/internal/core/stateless\"\n",
+		"internal/app/cli/state_test.go":                "package cli\n\nimport \"" + mod + "/internal/core/state\"\n",
+		"test/e2e/state.go":                             "package e2e\n\nimport \"" + mod + "/internal/core/state\"\n",
+		"prototype/main.go":                             "package main\n\nimport \"" + mod + "/internal/app/daemon\"\n",
+		"internal/core/nested/go.mod":                   "module example.com/nested\n",
+		"internal/core/nested/x.go":                     "package nested\n\nimport \"os\"\n",
+		"_bmad/x.go":                                    "package x\n\nimport \"os\"\n",
 	})
 	writeFiles(t, root, files)
 

@@ -129,7 +129,7 @@ func Check(root, module string) (Report, error) {
 			if spec.Name != nil {
 				name = spec.Name.Name
 			}
-			if reason := checkImport(module, pkgDir, imp); reason != "" {
+			if reason := checkImport(module, rel, imp); reason != "" {
 				rep.Violations = append(rep.Violations, Violation{
 					File: rel, Package: pkgDir, Import: imp, Name: name, Reason: reason,
 				})
@@ -199,9 +199,11 @@ func under(rel, dir string) bool {
 	return rel == dir || strings.HasPrefix(rel, dir+"/")
 }
 
-// checkImport returns the reason why package pkgDir (relative to the module
-// root) may not import imp, or "" if the import is allowed.
-func checkImport(module, pkgDir, imp string) string {
+// checkImport returns the reason why file, a non-test file whose path is
+// slash-separated and relative to the module root, may not import imp, or ""
+// if the import is allowed. Most rules depend on the package directory alone.
+func checkImport(module, file, imp string) string {
+	pkgDir := path.Dir(file)
 	internal := imp == module || strings.HasPrefix(imp, module+"/")
 	target := ""
 	if internal {
@@ -304,8 +306,31 @@ func checkImport(module, pkgDir, imp string) string {
 		return "only app/daemon, app/install, core/update, genschema and test/e2e may import core/state (others go through the control channel)"
 	case isNetstack(imp) && !under(pkgDir, "test/e2e"):
 		return "only tests and test/e2e may import the user-space network stack (it must not ship in the binary)"
+	case isExec(imp) && !isProcRunnerFile(file):
+		return "only internal/platform/<os>/procrunner_<os>.go may import " + imp + " (processes go through ProcRunner)"
 	}
 	return ""
+}
+
+// isExec reports whether imp starts processes the way os/exec does:
+// os/exec itself, or golang.org/x/sys/execabs, which re-exports it.
+func isExec(imp string) bool {
+	return imp == "os/exec" || imp == "golang.org/x/sys/execabs"
+}
+
+// knownOS lists the GOOS values, as go/build knows them.
+var knownOS = []string{
+	"aix", "android", "darwin", "dragonfly", "freebsd", "hurd", "illumos", "ios", "js",
+	"linux", "nacl", "netbsd", "openbsd", "plan9", "solaris", "wasip1", "windows", "zos",
+}
+
+// isProcRunnerFile reports whether file is the ProcRunner adapter of a
+// platform: internal/platform/<os>/procrunner_<os>.go, directly in the
+// directory of its own os, where <os> is a GOOS value.
+func isProcRunnerFile(file string) bool {
+	parts := strings.Split(file, "/")
+	return len(parts) == 4 && parts[0] == "internal" && parts[1] == "platform" &&
+		slices.Contains(knownOS, parts[2]) && parts[3] == "procrunner_"+parts[2]+".go"
 }
 
 // platformRoot returns "internal/platform/<os>" for a directory inside it,

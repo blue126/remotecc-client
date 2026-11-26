@@ -173,6 +173,21 @@ func TestProcRunnerRejectsRelativePath(t *testing.T) {
 	}
 }
 
+func TestProcRunnerRejectsEnvNUL(t *testing.T) {
+	var p ProcRunner
+	_, err := p.Run(context.Background(), port.Cmd{Path: "/bin/true", Env: []string{"A=1", "B=x\x00y"}})
+	if err != port.ErrEnvNUL {
+		t.Fatalf("err = %v, want ErrEnvNUL", err)
+	}
+	if len(p.Calls) != 0 {
+		t.Fatalf("rejected command was recorded")
+	}
+	// The path is checked first.
+	if _, err := p.Run(context.Background(), port.Cmd{Path: "true", Env: []string{"\x00"}}); !errors.Is(err, port.ErrRelativePath) {
+		t.Fatalf("err = %v, want ErrRelativePath", err)
+	}
+}
+
 func TestFSZeroValueAndRelativePaths(t *testing.T) {
 	var p PrivFS
 	if err := p.MkdirAll("/x", 0o700); err != nil {
