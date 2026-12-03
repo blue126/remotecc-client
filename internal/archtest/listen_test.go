@@ -56,22 +56,73 @@ func listens(imp, name string) bool {
 }
 
 // hidesListeners reports whether a dot import of imp would hide the use of a
-// symbol that listens.
+// symbol that listens. Its packages are also the ones that the platform may
+// not import under another name.
 func hidesListeners(imp string) bool {
 	return slices.Contains([]string{"net", "crypto/tls", "net/http", httptestPkg, "syscall", uapiPkg, namedpipePkg}, imp) ||
 		under(imp, xsysModule)
 }
 
-// listenProblems scans the production files outside internal/platform and
-// test/e2e for uses of what listens, whether called or not. Only the platform
-// may open the control endpoint, and nothing else listens.
+// platformDir holds the adapters, the only code that may open the control
+// endpoint; windowsDir is the one that may serve a named pipe.
+const (
+	platformDir = "internal/platform"
+	windowsDir  = platformDir + "/windows"
+)
+
+// unixListeners are the functions of package net that the platform may call
+// to listen on a Unix socket, with the network spelled out as "unix".
+var unixListeners = []string{"Listen", "ListenUnix"}
+
+// allowedListens returns the selectors of file rel, a production file in
+// the platform, that are allowed to listen: net.Listen and net.ListenUnix
+// as the function of a call whose first argument is the literal "unix", and
+// in the Windows adapters namedpipe.Listen as the function of a call.
+func allowedListens(f *ast.File, rel string) map[*ast.SelectorExpr]bool {
+	allowed := map[*ast.SelectorExpr]bool{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		s, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		x, ok := s.X.(*ast.Ident)
+		if !ok {
+			return true
+		}
+		switch imp := importOf(f, x.Name); {
+		case imp == "net" && slices.Contains(unixListeners, s.Sel.Name):
+			if len(call.Args) > 0 {
+				if lit, ok := call.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+					if v, err := strconv.Unquote(lit.Value); err == nil && v == "unix" {
+						allowed[s] = true
+					}
+				}
+			}
+		case imp == namedpipePkg && s.Sel.Name == "Listen" && under(rel, windowsDir):
+			allowed[s] = true
+		}
+		return true
+	})
+	return allowed
+}
+
+// listenProblems scans the production files outside test/e2e for uses of
+// what listens, whether called or not. Nothing outside the platform
+// listens. In the platform only the calls of allowedListens may, and the
+// Windows adapters may also name namedpipe.ListenConfig; the packages that
+// hidesListeners knows may not be imported under another name there.
 func listenProblems(root string) ([]string, error) {
 	var problems []string
 	fset := token.NewFileSet()
 	err := walkGoFiles(root, func(p, rel string) error {
-		if under(rel, "internal/platform") || under(rel, "test/e2e") {
+		if under(rel, "test/e2e") {
 			return nil
 		}
+		platform := under(rel, platformDir)
 		f, err := parser.ParseFile(fset, p, nil, parser.SkipObjectResolution)
 		if err != nil {
 			return err
@@ -84,17 +135,35 @@ func listenProblems(root string) ([]string, error) {
 			if err != nil {
 				return err
 			}
-			if spec.Name != nil && spec.Name.Name == "." && hidesListeners(imp) {
+			if spec.Name == nil || !hidesListeners(imp) {
+				continue
+			}
+			switch {
+			case spec.Name.Name == ".":
 				report(spec, "dot import of "+imp)
+			case platform && spec.Name.Name != "_":
+				report(spec, "import alias of "+imp)
 			}
 		}
+		var allowed map[*ast.SelectorExpr]bool
+		if platform {
+			allowed = allowedListens(f, rel)
+		}
 		ast.Inspect(f, func(n ast.Node) bool {
-			if s, ok := n.(*ast.SelectorExpr); ok {
-				if x, ok := s.X.(*ast.Ident); ok {
-					if imp := importOf(f, x.Name); listens(imp, s.Sel.Name) {
-						report(n, "uses "+imp+"."+s.Sel.Name)
-					}
-				}
+			s, ok := n.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			x, ok := s.X.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			imp := importOf(f, x.Name)
+			switch {
+			case !listens(imp, s.Sel.Name), allowed[s]:
+			case imp == namedpipePkg && s.Sel.Name == "ListenConfig" && under(rel, windowsDir):
+			default:
+				report(n, "uses "+imp+"."+s.Sel.Name)
 			}
 			return true
 		})
@@ -188,26 +257,42 @@ func TestListenCheckCatchesViolations(t *testing.T) {
 		"internal/tools/x/bind.go":            file("main", `"syscall"`, "var bind = syscall.Bind"),
 		"internal/tools/x/bindunix.go":        file("main", unixPkg, "var bind = unix.Bind"),
 		"internal/tools/x/pipe.go":            file("main", `"golang.org/x/sys/windows"`, "var open = []any{windows.Bind, windows.CreateNamedPipe, windows.CreateNamedPipeW, windows.NtCreateNamedPipeFile}"),
+		// The platform listens on "unix" alone, and the Windows adapters
+		// on a named pipe, by direct calls.
+		"internal/platform/windows/pipe.go":    file("windows", `"`+namedpipePkg+`"`, "var open = namedpipe.Listen"),
+		"internal/platform/windows/sys.go":     file("windows", `"golang.org/x/sys/windows"`, "var open = windows.CreateNamedPipe"),
+		"internal/platform/darwin/open.go":     file("darwin", `"net"`, "var open = net.Listen"),
+		"internal/platform/darwin/tcp.go":      file("darwin", `"net"`, "func f() { _, _ = net.Listen(\"tcp\", \"\") }"),
+		"internal/platform/darwin/network.go":  file("darwin", `"net"`, "func f(network string) { _, _ = net.Listen(network, \"\") }"),
+		"internal/platform/darwin/paren.go":    file("darwin", `"net"`, "func f() { _, _ = (net.Listen)(\"unix\", \"\") }"),
+		"internal/platform/darwin/unixgram.go": file("darwin", `"net"`, "func f(a *net.UnixAddr) { _, _ = net.ListenUnixgram(\"unixgram\", a) }"),
+		"internal/platform/linux/alias.go":     file("linux", `n "net"`, "func f() { _, _ = n.Listen(\"unix\", \"\") }"),
+		"internal/platform/darwin/pipe.go":     file("darwin", `"`+namedpipePkg+`"`, "func f() { _, _ = namedpipe.Listen(\"\") }"),
+		"internal/platform/darwin/pipecfg.go":  file("darwin", `"`+namedpipePkg+`"`, "var c namedpipe.ListenConfig"),
+		"internal/platform/darwin/xunix.go":    file("darwin", `xunix "golang.org/x/sys/unix"`, "var e xunix.Errno"),
+		"internal/platform/darwin/bind.go":     file("darwin", `"syscall"`, "func f(fd int, sa syscall.Sockaddr) error { return syscall.Bind(fd, sa) }"),
 		// Allowed.
-		"internal/platform/windows/pipe.go":  file("windows", `"`+namedpipePkg+`"`, "var open = namedpipe.Listen"),
-		"internal/platform/windows/sys.go":   file("windows", `"golang.org/x/sys/windows"`, "var open = windows.CreateNamedPipe"),
-		"internal/app/daemon/okpipe.go":      file("daemon", `"`+namedpipePkg+`"`, "var dial = namedpipe.DialContext"),
-		"internal/app/daemon/okuapi.go":      file("daemon", `"`+uapiPkg+`"`, "var l ipc.UAPIListener"),
-		"internal/app/daemon/okhttptest.go":  file("daemon", `"`+httptestPkg+`"`, "var r = httptest.NewRecorder"),
-		"internal/app/daemon/okwin.go":       file("daemon", `"golang.org/x/sys/windows"`, "var open = windows.ConnectNamedPipe"),
-		"internal/app/daemon/okbind.go":      file("daemon", `"golang.zx2c4.com/wireguard/conn"`, "var b conn.Bind"),
-		"internal/platform/darwin/open.go":   file("darwin", `"net"`, "var open = net.Listen"),
-		"test/e2e/fakehub/open.go":           file("fakehub", `"net"`, "var open = net.Listen"),
-		"internal/core/control/ok.go":        file("control", `"net"`, "func f(l net.Listener) (net.Conn, error) { return l.Accept() }\n\nvar d net.Dialer\n\nvar p = net.Pipe"),
-		"internal/core/control/ok_test.go":   file("control", `"net"`, "var open = net.Listen"),
-		"internal/core/control/other.go":     file("control", `"example.com/other/net"`, "var open = net.Listen"),
-		"internal/core/control/field.go":     "package control\n\ntype l struct{ Listen func() }\n\nfunc g(x l) { x.Listen() }\n",
-		"internal/app/daemon/ok.go":          file("daemon", `"net/http"`, "var c http.Client"),
-		"internal/app/daemon/oktls.go":       file("daemon", `"crypto/tls"`, "var c tls.Config"),
-		"internal/app/daemon/oksys.go":       file("daemon", `"syscall"`, "var e syscall.Errno"),
-		"internal/app/daemon/okdot.go":       file("daemon", `. "strings"`, "var b Builder"),
-		"internal/app/daemon/sysext.go":      file("daemon", `"golang.org/x/system"`, "var open = system.Listen"),
-		"internal/app/daemon/ok_listener.go": file("daemon", `"net"`, "type wrapped struct{ net.Listener }"),
+		"internal/platform/darwin/oklistenunix.go": file("darwin", `"net"`, "func f(a *net.UnixAddr) { _, _ = net.ListenUnix(\"unix\", a) }"),
+		"internal/platform/linux/oklisten.go":      file("linux", `"net"`, "func f(p string) { _, _ = net.Listen(\"unix\", p) }"),
+		"internal/platform/windows/okpipe.go":      file("windows", `"`+namedpipePkg+`"`, "func f(p string) { _, _ = namedpipe.Listen(p); _, _ = (&namedpipe.ListenConfig{}).Listen(p) }"),
+		"internal/platform/linux/okblank.go":       file("linux", `_ "net"`, ""),
+		"internal/platform/darwin/ok_test.go":      file("darwin", `"net"`, "var open = net.Listen"),
+		"internal/app/daemon/okpipe.go":            file("daemon", `"`+namedpipePkg+`"`, "var dial = namedpipe.DialContext"),
+		"internal/app/daemon/okuapi.go":            file("daemon", `"`+uapiPkg+`"`, "var l ipc.UAPIListener"),
+		"internal/app/daemon/okhttptest.go":        file("daemon", `"`+httptestPkg+`"`, "var r = httptest.NewRecorder"),
+		"internal/app/daemon/okwin.go":             file("daemon", `"golang.org/x/sys/windows"`, "var open = windows.ConnectNamedPipe"),
+		"internal/app/daemon/okbind.go":            file("daemon", `"golang.zx2c4.com/wireguard/conn"`, "var b conn.Bind"),
+		"test/e2e/fakehub/open.go":                 file("fakehub", `"net"`, "var open = net.Listen"),
+		"internal/core/control/ok.go":              file("control", `"net"`, "func f(l net.Listener) (net.Conn, error) { return l.Accept() }\n\nvar d net.Dialer\n\nvar p = net.Pipe"),
+		"internal/core/control/ok_test.go":         file("control", `"net"`, "var open = net.Listen"),
+		"internal/core/control/other.go":           file("control", `"example.com/other/net"`, "var open = net.Listen"),
+		"internal/core/control/field.go":           "package control\n\ntype l struct{ Listen func() }\n\nfunc g(x l) { x.Listen() }\n",
+		"internal/app/daemon/ok.go":                file("daemon", `"net/http"`, "var c http.Client"),
+		"internal/app/daemon/oktls.go":             file("daemon", `"crypto/tls"`, "var c tls.Config"),
+		"internal/app/daemon/oksys.go":             file("daemon", `"syscall"`, "var e syscall.Errno"),
+		"internal/app/daemon/okdot.go":             file("daemon", `. "strings"`, "var b Builder"),
+		"internal/app/daemon/sysext.go":            file("daemon", `"golang.org/x/system"`, "var open = system.Listen"),
+		"internal/app/daemon/ok_listener.go":       file("daemon", `"net"`, "type wrapped struct{ net.Listener }"),
 	})
 	want := []string{
 		"cmd/remotecc/call.go:5: uses net.ListenUnix",
@@ -235,6 +320,18 @@ func TestListenCheckCatchesViolations(t *testing.T) {
 		"internal/core/control/fd_windows.go:5: uses net.FilePacketConn",
 		"internal/core/control/unix.go:5: uses net.Listen",
 		"internal/core/control/value.go:5: uses net.ListenUDP",
+		"internal/platform/darwin/bind.go:5: uses syscall.Bind",
+		"internal/platform/darwin/network.go:5: uses net.Listen",
+		"internal/platform/darwin/open.go:5: uses net.Listen",
+		"internal/platform/darwin/paren.go:5: uses net.Listen",
+		"internal/platform/darwin/pipe.go:5: uses " + namedpipePkg + ".Listen",
+		"internal/platform/darwin/pipecfg.go:5: uses " + namedpipePkg + ".ListenConfig",
+		"internal/platform/darwin/tcp.go:5: uses net.Listen",
+		"internal/platform/darwin/unixgram.go:5: uses net.ListenUnixgram",
+		"internal/platform/darwin/xunix.go:3: import alias of golang.org/x/sys/unix",
+		"internal/platform/linux/alias.go:3: import alias of net",
+		"internal/platform/windows/pipe.go:5: uses " + namedpipePkg + ".Listen",
+		"internal/platform/windows/sys.go:5: uses golang.org/x/sys/windows.CreateNamedPipe",
 		"internal/port/fake/sys.go:7: uses syscall.Listen",
 		"internal/tools/x/bind.go:5: uses syscall.Bind",
 		"internal/tools/x/bindunix.go:5: uses golang.org/x/sys/unix.Bind",

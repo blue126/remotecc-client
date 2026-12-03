@@ -1,7 +1,8 @@
 package darwin
 
-// Tests of ControlListener on a real socket. They need root and two real
-// accounts other than root, and are meant for an isolated test Mac:
+// Tests of ControlListener and PeerCred on a real socket. They need root
+// and two real accounts other than root, and are meant for an isolated test
+// Mac:
 //
 //	go test -c -o darwin.test ./internal/platform/darwin
 //	sudo env -i REMOTECC_ROOT_TESTS=1 REMOTECC_TEST_EMPLOYEE_UID=<uid> \
@@ -263,15 +264,24 @@ func TestRootControlListen(t *testing.T) {
 			_ = ln.Close()
 		}
 	}()
-	accepted := make(chan string, 16)
+	// The server side records the type of each connection and the
+	// identity that PeerCred finds for it.
+	type acceptedConn struct {
+		typ string
+		id  port.Identity
+		err error
+	}
+	accepted := make(chan acceptedConn, 16)
 	go func() {
+		pc := NewPeerCred()
 		for {
 			c, err := ln.Accept()
 			if err != nil {
 				close(accepted)
 				return
 			}
-			accepted <- fmt.Sprintf("%T", c)
+			id, err := pc.Identify(c)
+			accepted <- acceptedConn{typ: fmt.Sprintf("%T", c), id: id, err: err}
 			_ = c.Close()
 		}
 	}()
@@ -315,11 +325,18 @@ func TestRootControlListen(t *testing.T) {
 	} else {
 		_ = c.Close()
 	}
-	for range 2 { // the employee and root
+	// The employee connected first, then root.
+	for _, uid := range []string{emp.uid, "0"} {
 		select {
-		case typ := <-accepted:
-			if typ != "*net.UnixConn" {
-				t.Errorf("Accept gave %s", typ)
+		case a := <-accepted:
+			if a.typ != "*net.UnixConn" {
+				t.Errorf("Accept gave %s", a.typ)
+			}
+			want := port.Identity{Kind: port.IdentityUID, Value: uid}
+			if a.err != nil || a.id != want {
+				t.Errorf("Identify = %+v, %v (cause %v); want %+v", a.id, a.err, port.Cause(a.err), want)
+			} else {
+				t.Logf("Identify: %+v", a.id)
 			}
 		case <-time.After(10 * time.Second):
 			t.Fatal("no connection accepted")
