@@ -63,18 +63,33 @@ func stateFiles(goos string, roots Roots) (StateFileSet, error) {
 	if !isAbs(goos, roots.Program) || !isAbs(goos, roots.Data) {
 		return StateFileSet{}, ErrRoots
 	}
-	file := func(name string) File {
-		if goos == "windows" {
-			return File{Path: strings.TrimRight(roots.Data, `\/`) + `\` + name, Mode: privateMode}
-		}
-		return File{Path: path.Join(roots.Data, name), Mode: privateMode}
-	}
+	file := func(name string) File { return dataFile(goos, roots, name) }
 	return StateFileSet{
 		State:        file("state.json"),
 		AntiRollback: file("antirollback.json"),
 		Device:       file("device.json"),
 		WGKey:        file("wg.key"),
 	}, nil
+}
+
+// LockFile returns the instance lock file of the daemon below roots, or
+// ErrRoots. Its content is never read; only the lock on it counts.
+func LockFile(roots Roots) (File, error) { return lockFile(runtime.GOOS, roots) }
+
+func lockFile(goos string, roots Roots) (File, error) {
+	if !isAbs(goos, roots.Program) || !isAbs(goos, roots.Data) {
+		return File{}, ErrRoots
+	}
+	return dataFile(goos, roots, "daemon.lock"), nil
+}
+
+// dataFile is the private file name directly in the data root. The roots
+// have been checked.
+func dataFile(goos string, roots Roots, name string) File {
+	if goos == "windows" {
+		return File{Path: strings.TrimRight(roots.Data, `\/`) + `\` + name, Mode: privateMode}
+	}
+	return File{Path: path.Join(roots.Data, name), Mode: privateMode}
 }
 
 func isAbs(goos, p string) bool {

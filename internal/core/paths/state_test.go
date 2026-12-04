@@ -71,6 +71,55 @@ func TestStateFilesRefusesRoots(t *testing.T) {
 	}
 }
 
+func TestLockFile(t *testing.T) {
+	for _, tc := range []struct {
+		goos  string
+		roots Roots
+		want  string
+	}{
+		{"darwin", Roots{"/p", "/d"}, "/d/daemon.lock"},
+		{"darwin", Roots{"/Library/Application Support/remotecc", "/Library/Application Support/remotecc"}, "/Library/Application Support/remotecc/daemon.lock"},
+		{"linux", Roots{"/p", "/d/"}, "/d/daemon.lock"},
+		{"linux", Roots{"/", "/"}, "/daemon.lock"},
+		{"windows", Roots{`C:\Program Files\remotecc`, `D:\ProgramData\remotecc`}, `D:\ProgramData\remotecc\daemon.lock`},
+		{"windows", Roots{`C:\p`, `d:/data/`}, `d:/data\daemon.lock`},
+		{"windows", Roots{`C:\`, `C:\`}, `C:\daemon.lock`},
+		{"windows", Roots{`\\srv\share`, `\\srv\share\d`}, `\\srv\share\d\daemon.lock`},
+	} {
+		got, err := lockFile(tc.goos, tc.roots)
+		if err != nil || got != (File{tc.want, 0o600}) {
+			t.Errorf("%s %+v: %+v, %v", tc.goos, tc.roots, got, err)
+		}
+	}
+	for goos, want := range map[string]string{
+		"darwin": "/Library/Application Support/remotecc/daemon.lock",
+		"linux":  "/opt/remotecc/daemon.lock",
+	} {
+		roots, _ := defaultRootsOf(goos)
+		if got, err := lockFile(goos, roots); err != nil || got != (File{want, 0o600}) {
+			t.Errorf("%s default: %+v, %v", goos, got, err)
+		}
+	}
+}
+
+func TestLockFileRefusesRoots(t *testing.T) {
+	good := map[string]string{"darwin": "/r", "linux": "/r", "windows": `C:\r`}
+	bad := map[string][]string{
+		"darwin":  {"", ".", "r", "./r", "../r", `C:\r`, `\r`, " /r"},
+		"linux":   {"", ".", "r", "./r", "../r", `C:\r`, `\r`, " /r"},
+		"windows": {"", ".", "r", `.\r`, `..\r`, "/r", `\r`, "C:", "C:r", `1:\r`, `\\`, `\\srv`, `\\srv\`, `\\\share`, `\\srv\\share`, `\\.\C:\r`, `\\?\C:\r`},
+	}
+	for goos, list := range bad {
+		for _, root := range list {
+			for _, roots := range []Roots{{Program: good[goos], Data: root}, {Program: root, Data: good[goos]}} {
+				if got, err := lockFile(goos, roots); !errors.Is(err, ErrRoots) || got != (File{}) {
+					t.Errorf("%s: %+v: %+v, %v", goos, roots, got, err)
+				}
+			}
+		}
+	}
+}
+
 func TestStateFilesIgnoreTheEnvironment(t *testing.T) {
 	fixed := Roots{"/p", "/d"}
 	if runtime.GOOS == "windows" {
