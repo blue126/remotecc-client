@@ -156,6 +156,15 @@ type options struct {
 	closing  func()
 	report   func(Event)
 	wantErr  error
+	// inner, when set, is the listener that Serve accepts from. The harness
+	// then has no fake ControlListener: lis is nil.
+	inner closedListener
+}
+
+// closedListener is a listener that reports whether it was closed.
+type closedListener interface {
+	net.Listener
+	Closed() bool
 }
 
 // harness is a running server.
@@ -164,6 +173,7 @@ type harness struct {
 	clock  *fake.Clock
 	lis    *fake.ControlListener
 	ln     net.Listener
+	closed func() bool // reports whether the inner listener was closed
 	rec    *recorder
 	cancel context.CancelFunc
 	done   chan struct{} // closed when Serve returned
@@ -180,7 +190,6 @@ func start(t *testing.T, o options) *harness {
 	h := &harness{
 		t:          t,
 		clock:      fake.NewClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
-		lis:        &fake.ControlListener{OnAccept: o.onAccept},
 		rec:        &recorder{seen: map[net.Conn]map[phase]int{}, changed: make(chan struct{})},
 		done:       make(chan struct{}),
 		identified: map[net.Conn]int{},
@@ -213,9 +222,16 @@ func start(t *testing.T, o options) *harness {
 		t.Fatal(err)
 	}
 	srv.hooks = hooks{phase: h.rec.phase, task: h.rec.task, conns: h.rec.setConns}
-	inner, err := h.lis.Listen(context.Background(), "endpoint", o.employee)
-	if err != nil {
-		t.Fatal(err)
+	var inner net.Listener
+	if o.inner != nil {
+		inner, h.closed = o.inner, o.inner.Closed
+	} else {
+		h.lis = &fake.ControlListener{OnAccept: o.onAccept}
+		inner, err = h.lis.Listen(context.Background(), "endpoint", o.employee)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.closed = h.lis.Closed
 	}
 	ln := &hookListener{Listener: inner, closing: o.closing}
 	if o.accepted != nil {
@@ -257,7 +273,7 @@ func (h *harness) stopped(wantErr error) {
 	if err := h.clock.BlockUntil(gone, 1); err == nil {
 		h.t.Error("a timer is left")
 	}
-	if !h.lis.Closed() {
+	if !h.closed() {
 		h.t.Error("the listener is open")
 	}
 }
