@@ -310,6 +310,10 @@ func checkImport(module, file, imp string) string {
 		return "only tests and test/e2e may import the user-space network stack (it must not ship in the binary)"
 	case isExec(imp) && !isProcRunnerFile(file):
 		return "only internal/platform/<os>/procrunner_<os>.go may import " + imp + " (processes go through ProcRunner)"
+	case under(imp, "github.com/kardianos/service") && file != "internal/platform/darwin/service_darwin.go":
+		// The AD-3 exception: kardianos runs launchctl itself, and only this
+		// adapter may rely on that.
+		return "only internal/platform/darwin/service_darwin.go may import " + imp + " (AD-3 exception for that adapter only)"
 	}
 	return ""
 }

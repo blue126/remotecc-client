@@ -62,8 +62,11 @@ type closeRound struct {
 // cfg.EffectiveMTU().
 //
 // Up takes over dev and cfg.Bind, whether it succeeds or not: dev is closed
-// exactly once, by Up when it fails and by Close otherwise. The interface is
-// reset before that, while its name cannot belong to anyone else.
+// exactly once, by Up when it fails and by Close otherwise, and the interface
+// is reset before that, while its name cannot belong to anyone else. The
+// exception is a lost device (ErrDeviceLost, or a failed read after Up):
+// the WireGuard library has then closed dev itself, and the reset comes
+// after, when the name may already be another interface's.
 //
 // If Up fails after it called nc.Configure, it has called nc.Reset. If that
 // failed too, the error also holds a *CleanupError, and the caller has to

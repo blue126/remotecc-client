@@ -144,6 +144,15 @@ func (b *memBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 	if b.done != nil {
 		return nil, 0, conn.ErrBindAlreadyOpen
 	}
+	// Packets that arrived while closed were never received: like UDP, they
+	// are lost, not delivered to the new session.
+	for drained := false; !drained; {
+		select {
+		case <-b.queue:
+		default:
+			drained = true
+		}
+	}
 	done := make(chan struct{})
 	b.done = done
 	receive := func(packets [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {

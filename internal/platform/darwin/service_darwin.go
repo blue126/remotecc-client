@@ -117,7 +117,13 @@ func (s *Service) Uninstall() error {
 	if err := s.svc.Uninstall(); err != nil {
 		return fmt.Errorf("darwin: uninstall the service: %w", err)
 	}
-	if st, err := s.svc.Status(); err == nil && st == service.StatusRunning {
+	st, err := s.svc.Status()
+	switch {
+	case errors.Is(err, service.ErrNotInstalled):
+		return nil
+	case err != nil:
+		return fmt.Errorf("darwin: read the service status after uninstall: %w", err)
+	case st == service.StatusRunning:
 		return errStillLoaded
 	}
 	return nil

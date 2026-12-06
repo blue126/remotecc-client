@@ -50,12 +50,15 @@ go test -c -o darwin.test ./internal/platform/darwin
 now() { perl -MTime::HiRes=time -e 'printf "%.3f\n", time'; }
 sudo launchctl list "$LABEL" | grep '"PID"'      # 记下 pid
 sudo -v                                          # 先缓存 sudo 凭据，免得计时中途询问密码
-sudo kill -9 <pid>; start=$(now); ok=
+sudo kill -9 <pid>; start=$(now); ok=; t=
 while [ "$(echo "$(now) - $start < 15" | bc)" = 1 ]; do
-  if printf '{"v":"1.0"}\n{"id":"1","cmd":"status"}\n' | sudo nc -U -w 2 "$SOCK" | grep -q '"code":"OK"'; then ok=1; break; fi
+  # 在 status 的回复（"id":"1"）到达时取时间，而不是等 nc 退出
+  t=$(printf '{"v":"1.0"}\n{"id":"1","cmd":"status"}\n' | sudo nc -U -w 2 "$SOCK" |
+    while IFS= read -r l; do case $l in *'"id":"1"'*) case $l in *'"code":"OK"'*) now; break;; esac;; esac; done)
+  if [ -n "$t" ]; then ok=1; break; fi
   sleep 0.2
 done
-echo "ok=${ok:-no} $(echo "$(now) - $start" | bc) s"
+echo "ok=${ok:-no} $(echo "${t:-$(now)} - $start" | bc) s"
 sudo launchctl list "$LABEL" | grep '"PID"'      # 新 pid
 ```
 

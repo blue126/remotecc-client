@@ -176,6 +176,8 @@ func TestSyntheticViolationsAreReported(t *testing.T) {
 	bad("internal/platform/darwin/procrunner.go", "darwin", "", "os/exec", execReason)
 	bad("internal/platform/darwin/sub/procrunner_darwin.go", "sub", "", "os/exec", execReason)
 	bad("internal/platform/procrunner_platform.go", "platform", "", "os/exec", execReason)
+	bad("internal/platform/darwin/netconfig_darwin.go", "darwin", "", "github.com/kardianos/service", "only internal/platform/darwin/service_darwin.go may import github.com/kardianos/service")
+	bad("internal/app/daemon/svc.go", "daemon", "", "github.com/kardianos/service", "only internal/platform/darwin/service_darwin.go may import github.com/kardianos/service")
 	bad("internal/app/daemon/exec.go", "daemon", "", "os/exec", execReason)
 	bad("internal/app/procrunner_app.go", "app", "", "os/exec", execReason)
 	bad("internal/tools/genschema/exec.go", "main", "", "os/exec", execReason)

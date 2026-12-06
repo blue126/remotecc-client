@@ -318,14 +318,17 @@ func TestWrongHubKey(t *testing.T) {
 // TestLoopbackUDP uses real UDP sockets on both sides. It needs permission
 // to bind one; with REMOTECC_REQUIRE_UDP=1 lacking it is a failure.
 func TestLoopbackUDP(t *testing.T) {
-	probe, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	switch {
-	case err == nil:
-		_ = probe.Close()
-	case errors.Is(err, os.ErrPermission) && os.Getenv("REMOTECC_REQUIRE_UDP") != "1":
-		t.Skipf("no permission to bind a UDP port: %v", err)
-	default:
-		t.Fatal(err)
+	// Probe the sockets the default bind opens: wildcard udp4 and udp6.
+	for _, network := range []string{"udp4", "udp6"} {
+		probe, err := net.ListenUDP(network, nil)
+		switch {
+		case err == nil:
+			_ = probe.Close()
+		case errors.Is(err, os.ErrPermission) && os.Getenv("REMOTECC_REQUIRE_UDP") != "1":
+			t.Skipf("no permission to bind a %s port: %v", network, err)
+		default:
+			t.Fatal(err)
+		}
 	}
 
 	ctx := limit(t)
