@@ -122,7 +122,12 @@ func run(cmds []Command, args []string, stdout, stderr io.Writer, deps Deps) (ex
 		io.WriteString(stderr, explanation(codes.InternalError))
 		return codes.InternalError.ExitCode()
 	}
-	io.WriteString(stderr, out.human)
+	// The result is on stdout now, so the exit code must match it even if
+	// the stderr text cannot be written, as a stderr write error is ignored.
+	func() {
+		defer func() { _ = recover() }()
+		io.WriteString(stderr, out.human)
+	}()
 	return out.code.ExitCode()
 }
 

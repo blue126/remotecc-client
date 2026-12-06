@@ -547,8 +547,12 @@ func TestPanickingWritersDoNotEscape(t *testing.T) {
 		t.Errorf("panicking stdout: exit code = %d, want 1", exit)
 	}
 	buf.Reset()
-	if exit := run(Commands(), []string{"version"}, &buf, panickyWriter{}, fixtureDeps()); exit != 1 {
-		t.Errorf("panicking stderr: exit code = %d, want 1", exit)
+	// stdout already holds the OK line, so the exit code must match it.
+	if exit := run(Commands(), []string{"version"}, &buf, panickyWriter{}, fixtureDeps()); exit != 0 {
+		t.Errorf("panicking stderr: exit code = %d, want 0 (OK is on stdout)", exit)
+	}
+	if !strings.Contains(buf.String(), `"code":"OK"`) {
+		t.Errorf("panicking stderr: stdout = %q, want the OK line", buf.String())
 	}
 }
 
