@@ -63,7 +63,12 @@ func buildTool(t *testing.T, root, out, version, keys string) string {
 		ldflags += " -X '" + module + "/internal/buildinfo.DevBundleKeys=" + keys + "'"
 	}
 	exe := filepath.Join(out, "checkbundle"+runtimeExe())
-	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", ldflags, "-o", exe, "./internal/tools/checkbundle")
+	goroot := runtime.GOROOT()
+	if goroot == "" {
+		t.Skip("GOROOT unknown (test binary built with -trimpath)")
+	}
+	// The toolchain running the tests, not whichever go is first on PATH.
+	cmd := exec.Command(filepath.Join(goroot, "bin", "go"+runtimeExe()), "build", "-trimpath", "-ldflags", ldflags, "-o", exe, "./internal/tools/checkbundle")
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if msg, err := cmd.CombinedOutput(); err != nil {

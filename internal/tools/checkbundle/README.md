@@ -6,7 +6,7 @@
 
 ```sh
 make checkbundle DEV_BUNDLE_KEYS=RWQ...            # 开发构建，额外信任这把测试公钥
-make checkbundle DEV_BUNDLE_KEYS=RWQ...,RWQ...     # 多把，以逗号分隔
+make checkbundle DEV_BUNDLE_KEYS=RWQ...,RWQ...     # 多把，以逗号（或空白）分隔
 ```
 
 `DEV_BUNDLE_KEYS` 是 minisign 公钥文件的第二行（base64），不是整份文件。注入只在版本为 `0.0.0-dev` 的开发构建生效；`VERSION` 不是 `0.0.0-dev` 时 `make` 拒绝注入，绕过 `make` 编出的发布构建也会忽略它。注入的内容格式错、或 key id 重复时，工具拒绝一切设备包（退出码 4），不会退回只用内置公钥。

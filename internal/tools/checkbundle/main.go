@@ -163,6 +163,9 @@ func readLimited(dir, name string, limit int64, allowOver bool) ([]byte, error) 
 // declaration reads expected.json: one JSON object with every field of
 // specs, mtu optional, and nothing else. Errors name fields, never values.
 func declaration(data []byte, specs []field) (map[string]any, error) {
+	if err := strictJSON(data); err != nil {
+		return nil, errors.New("expected.json: " + err.Error())
+	}
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil || raw == nil {
 		return nil, errors.New("expected.json is not a JSON object")
@@ -206,12 +209,73 @@ func declaration(data []byte, specs []field) (map[string]any, error) {
 	return out, nil
 }
 
+// strictJSON applies the contract's JSON rules that encoding/json does not:
+// no null anywhere, no duplicate keys in any object, and an endpoint item
+// (an object inside an array) has exactly the keys name and host, spelled
+// in lower case. Errors never quote values.
+func strictJSON(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var walk func(inArray bool) error
+	walk = func(inArray bool) error {
+		tok, err := dec.Token()
+		if err != nil {
+			return errors.New("is not valid JSON")
+		}
+		switch tok {
+		case nil:
+			return errors.New("contains null")
+		case json.Delim('['):
+			for dec.More() {
+				if err := walk(true); err != nil {
+					return err
+				}
+			}
+			_, err = dec.Token()
+		case json.Delim('{'):
+			seen := map[string]bool{}
+			for dec.More() {
+				k, err := dec.Token()
+				if err != nil {
+					return errors.New("is not valid JSON")
+				}
+				key := k.(string)
+				if seen[key] {
+					return errors.New("has a duplicate key")
+				}
+				seen[key] = true
+				if inArray && key != "name" && key != "host" {
+					return errors.New("has an endpoint item with a key other than name and host")
+				}
+				if err := walk(false); err != nil {
+					return err
+				}
+			}
+			if inArray && len(seen) != 2 {
+				return errors.New("has an endpoint item without both name and host")
+			}
+			_, err = dec.Token()
+		}
+		if err != nil {
+			return errors.New("is not valid JSON")
+		}
+		return nil
+	}
+	if err := walk(false); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("has content after the object")
+	}
+	return nil
+}
+
 // run checks dir and returns the exit code.
 func run(dir string, stdout, stderr io.Writer) int {
 	zipData, err := readLimited(dir, zipFile, zipLimit, true)
 	if err == nil {
 		var digest, expected []byte
-		if digest, err = readLimited(dir, digestFile, digestLimit, false); err == nil {
+		if digest, err = readLimited(dir, digestFile, digestLimit, true); err == nil { // VerifyBundle rejects an oversized digest as install would
 			if expected, err = readLimited(dir, expectedFile, expectedLimit, false); err == nil {
 				return check(zipData, digest, expected, stdout, stderr)
 			}
@@ -222,6 +286,12 @@ func run(dir string, stdout, stderr io.Writer) int {
 }
 
 func check(zipData, digest, expected []byte, stdout, stderr io.Writer) int {
+	// A malformed declaration is reported before the bundle is judged; the
+	// per-field check needs the opened bundle and comes after.
+	if err := strictJSON(expected); err != nil {
+		fmt.Fprintln(stderr, "checkbundle: expected.json", err)
+		return exitInput
+	}
 	b, err := install.VerifyBundle(zipData, digest)
 	if errors.Is(err, install.ErrDevBundleKeys) {
 		fmt.Fprintln(stderr, "checkbundle: the injected development keys (DEV_BUNDLE_KEYS) are malformed; no bundle was checked")

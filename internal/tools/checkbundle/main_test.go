@@ -57,17 +57,25 @@ func TestDeclarationRules(t *testing.T) {
 		expected []byte
 		want     string
 	}{
-		"not JSON":          {[]byte("{"), "not a JSON object"},
+		"not JSON":          {[]byte("{"), "not valid JSON"},
 		"array":             {[]byte("[]"), "not a JSON object"},
-		"null":              {[]byte("null"), "not a JSON object"},
+		"null":              {[]byte("null"), "contains null"},
 		"missing field":     {with(func(m map[string]any) { delete(m, "tunnel_name") }), "missing field tunnel_name"},
-		"null field":        {with(func(m map[string]any) { m["device_id"] = nil }), "field device_id has the wrong type"},
+		"null field":        {with(func(m map[string]any) { m["device_id"] = nil }), "contains null"},
 		"number for string": {with(func(m map[string]any) { m["ssh_user"] = 1 }), "field ssh_user has the wrong type"},
 		"fractional mtu":    {with(func(m map[string]any) { m["mtu"] = 1280.5 }), "field mtu has the wrong type"},
 		"unknown field":     {with(func(m map[string]any) { m[secret] = secret }), "1 undefined field(s)"},
 		"endpoint extra": {with(func(m map[string]any) {
 			m["endpoints"] = []any{map[string]any{"name": "a", "host": "a.example", secret: secret}}
-		}), "field endpoints has the wrong type"},
+		}), "endpoint item with a key other than name and host"},
+		"endpoint upper-case key": {with(func(m map[string]any) {
+			m["endpoints"] = []any{map[string]any{"NAME": "a", "host": "a.example"}}
+		}), "endpoint item with a key other than name and host"},
+		"endpoint without host": {with(func(m map[string]any) {
+			m["endpoints"] = []any{map[string]any{"name": "a"}}
+		}), "without both name and host"},
+		"null endpoint":   {with(func(m map[string]any) { m["endpoints"] = []any{nil} }), "contains null"},
+		"duplicate key":   {append(bytes.TrimSuffix(good, []byte("}")), []byte(`,"ssh_user":"x"}`)...), "duplicate key"},
 		"raw private key": {with(func(m map[string]any) { m["wg_key"] = secret }), "1 undefined field(s)"},
 	} {
 		out.Reset()

@@ -3,7 +3,7 @@
 #   make cross VERSION=1.2.3
 # A development build (VERSION left at 0.0.0-dev) can trust extra device
 # bundle test keys: the second line of minisign public key files, separated
-# by commas. Release builds ignore them, and make refuses to combine them with
+# by commas (white space works too). Release builds ignore them, and make refuses to combine them with
 # a release VERSION:
 #   make checkbundle DEV_BUNDLE_KEYS=RWQ...,RWQ...
 

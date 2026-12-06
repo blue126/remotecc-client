@@ -17,7 +17,7 @@ func IsDev() bool {
 
 // DevBundleKeys holds extra device bundle public keys that a development
 // build trusts besides the built-in ones: the second line of minisign public
-// key files, separated by commas. It is set with
+// key files, separated by commas or white space. It is set with
 //
 //	-ldflags "-X github.com/blue126/remotecc-client/internal/buildinfo.DevBundleKeys=RWQ...,RWQ..."
 //

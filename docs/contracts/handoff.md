@@ -68,7 +68,7 @@
 
 2026-12-07，在私有侧尚不支持 v3 的情况下，用一个独立签发实现模拟私有侧：
 
-- 实现者只读 `bundle-v3.md`、`signing.md`、`bundle-v3.schema.json` 与 checkbundle README，不读客户端代码与测试向量；
+- 实现者只读 `bundle-v3.md`、`signing.md`、`bundle-v3.schema.json` 与 checkbundle README，不读客户端代码与测试向量；与计划“只读 bundle-v3.md 与 signing.md”的偏差：schema 是 `bundle-v3.md` 引用的契约文件，README 只用于写 `expected.json`，签发程序本身只依据契约文件；
 - 在仓库之外的临时目录，用 Go 标准库与 Go 的 x/crypto 模块（blake2b、ssh）写签发程序，运行时生成一次性签名密钥（私钥不落盘）与设备密钥，签发一个带两条线路（其一为中文名）与 `mtu` 的设备包；
 - 未使用官方 `minisign`、未下载任何东西。
 
