@@ -13,6 +13,11 @@ var _ port.PrivFS = (*PrivFS)(nil)
 
 // PrivFS is an in-memory port.PrivFS that records its calls. The zero value
 // is ready to use.
+//
+// Every file it makes is owned by root (0, 0). Symbolic links are followed
+// like the system does, except a final one for Lstat, Owner, Readlink and
+// Remove. Symlink, Chown and Chmod shape the tree for a test; they are not
+// methods of the port and are not recorded.
 type PrivFS struct {
 	once sync.Once
 	fs   *memFS
@@ -52,7 +57,8 @@ func (f *PrivFS) mem() *memFS {
 	return f.fs
 }
 
-// Reads returns the calls of ReadFile, ReadDir and Lstat so far.
+// Reads returns the calls of ReadFile, ReadDir, Lstat, Owner and Readlink so
+// far.
 func (f *PrivFS) Reads() []PrivFSCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -176,3 +182,30 @@ func (f *PrivFS) Lstat(path string) (fs.FileInfo, error) {
 	}
 	return f.mem().lstat(path)
 }
+
+// Owner implements port.PrivFS.
+func (f *PrivFS) Owner(path string) (uid, gid uint32, err error) {
+	if err := f.read("Owner", path); err != nil {
+		return 0, 0, err
+	}
+	return f.mem().owner(path)
+}
+
+// Readlink implements port.PrivFS.
+func (f *PrivFS) Readlink(path string) (string, error) {
+	if err := f.read("Readlink", path); err != nil {
+		return "", err
+	}
+	return f.mem().readlink(path)
+}
+
+// Symlink makes a symbolic link at path to target, owned by root. The
+// parent of path must exist and path must not.
+func (f *PrivFS) Symlink(target, path string) error { return f.mem().symlink(target, path) }
+
+// Chown sets the owner of path, without following a final link.
+func (f *PrivFS) Chown(path string, uid, gid uint32) error { return f.mem().chown(path, uid, gid) }
+
+// Chmod sets the permission bits, and the setuid, setgid and sticky bits, of
+// path to those of mode, without following a final link.
+func (f *PrivFS) Chmod(path string, mode fs.FileMode) error { return f.mem().chmod(path, mode) }

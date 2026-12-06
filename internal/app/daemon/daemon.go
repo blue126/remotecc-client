@@ -127,6 +127,12 @@ func locked(ctx context.Context, deps Deps, up upFunc, log *logger) error {
 	if err != nil {
 		return startFailed(log, reasonRoots, "invalid directories", err)
 	}
+	// AD-14: nothing of the installation is read before it is known that
+	// no other account can have replaced it.
+	if err := paths.CheckInstall(deps.FS, deps.Roots); err != nil {
+		log.failed(slog.LevelError, msgStartFailed, reasonInstallUnsafe, causeOf(err))
+		return failed("the install directory is unsafe", codes.InstallPathUnsafe, err)
+	}
 	st, err := store.State()
 	if ctx.Err() != nil {
 		return cancelled()

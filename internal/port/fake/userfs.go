@@ -10,9 +10,11 @@ import (
 var _ port.UserFS = (*UserFS)(nil)
 
 // UserFS is an in-memory port.UserFS. The real implementation runs every
-// operation in a child process dropped to the registered employee and never
-// follows symbolic links; this fake has no symbolic links at all, so every
-// path is resolved literally. The zero value is ready to use.
+// operation in a child process dropped to the registered employee; this fake
+// has no accounts and no permissions. Like the real one, it never follows a
+// symbolic link: a path with a link in any component fails with an error
+// that matches port.ErrSymlink. Symlink makes one for a test. The zero
+// value is ready to use.
 type UserFS struct {
 	once sync.Once
 	fs   *memFS
@@ -25,9 +27,17 @@ type UserFS struct {
 func NewUserFS() *UserFS { return &UserFS{} }
 
 func (f *UserFS) mem() *memFS {
-	f.once.Do(func() { f.fs = newMemFS() })
+	f.once.Do(func() {
+		f.fs = newMemFS()
+		f.fs.noFollow = true
+	})
 	return f.fs
 }
+
+// Symlink makes a symbolic link at path to target. The parent of path must
+// exist and path must not; links on the way to it are followed. It is not a
+// method of the port.
+func (f *UserFS) Symlink(target, path string) error { return f.mem().symlink(target, path) }
 
 // ReadFile implements port.UserFS.
 func (f *UserFS) ReadFile(path string) ([]byte, error) {

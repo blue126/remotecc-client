@@ -12,6 +12,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -349,10 +350,29 @@ func TestDaemon(t *testing.T) {
 
 	allowed := []string{m.files.State.Path, m.files.Device.Path, m.files.WGKey.Path}
 	for _, r := range m.fs.Reads()[m.reads:] {
+		if isInstallCheck(r) {
+			continue
+		}
 		if r.Op != "ReadFile" || !slices.Contains(allowed, r.Path) {
 			t.Errorf("%s of %s", r.Op, r.Path)
 		}
 	}
+}
+
+// isInstallCheck reports whether r is a read of the start-up check of the
+// install directory (paths.CheckInstall): one that describes a root, an
+// ancestor of one or something in one, without reading any content.
+func isInstallCheck(r fake.PrivFSCall) bool {
+	if r.Op != "Lstat" && r.Op != "Owner" && r.Op != "Readlink" {
+		return false
+	}
+	for _, root := range []string{roots().Program, roots().Data} {
+		if r.Path == root || strings.HasPrefix(r.Path, root+"/") ||
+			r.Path == "/" || strings.HasPrefix(root, r.Path+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // TestDaemonLosesTheDevice has an interface that fails by itself, with the

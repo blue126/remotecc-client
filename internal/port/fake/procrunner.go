@@ -15,7 +15,8 @@ type ProcRunner struct {
 	// Handler produces the result for a command. When nil, Run returns a
 	// zero Result (exit code 0).
 	Handler func(ctx context.Context, cmd port.Cmd) (port.Result, error)
-	// Calls lists every valid command passed to Run, in order.
+	// Calls lists every valid command passed to Run, in order, with copies
+	// of its Cred and Stdin.
 	Calls []port.Cmd
 }
 
@@ -27,6 +28,13 @@ func (p *ProcRunner) Run(ctx context.Context, cmd port.Cmd) (port.Result, error)
 	}
 	if err := cmd.Validate(); err != nil {
 		return port.Result{}, err
+	}
+	if cmd.Cred != nil {
+		cred := *cmd.Cred
+		cmd.Cred = &cred
+	}
+	if cmd.Stdin != nil {
+		cmd.Stdin = append([]byte{}, cmd.Stdin...)
 	}
 	p.mu.Lock()
 	p.Calls = append(p.Calls, cmd)

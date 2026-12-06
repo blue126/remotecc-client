@@ -27,6 +27,17 @@ var ErrOutputLimit = errors.New("command output exceeds the limit")
 // read error stays in the chain. It does not depend on the exit code.
 var ErrOutputIncomplete = errors.New("command output is incomplete")
 
+// ErrCredInheritEnv is returned when a Cmd that sets Cred also sets
+// InheritEnv: a child that runs as another account must not receive the
+// environment of the parent.
+var ErrCredInheritEnv = errors.New("command with credentials inherits the environment")
+
+// Cred is the account a child process runs as.
+type Cred struct {
+	// UID and GID are the numeric user and group IDs.
+	UID, GID uint32
+}
+
 // Cmd describes a child process. It is never interpreted by a shell.
 type Cmd struct {
 	// Path is the absolute path of the executable.
@@ -38,17 +49,27 @@ type Cmd struct {
 	// InheritEnv adds the parent environment beneath Env. When false the
 	// child receives exactly Env.
 	InheritEnv bool
+	// Cred, when set, runs the child with this user and group ID and without
+	// supplementary groups. Switching needs the privilege to do so, and
+	// InheritEnv must be false.
+	Cred *Cred
+	// Stdin is what the child reads on its standard input. When nil it reads
+	// the null device.
+	Stdin []byte
 }
 
 // Validate reports whether c can be run: an error wrapping ErrRelativePath
 // when Path is not absolute, else ErrEnvNUL when a variable of Env holds a
-// NUL byte.
+// NUL byte, else ErrCredInheritEnv when Cred and InheritEnv are both set.
 func (c Cmd) Validate() error {
 	if !filepath.IsAbs(c.Path) {
 		return fmt.Errorf("%w: %q", ErrRelativePath, c.Path)
 	}
 	if slices.ContainsFunc(c.Env, func(kv string) bool { return strings.IndexByte(kv, 0) >= 0 }) {
 		return ErrEnvNUL
+	}
+	if c.Cred != nil && c.InheritEnv {
+		return ErrCredInheritEnv
 	}
 	return nil
 }
@@ -68,9 +89,10 @@ type ProcRunner interface {
 	//
 	// It returns ctx.Err() when ctx is already done, and else the error of
 	// cmd.Validate, in that order and without starting anything. The child
-	// reads stdin from the null device and runs in the working directory of
-	// the parent. The implementation sets how much of stdout and of stderr
-	// it keeps.
+	// reads cmd.Stdin, or the null device when it is nil, and runs in the
+	// working directory of the parent; a child that exits without reading
+	// all of cmd.Stdin is not an error. The implementation sets how much of
+	// stdout and of stderr it keeps.
 	//
 	// A non-zero exit, including death by a signal, is reported in Result
 	// with a nil error. Otherwise the error that counts first is a context

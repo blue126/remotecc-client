@@ -1,6 +1,7 @@
 package fake
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -8,19 +9,36 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/blue126/remotecc-client/internal/port"
 )
+
+// maxLinks is how many symbolic links one path may pass through.
+const maxLinks = 40
+
+// errLoop is the error of a path that passes through too many links.
+var errLoop = errors.New("too many levels of symbolic links")
 
 // memFS is a minimal in-memory file tree shared by PrivFS and UserFS.
 // Paths must be absolute ("/x" or a Windows drive path such as `C:\x`) and
-// are cleaned with forward slashes; there are no symbolic links.
+// are cleaned with forward slashes.
+//
+// Every node has an owner, root (0, 0) unless set otherwise. Symbolic links
+// are followed like the system does, except a final one where the call
+// describes the link itself; with noFollow set, a link in any component
+// fails with port.ErrSymlink instead.
 type memFS struct {
-	mu    sync.Mutex
-	nodes map[string]*memNode
+	mu       sync.Mutex
+	nodes    map[string]*memNode
+	noFollow bool
 }
 
 type memNode struct {
-	data []byte
-	mode fs.FileMode
+	data     []byte
+	mode     fs.FileMode
+	uid, gid uint32
+	// target is the target of a symbolic link.
+	target string
 }
 
 func newMemFS() *memFS {
@@ -43,13 +61,67 @@ func (m *memFS) pathErr(op, p string, err error) error {
 	return &fs.PathError{Op: op, Path: p, Err: err}
 }
 
+// resolve returns the key of the node that p, cleaned to c, names after its
+// symbolic links. A final link is followed only when followFinal is set. A
+// part that does not exist ends the resolution: the rest is kept as it is.
+// The caller holds m.mu.
+func (m *memFS) resolve(op, p, c string, followFinal bool) (string, error) {
+	parts := split(c)
+	cur, links := "/", 0
+	for i := 0; i < len(parts); i++ {
+		next := path.Join(cur, parts[i])
+		n, ok := m.nodes[next]
+		if !ok {
+			return path.Join(append([]string{next}, parts[i+1:]...)...), nil
+		}
+		if n.mode&fs.ModeSymlink == 0 {
+			cur = next
+			continue
+		}
+		if m.noFollow {
+			return "", m.pathErr(op, p, port.ErrSymlink)
+		}
+		last := i == len(parts)-1
+		if last && !followFinal {
+			return next, nil
+		}
+		if links++; links > maxLinks {
+			return "", m.pathErr(op, p, errLoop)
+		}
+		target := n.target
+		if !strings.HasPrefix(target, "/") {
+			target = path.Join(cur, target)
+		}
+		parts = append(split(path.Clean(target)), parts[i+1:]...)
+		cur, i = "/", -1
+	}
+	return cur, nil
+}
+
+// split returns the components of the clean absolute path c.
+func split(c string) []string {
+	if c == "/" {
+		return nil
+	}
+	return strings.Split(strings.TrimPrefix(c, "/"), "/")
+}
+
+// key cleans and resolves p for op.
+func (m *memFS) key(op, p string, followFinal bool) (string, error) {
+	c, err := clean(op, p)
+	if err != nil {
+		return "", err
+	}
+	return m.resolve(op, p, c, followFinal)
+}
+
 func (m *memFS) readFile(p string) ([]byte, error) {
-	c, err := clean("read", p)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, err := m.key("read", p, true)
 	if err != nil {
 		return nil, err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	n, ok := m.nodes[c]
 	if !ok {
 		return nil, m.pathErr("read", p, fs.ErrNotExist)
@@ -61,12 +133,12 @@ func (m *memFS) readFile(p string) ([]byte, error) {
 }
 
 func (m *memFS) writeFileAtomic(p string, data []byte, perm fs.FileMode) error {
-	c, err := clean("write", p)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, err := m.key("write", p, true)
 	if err != nil {
 		return err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	parent, ok := m.nodes[path.Dir(c)]
 	if !ok || !parent.mode.IsDir() {
 		return m.pathErr("write", p, fs.ErrNotExist)
@@ -79,12 +151,12 @@ func (m *memFS) writeFileAtomic(p string, data []byte, perm fs.FileMode) error {
 }
 
 func (m *memFS) mkdirAll(p string, perm fs.FileMode) error {
-	c, err := clean("mkdir", p)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, err := m.key("mkdir", p, true)
 	if err != nil {
 		return err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	var parts []string
 	for d := c; d != "/"; d = path.Dir(d) {
 		parts = append(parts, d)
@@ -103,12 +175,12 @@ func (m *memFS) mkdirAll(p string, perm fs.FileMode) error {
 }
 
 func (m *memFS) readDir(p string) ([]fs.DirEntry, error) {
-	c, err := clean("readdir", p)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, err := m.key("readdir", p, true)
 	if err != nil {
 		return nil, err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	n, ok := m.nodes[c]
 	if !ok {
 		return nil, m.pathErr("readdir", p, fs.ErrNotExist)
@@ -119,7 +191,7 @@ func (m *memFS) readDir(p string) ([]fs.DirEntry, error) {
 	var out []fs.DirEntry
 	for name, child := range m.nodes {
 		if name != c && path.Dir(name) == c {
-			out = append(out, fs.FileInfoToDirEntry(memInfo{name: path.Base(name), node: child}))
+			out = append(out, fs.FileInfoToDirEntry(memInfo{name: path.Base(name), node: *child}))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name() < out[j].Name() })
@@ -127,12 +199,12 @@ func (m *memFS) readDir(p string) ([]fs.DirEntry, error) {
 }
 
 func (m *memFS) remove(p string) error {
-	c, err := clean("remove", p)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, err := m.key("remove", p, false)
 	if err != nil {
 		return err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	if c == "/" {
 		return m.pathErr("remove", p, fs.ErrPermission)
 	}
@@ -148,27 +220,105 @@ func (m *memFS) remove(p string) error {
 	return nil
 }
 
-func (m *memFS) lstat(p string) (fs.FileInfo, error) {
-	c, err := clean("lstat", p)
-	if err != nil {
-		return nil, err
-	}
+// node returns a copy of the node p names, without following a final link.
+func (m *memFS) node(op, p string) (string, memNode, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	c, err := m.key(op, p, false)
+	if err != nil {
+		return "", memNode{}, err
+	}
 	n, ok := m.nodes[c]
 	if !ok {
-		return nil, m.pathErr("lstat", p, fs.ErrNotExist)
+		return "", memNode{}, m.pathErr(op, p, fs.ErrNotExist)
+	}
+	return c, *n, nil
+}
+
+func (m *memFS) lstat(p string) (fs.FileInfo, error) {
+	c, n, err := m.node("lstat", p)
+	if err != nil {
+		return nil, err
 	}
 	return memInfo{name: path.Base(c), node: n}, nil
 }
 
-type memInfo struct {
-	name string
-	node *memNode
+func (m *memFS) owner(p string) (uid, gid uint32, err error) {
+	_, n, err := m.node("owner", p)
+	return n.uid, n.gid, err
 }
 
-func (i memInfo) Name() string       { return i.name }
-func (i memInfo) Size() int64        { return int64(len(i.node.data)) }
+func (m *memFS) readlink(p string) (string, error) {
+	_, n, err := m.node("readlink", p)
+	if err != nil {
+		return "", err
+	}
+	if n.mode&fs.ModeSymlink == 0 {
+		return "", m.pathErr("readlink", p, fs.ErrInvalid)
+	}
+	return n.target, nil
+}
+
+// symlink makes a symbolic link at p to target. The parent must exist and p
+// must not.
+func (m *memFS) symlink(target, p string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	noFollow := m.noFollow
+	m.noFollow = false // the setup itself may pass through links
+	defer func() { m.noFollow = noFollow }()
+	c, err := m.key("symlink", p, false)
+	if err != nil {
+		return err
+	}
+	if parent, ok := m.nodes[path.Dir(c)]; !ok || !parent.mode.IsDir() {
+		return m.pathErr("symlink", p, fs.ErrNotExist)
+	}
+	if _, ok := m.nodes[c]; ok {
+		return m.pathErr("symlink", p, fs.ErrExist)
+	}
+	m.nodes[c] = &memNode{mode: fs.ModeSymlink | 0o777, target: target}
+	return nil
+}
+
+// set changes the node p names, without following a final link.
+func (m *memFS) set(op, p string, change func(*memNode)) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, err := m.key(op, p, false)
+	if err != nil {
+		return err
+	}
+	n, ok := m.nodes[c]
+	if !ok {
+		return m.pathErr(op, p, fs.ErrNotExist)
+	}
+	change(n)
+	return nil
+}
+
+func (m *memFS) chown(p string, uid, gid uint32) error {
+	return m.set("chown", p, func(n *memNode) { n.uid, n.gid = uid, gid })
+}
+
+// chmod replaces the permission and special bits of p; its type stays.
+func (m *memFS) chmod(p string, mode fs.FileMode) error {
+	const bits = fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky
+	return m.set("chmod", p, func(n *memNode) { n.mode = n.mode&^bits | mode&bits })
+}
+
+type memInfo struct {
+	name string
+	node memNode
+}
+
+func (i memInfo) Name() string { return i.name }
+func (i memInfo) Size() int64 {
+	if i.node.mode&fs.ModeSymlink != 0 {
+		return int64(len(i.node.target))
+	}
+	return int64(len(i.node.data))
+}
 func (i memInfo) Mode() fs.FileMode  { return i.node.mode }
 func (i memInfo) ModTime() time.Time { return time.Time{} }
 func (i memInfo) IsDir() bool        { return i.node.mode.IsDir() }

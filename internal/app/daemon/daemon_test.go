@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -23,7 +24,7 @@ func TestStart(t *testing.T) {
 	bubble(t, func(t *testing.T) {
 		e := newEnv(t)
 		e.lis.OnCleanup = func(context.Context) error {
-			if reads := e.fs.Reads(); len(reads) != 1 || reads[0].Path != e.files.State.Path || !e.lock.Held() || len(e.tuns) != 0 {
+			if reads := e.readFiles(); len(reads) != 1 || reads[0].Path != e.files.State.Path || !e.lock.Held() || len(e.tuns) != 0 {
 				t.Errorf("at Cleanup: reads %v, lock held: %v, %d interfaces", reads, e.lock.Held(), len(e.tuns))
 			}
 			return nil
@@ -144,6 +145,65 @@ func TestStartFails(t *testing.T) {
 			t.Errorf("%d steps, %d interfaces", n, len(e.tuns))
 		}
 	})
+}
+
+// TestStartInstallUnsafe checks the install directory below the lock and
+// before the state: when it fails, nothing is read or written and the
+// daemon does not run.
+func TestStartInstallUnsafe(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the check reads modes, which Windows does not use")
+	}
+	each(t, map[string]func(*env){
+		"key readable by others": func(e *env) { _ = e.fs.Chmod(e.files.WGKey.Path, 0o644) },
+		"state not root":         func(e *env) { _ = e.fs.Chown(e.files.State.Path, 501, 20) },
+		"data root writable":     func(e *env) { _ = e.fs.Chmod(e.roots.Data, 0o777) },
+		"current outside": func(e *env) {
+			_ = e.fs.MkdirAll(e.roots.Program, 0o755)
+			e.own++ // a write of the test
+			_ = e.fs.Symlink("/tmp", e.roots.Program+"/current")
+		},
+	}, func(t *testing.T, edit func(*env)) {
+		e := newEnv(t)
+		edit(e)
+		held := false
+		writes := len(e.fs.Writes())
+		e.deps.FS = checkFS{PrivFS: e.fs, lstat: func() { held = held || e.lock.Held() }}
+		e.begin()
+		err := e.returned()
+		if !errors.Is(err, paths.ErrInstallUnsafe) || Code(err) != codes.InstallPathUnsafe {
+			t.Fatalf("Run: %v, code %s", err, Code(err))
+		}
+		if !held {
+			t.Error("checked without the lock")
+		}
+		if e.lock.Held() {
+			t.Error("the lock is still held")
+		}
+		if n := len(e.readFiles()); n != 0 {
+			t.Errorf("%d files read", n)
+		}
+		if n := len(e.fs.Writes()); n != writes {
+			t.Errorf("%d writes", n-writes)
+		}
+		if n := len(e.lis.Calls()); n != 0 || len(e.tuns) != 0 {
+			t.Errorf("%d steps, %d interfaces", n, len(e.tuns))
+		}
+		if lines := e.log.lines(); !slices.Contains(lines, "daemon_start_failed install_path_unsafe") {
+			t.Errorf("log: %q", lines)
+		}
+	})
+}
+
+// checkFS calls lstat at every Lstat.
+type checkFS struct {
+	port.PrivFS
+	lstat func()
+}
+
+func (f checkFS) Lstat(p string) (fs.FileInfo, error) {
+	f.lstat()
+	return f.PrivFS.Lstat(p)
 }
 
 func TestCode(t *testing.T) {

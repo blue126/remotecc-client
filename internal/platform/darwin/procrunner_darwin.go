@@ -197,10 +197,31 @@ func (p *ProcRunner) Run(ctx context.Context, c port.Cmd) (port.Result, error) {
 	}
 	defer closeAll(out.r, errOut.r)
 
+	// The input is a pipe of its own, so that os/exec starts no copying
+	// goroutine that Wait would wait for; feed writes it and closeIn ends
+	// a write that blocks.
+	var inR, inW *os.File
+	if c.Stdin != nil {
+		r, w, err := p.pipeFunc()()
+		if err != nil {
+			closeAll(pw[0], pw[1])
+			return port.Result{}, fmt.Errorf("darwin: cannot make a pipe: %w", err)
+		}
+		inR, inW = r, w
+	}
+	var feeding sync.WaitGroup
+	defer func() {
+		closeAll(inW)
+		feeding.Wait()
+	}()
+
 	cmd := exec.CommandContext(ctx, c.Path, c.Args...)
 	cmd.Env = env
-	cmd.Stdout, cmd.Stderr = pw[0], pw[1] // stdin stays nil: the null device
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Stdout, cmd.Stderr = pw[0], pw[1]
+	if inR != nil {
+		cmd.Stdin = inR // else nil: the null device
+	}
+	cmd.SysProcAttr = sysProcAttr(c)
 
 	// groupKill kills the group of the child unless the child may be
 	// reaped already. os/exec sets cmd.Process before it can call Cancel.
@@ -220,9 +241,17 @@ func (p *ProcRunner) Run(ctx context.Context, c port.Cmd) (port.Result, error) {
 	}
 	cmd.Cancel = groupKill
 	err := cmd.Start()
-	closeAll(pw[0], pw[1])
+	closeAll(pw[0], pw[1], inR)
 	if err != nil {
 		return port.Result{}, fmt.Errorf("darwin: cannot start the command: %w", err)
+	}
+	if inW != nil {
+		// A child that exits without reading everything makes the write
+		// fail with EPIPE: Go ignores SIGPIPE on this descriptor.
+		feeding.Go(func() {
+			_, _ = inW.Write(c.Stdin)
+			_ = inW.Close()
+		})
 	}
 	pid := cmd.Process.Pid
 	// killAll kills the group and the child itself, which may have left
@@ -330,6 +359,17 @@ func (p *ProcRunner) Run(ctx context.Context, c port.Cmd) (port.Result, error) {
 		return port.Result{}, fmt.Errorf("darwin: cannot wait for the command: %w", waitErr)
 	}
 	return port.Result{ExitCode: code, Stdout: out.buf, Stderr: errOut.buf}, nil
+}
+
+// sysProcAttr returns the attributes of the child of c: a process group of
+// its own and, when c.Cred is set, its user and group ID with no
+// supplementary groups (setgroups with an empty list).
+func sysProcAttr(c port.Cmd) *syscall.SysProcAttr {
+	attr := &syscall.SysProcAttr{Setpgid: true}
+	if c.Cred != nil {
+		attr.Credential = &syscall.Credential{Uid: c.Cred.UID, Gid: c.Cred.GID, Groups: []uint32{}, NoSetGroups: false}
+	}
+	return attr
 }
 
 // closeAll closes the files that are not nil, ignoring errors such as one

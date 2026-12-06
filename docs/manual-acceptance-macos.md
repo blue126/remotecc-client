@@ -35,6 +35,8 @@ go test -c -o darwin.test ./internal/platform/darwin
 | 服务注册与拉起（1.9 下 B） | `sudo env -i REMOTECC_ROOT_TESTS=1 ./darwin.test -test.run RootService -test.v` | 以测试标签 `com.github.blue126.remotecc.roottest` 和忽略参数、常驻的替身脚本安装；plist 经 `plutil -lint`，`KeepAlive`、`RunAtLoad` 为真，`ProgramArguments` 为替身与 `daemon`；启动后 `kill -9`，10 s 内出现新 pid；卸载后不留 plist |
 | utun 与路由（1.9 上 A） | `sudo env -i REMOTECC_ROOT_TESTS=1 ./darwin.test -test.run 'RootConfigure|RootMTUChange|RootExplicitRoute|RootKilledHolder' -test.v` | 只新增网关主机路由，默认路由、DNS、其他接口不变；持有者被杀后接口与路由消失 |
 | 控制端点权限（1.9 中 A1/A2） | `sudo env -i REMOTECC_ROOT_TESTS=1 REMOTECC_TEST_EMPLOYEE_UID=<员工 uid> REMOTECC_TEST_OTHER_UID=<另一账号 uid> ./darwin.test -test.run RootControl -test.v` | 员工与 root 可连，另一账号在 `connect` 得 `EACCES`；服务端认出员工 uid 与 root 的 `"0"` |
+| UserFS 降权子进程（1.10） | `sudo env -i REMOTECC_ROOT_TESTS=1 REMOTECC_TEST_EMPLOYEE_UID=<员工 uid> ./darwin.test -test.run RootUserFS -test.v` | 子进程（测试程序的副本，内部角色 `__userfs`）以员工 uid/gid 运行：员工目录下建目录、写文件成功且属主为员工；写入、替换、读取、删除 root 目录与 root 文件都得权限错误，文件不变；指向 root 目录和指向员工自己目录的符号链接都被拒（`ErrSymlink`），目标不变 |
+| 安装目录自检（1.10） | `sudo env -i REMOTECC_ROOT_TESTS=1 ./darwin.test -test.run RootInstallCheck -test.v` | 在 `/Library/Application Support/rcct-<随机>/remotecc` 建的安装目录按真实属主与模式通过自检（本机 `/`、`/Library`、`/Library/Application Support` 作为祖先一并检查）；祖先组可写或不属 root、`wg.key` 0644、`state.json` 属 nobody、`logs/` 0755、`current` 指向 `versions/` 之外或不是链接、安装目录换成符号链接，各自得 `INSTALL_PATH_UNSAFE` 对应的错误并指出该路径，撤销后再次通过 |
 
 每个测试都须见到 `--- PASS`，不能是 `--- SKIP`。`RootService` 在 plist 已存在时直接失败，不覆盖；那时先确认没有残留的测试任务（`sudo launchctl list com.github.blue126.remotecc.roottest`），再删掉该 plist。
 
@@ -124,6 +126,8 @@ ifconfig <新 utun>
 | 一、RootService | | | | | |
 | 一、utun 与路由 | | | | | |
 | 一、RootControl | | | | | |
+| 一、RootUserFS | | | | | |
+| 一、RootInstallCheck | | | | | |
 | 二、1 被杀后重新可连 | | | | | |
 | 二、2 登录前握手 | | | | | |
 | 二、3 lsof | | | | | |

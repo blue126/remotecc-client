@@ -1,6 +1,13 @@
 package port
 
-import "io/fs"
+import (
+	"errors"
+	"io/fs"
+)
+
+// ErrSymlink is returned by UserFS when a component of a path, the last one
+// included, is a symbolic link. The link is not followed.
+var ErrSymlink = errors.New("path holds a symbolic link")
 
 // PrivFS is file-system access performed with the daemon's or installer's
 // own (root/SYSTEM) privileges. It is used for the root-owned install
@@ -25,6 +32,12 @@ type PrivFS interface {
 	Remove(path string) error
 	// Lstat describes path without following a final symbolic link.
 	Lstat(path string) (fs.FileInfo, error)
+	// Owner returns the numeric user and group IDs that own path, without
+	// following a final symbolic link.
+	Owner(path string) (uid, gid uint32, err error)
+	// Readlink returns the target of the symbolic link at path, as it is
+	// stored: it may be relative to the directory of path.
+	Readlink(path string) (string, error)
 }
 
 // UserFS is file-system access to employee-owned paths (the employee state
@@ -33,7 +46,9 @@ type PrivFS interface {
 // Every operation is performed by a child process that has dropped
 // privileges to the registered employee, never by root directly. Paths are
 // never resolved through symbolic links: an operation whose path contains a
-// symbolic link in any component fails instead of following it.
+// symbolic link in any component, the last one included, fails with an error
+// that matches ErrSymlink instead of following it. Other failures, such as a
+// lack of permission of the employee, are returned as they are.
 type UserFS interface {
 	// ReadFile returns the contents of path.
 	ReadFile(path string) ([]byte, error)
@@ -46,6 +61,6 @@ type UserFS interface {
 	ReadDir(path string) ([]fs.DirEntry, error)
 	// Remove removes the file or empty directory at path.
 	Remove(path string) error
-	// Lstat describes path without following a symbolic link.
+	// Lstat describes path, which must not be a symbolic link either.
 	Lstat(path string) (fs.FileInfo, error)
 }

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/blue126/remotecc-client/internal/app/cli"
+	"github.com/blue126/remotecc-client/internal/app/userfschild"
 	"github.com/blue126/remotecc-client/internal/buildinfo"
 )
 
@@ -182,5 +183,37 @@ func TestVersionInjectedByLdflags(t *testing.T) {
 	}
 	if m := singleJSONLine(t, stdout.String()); m["code"] != want {
 		t.Errorf("run daemon: stdout = %q, want %s", stdout.String(), want)
+	}
+}
+
+// TestUserFSRoleBypassesCLI checks that the internal role reaches its own
+// handler: it never answers with the JSON of the CLI.
+func TestUserFSRoleBypassesCLI(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := dispatch([]string{userfschild.Role}, strings.NewReader(""), &stdout, &stderr)
+	if code == 0 || code == 2 || stdout.Len() != 0 {
+		t.Fatalf("exit %d, stdout %q", code, stdout.String())
+	}
+	if strings.Contains(stderr.String(), "usage: remotecc") {
+		t.Errorf("the CLI answered: %q", stderr.String())
+	}
+	if runtime.GOOS != "darwin" || os.Geteuid() == 0 {
+		return
+	}
+	// As an ordinary account the macOS child describes a directory without
+	// a link on its way, and refuses one through the link /tmp.
+	stdout.Reset()
+	if code := dispatch([]string{userfschild.Role, "lstat", "/Library"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("lstat /Library: exit %d, %s", code, stderr.String())
+	}
+	var e struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &e); err != nil || e.Name != "Library" {
+		t.Errorf("lstat /Library: %q, %v", stdout.String(), err)
+	}
+	stdout.Reset()
+	if code := dispatch([]string{userfschild.Role, "lstat", "/tmp/x"}, strings.NewReader(""), &stdout, &stderr); code != 70 {
+		t.Errorf("lstat through the link /tmp: exit %d, want 70", code)
 	}
 }

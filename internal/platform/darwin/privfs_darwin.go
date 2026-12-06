@@ -91,6 +91,27 @@ func (*PrivFS) Lstat(path string) (fs.FileInfo, error) {
 	return os.Lstat(path)
 }
 
+// Owner implements port.PrivFS with lstat, which does not follow a final
+// symbolic link.
+func (*PrivFS) Owner(path string) (uid, gid uint32, err error) {
+	if err := abs("owner", path); err != nil {
+		return 0, 0, err
+	}
+	var st unix.Stat_t
+	if err := unix.Lstat(path, &st); err != nil {
+		return 0, 0, &fs.PathError{Op: "owner", Path: path, Err: err}
+	}
+	return st.Uid, st.Gid, nil
+}
+
+// Readlink implements port.PrivFS with os.Readlink.
+func (*PrivFS) Readlink(path string) (string, error) {
+	if err := abs("readlink", path); err != nil {
+		return "", err
+	}
+	return os.Readlink(path)
+}
+
 // WriteFileAtomic implements port.PrivFS. Like the fake, it takes path in
 // its clean form (filepath.Clean). It makes ".<name>.tmp-<random
 // hex>" in the directory of path exclusively, without following a symbolic

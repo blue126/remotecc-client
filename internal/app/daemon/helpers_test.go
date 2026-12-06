@@ -542,10 +542,40 @@ func (e *env) checkEnd() {
 	}
 	allowed := []string{e.files.State.Path, e.files.Device.Path, e.files.WGKey.Path}
 	for _, r := range e.fs.Reads() {
+		if isInstallCheck(r, e.roots) {
+			continue
+		}
 		if r.Op != "ReadFile" || !slices.Contains(allowed, r.Path) {
 			e.t.Errorf("%s of %s", r.Op, path.Base(r.Path))
 		}
 	}
+}
+
+// isInstallCheck reports whether r is a read of paths.CheckInstall: one
+// that describes a root, an ancestor of one, or something in one, without
+// reading any content.
+func isInstallCheck(r fake.PrivFSCall, roots paths.Roots) bool {
+	if r.Op != "Lstat" && r.Op != "Owner" && r.Op != "Readlink" {
+		return false
+	}
+	for _, root := range []string{roots.Program, roots.Data} {
+		if r.Path == root || strings.HasPrefix(r.Path, root+"/") ||
+			r.Path == "/" || strings.HasPrefix(root, r.Path+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// readFiles returns the ReadFile calls of e.fs.
+func (e *env) readFiles() []fake.PrivFSCall {
+	var out []fake.PrivFSCall
+	for _, r := range e.fs.Reads() {
+		if r.Op == "ReadFile" {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // finish cancels the daemon, which has to end well.
@@ -731,7 +761,7 @@ func (e *env) counts() counts {
 	e.settle()
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return counts{len(e.tuns), len(e.res.Lookups()), len(e.fs.Reads()), e.nc.Resets}
+	return counts{len(e.tuns), len(e.res.Lookups()), len(e.readFiles()), e.nc.Resets}
 }
 
 func (e *env) wantCounts(since, want counts) {

@@ -45,6 +45,8 @@ const (
 	reasonServer   = "control_setup"
 	reasonEndpoint = "endpoint_cleanup"
 	reasonListen   = "endpoint_listen"
+	// reasonInstallUnsafe is a failed check of the install directory.
+	reasonInstallUnsafe = "install_path_unsafe"
 	// Of msgStopped.
 	reasonRequested = "requested"
 	reasonControl   = "control_failed"
