@@ -54,6 +54,7 @@ func (e *env) expectInstalled() {
 	want := Device{
 		SchemaVersion: 1, DeviceID: "demo", VMHostname: "oci-hub-vm1", HubPublicKey: key32(9), ClientPublicKey: wgPublic(e.t),
 		DeviceAddress: "198.51.100.20/32", Gateway: "192.0.2.10", Endpoints: b.Root.Endpoints, MTU: 1280,
+		DesktopURL: "https://192.0.2.10:8443/", TLSCertificateSHA256: leafHex,
 	}
 	if d, err := s.Device(); err != nil || !reflect.DeepEqual(d, want) {
 		e.t.Errorf("%+v, %v", d, err)
@@ -446,6 +447,7 @@ func TestInstallOfVectors(t *testing.T) {
 			SchemaVersion: 1, DeviceID: m.DeviceID, VMHostname: m.VMHostname, HubPublicKey: m.WireGuardPublicKey,
 			ClientPublicKey: m.ClientWireGuardPublicKey, DeviceAddress: m.WireGuardAddress, Gateway: m.SSHGateway,
 			Endpoints: m.Endpoints, MTU: bundle.DefaultMTU,
+			DesktopURL: m.DesktopURL, TLSCertificateSHA256: m.TLSCertificateSHA256,
 		}
 		if m.MTU != nil {
 			want.MTU = *m.MTU
@@ -474,7 +476,7 @@ func TestInstallOfVectors(t *testing.T) {
 		out := fmt.Sprintf("%v %+v %#v %s", p, p, d, e.raw(e.files.State)+e.raw(e.files.Device)+e.raw(e.files.AntiRollback))
 		secrets := []string{
 			strings.TrimSpace(string(members[bundle.FileWGKey])), string(members[bundle.FileManifest]),
-			string(members[bundle.FileSignature]), string(members[bundle.FileKnownHosts]), m.DesktopURL, m.TLSCertificateSHA256,
+			string(members[bundle.FileSignature]), string(members[bundle.FileKnownHosts]),
 		}
 		for _, l := range strings.Split(string(members[bundle.FileClientKey]), "\n") {
 			if len(l) > 16 {

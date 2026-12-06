@@ -63,6 +63,7 @@ func goodInstall(t *testing.T) *fake.PrivFS {
 	must(f.MkdirAll(r+"run", 0o755))
 	must(f.MkdirAll(r+"logs", 0o700))
 	must(f.Symlink("versions/1.0.0", r+"current"))
+	must(f.WriteFileAtomic(r+"versions/1.0.0/remotecc", []byte("bin"), 0o755))
 	for _, n := range []string{"state.json", "antirollback.json", "device.json", "wg.key"} {
 		must(f.WriteFileAtomic(r+n, []byte("x"), 0o600))
 	}
@@ -193,6 +194,8 @@ func TestCheckInstallRefuses(t *testing.T) {
 			_ = f.WriteFileAtomic(r+"staged", nil, 0o644)
 		}, r + "staged", "not a directory"},
 		{"current outside versions", relink("/etc"), r + "current", "directly in"},
+		{"binary group-writable", chmod(r+"versions/1.0.0/remotecc", 0o775), r + "versions/1.0.0/remotecc", "wider than 0755"},
+		{"binary not root", chown(r+"versions/1.0.0/remotecc", 501), r + "versions/1.0.0/remotecc", "not root"},
 		{"current deeper", relink("versions/1.0.0/sub"), r + "current", "directly in"},
 		{"current escapes", relink("versions/../logs"), r + "current", "directly in"},
 		{"current is versions", relink("versions"), r + "current", "directly in"},

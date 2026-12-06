@@ -17,7 +17,7 @@ var portInventory = []string{
 	"NetConfig", "Service", "PeerCred", "PrivFS", "UserFS",
 	"ProcRunner", "Clock", "LegacyTunnel", "Env", "NetEvents",
 	"Resolver", "Fetcher", "InstanceLock", "Browser", "WintunLoader",
-	"ControlListener",
+	"ControlListener", "ControlDialer",
 }
 
 // auxiliaryInterfaces are interfaces in package port that are values
@@ -150,8 +150,8 @@ func TestPortInventoryHasFakes(t *testing.T) {
 	root := repoRoot(t)
 	portDir := filepath.Join(root, "internal", "port")
 	fakeDir := filepath.Join(portDir, "fake")
-	if len(portInventory) != 16 {
-		t.Fatalf("inventory has %d ports, want 16", len(portInventory))
+	if len(portInventory) != 17 {
+		t.Fatalf("inventory has %d ports, want 17", len(portInventory))
 	}
 	for _, p := range checkPorts(t, portDir, fakeDir, portInventory, auxiliaryInterfaces) {
 		t.Error(p)

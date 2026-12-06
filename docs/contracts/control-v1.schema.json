@@ -327,6 +327,31 @@
             "string",
             "null"
           ]
+        },
+        "employee_state_dir": {
+          "description": "员工状态目录的绝对路径，同 state.json；默认布局下最后一级目录名是 device_id，verify 据此判断守护进程是否属于本设备。",
+          "type": "string"
+        },
+        "vm_hostname": {
+          "description": "device_id 所指设备的工作区主机名，同设备包的 vm_hostname；device_id 为 null 时为 null。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tls_certificate_sha256": {
+          "description": "device_id 所指设备的桌面入口叶证书 DER 的 sha256，64 位小写 hex，同设备包；device_id 为 null 时为 null。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "desktop_url": {
+          "description": "device_id 所指设备的桌面入口，同设备包的 desktop_url；device_id 为 null 时为 null。",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -335,7 +360,11 @@
         "auto_check",
         "tunnel",
         "route",
-        "last_handshake"
+        "last_handshake",
+        "employee_state_dir",
+        "vm_hostname",
+        "tls_certificate_sha256",
+        "desktop_url"
       ],
       "additionalProperties": true
     },
@@ -446,7 +475,11 @@
         "auto_check": true,
         "tunnel": "up",
         "route": "主线路",
-        "last_handshake": "2026-11-20T08:00:00Z"
+        "last_handshake": "2026-11-20T08:00:00Z",
+        "employee_state_dir": "/Users/employee/EmployeeWorkspace/remotecc/demo",
+        "vm_hostname": "oci-hub-demo",
+        "tls_certificate_sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "desktop_url": "https://192.0.2.10:8443/"
       },
       "next": null
     },

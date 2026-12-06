@@ -324,6 +324,7 @@ func TestDeviceRulesAreTheManifestRules(t *testing.T) {
 		"device_id": "device_id", "vm_hostname": "vm_hostname", "hub_public_key": "wireguard_public_key",
 		"client_public_key": "client_wireguard_public_key", "device_address": "wireguard_address",
 		"gateway": "ssh_gateway", "endpoints": "endpoints", "mtu": "mtu",
+		"desktop_url": "desktop_url", "tls_certificate_sha256": "tls_certificate_sha256",
 	}
 	rulesOf := func(c bundle.Constraint) bundle.Constraint {
 		c.Object, c.Field, c.Description = "", "", ""

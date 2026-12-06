@@ -93,6 +93,15 @@ type StatusData struct {
 	// LastHandshake is the time of the last handshake of the tunnel as UTC
 	// RFC 3339 with seconds, nil when there is none or it is not known.
 	LastHandshake *string `json:"last_handshake"`
+	// EmployeeStateDir is the employee state directory, as state.json has
+	// it.
+	EmployeeStateDir string `json:"employee_state_dir"`
+	// VMHostname, TLSCertificateSHA256 and DesktopURL are those of the
+	// device of DeviceID, as the device bundle has them; nil when DeviceID
+	// is.
+	VMHostname           *string `json:"vm_hostname"`
+	TLSCertificateSHA256 *string `json:"tls_certificate_sha256"`
+	DesktopURL           *string `json:"desktop_url"`
 }
 
 // object decodes line as exactly one JSON object. Keys are kept as they are

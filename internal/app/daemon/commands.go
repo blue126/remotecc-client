@@ -120,17 +120,25 @@ func (c *controller) status(ctx context.Context, _ control.NoArgs) (control.Resu
 // snapshot is the status without a handshake. mu is held.
 func (c *controller) snapshot() control.StatusData {
 	data := control.StatusData{
-		Version:   c.deps.Version,
-		DeviceID:  c.deviceID,
-		AutoCheck: c.autoCheck,
-		Tunnel:    control.TunnelStateDown,
+		Version:          c.deps.Version,
+		AutoCheck:        c.autoCheck,
+		Tunnel:           control.TunnelStateDown,
+		EmployeeStateDir: c.stateDir,
 	}
+	dev := c.device
 	switch {
 	case c.inst != nil:
 		data.Tunnel = control.TunnelStateUp
-		data.DeviceID, data.Route = &c.inst.deviceID, &c.inst.route
+		route := c.inst.route
+		data.Route = &route
+		dev = &c.inst.device
 	case c.connect:
 		data.Tunnel = control.TunnelStateConnecting
+	}
+	if dev != nil {
+		// Copies: the answer is encoded after mu is released.
+		d := *dev
+		data.DeviceID, data.VMHostname, data.TLSCertificateSHA256, data.DesktopURL = &d.id, &d.vmHostname, &d.leaf, &d.desktopURL
 	}
 	return data
 }

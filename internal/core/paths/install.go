@@ -322,5 +322,15 @@ func (c checker) current(p, versions string) error {
 	if !ok {
 		return unsafe(p, "points to a version that does not exist", nil)
 	}
-	return c.entry(InstallEntry{Path: resolved, Kind: KindDir, Mode: programDirMode}, info)
+	if err := c.entry(InstallEntry{Path: resolved, Kind: KindDir, Mode: programDirMode}, info); err != nil {
+		return err
+	}
+	// The binary the service runs as root: root-owned and writable only by
+	// root, like the directory that holds it.
+	bin := path.Join(resolved, "remotecc")
+	info, ok, err = c.lstat(bin)
+	if err != nil || !ok {
+		return err
+	}
+	return c.entry(InstallEntry{Path: bin, Kind: KindFile, Mode: programDirMode}, info)
 }

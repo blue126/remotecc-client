@@ -3,6 +3,7 @@ package state
 import (
 	"crypto/ecdh"
 	"encoding/base64"
+	"encoding/hex"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -61,6 +62,11 @@ type Device struct {
 	// Endpoints are in the order of the manifest; the first is the default.
 	Endpoints []bundle.Endpoint `json:"endpoints"`
 	MTU       int               `json:"mtu"`
+	// DesktopURL is the desktop entry of the workspace.
+	DesktopURL string `json:"desktop_url"`
+	// TLSCertificateSHA256 is the lower-case hex sha256 of the DER of the
+	// leaf certificate of the desktop entry.
+	TLSCertificateSHA256 string `json:"tls_certificate_sha256"`
 }
 
 // AntiRollback is what survives an uninstall.
@@ -112,6 +118,8 @@ var (
 	endpointsRule  = manifestRule("ManifestV3", "endpoints")
 	mtuRule        = manifestRule("ManifestV3", "mtu")
 	issuedAtRule   = manifestRule("ManifestV3", "issued_at")
+	desktopRule    = manifestRule("ManifestV3", "desktop_url")
+	leafRule       = manifestRule("ManifestV3", "tls_certificate_sha256")
 	hostRule       = manifestRule("Endpoint", "host")
 )
 
@@ -221,7 +229,8 @@ func (d Device) valid() bool {
 		addressRule.matches(d.DeviceAddress) && gatewayRule.matches(d.Gateway) &&
 		d.DeviceAddress != d.Gateway+"/32" &&
 		validEndpoints(d.Endpoints) &&
-		d.MTU >= *mtuRule.Minimum && d.MTU <= *mtuRule.Maximum
+		d.MTU >= *mtuRule.Minimum && d.MTU <= *mtuRule.Maximum &&
+		desktopRule.matches(d.DesktopURL) && leafRule.matches(d.TLSCertificateSHA256)
 }
 
 func (d Device) encode() ([]byte, error) {
@@ -236,12 +245,14 @@ func decodeDevice(doc document) (Device, bool) {
 	}
 	d := Device{SchemaVersion: doc.version}
 	for name, field := range map[string]*string{
-		"device_id":         &d.DeviceID,
-		"vm_hostname":       &d.VMHostname,
-		"hub_public_key":    &d.HubPublicKey,
-		"client_public_key": &d.ClientPublicKey,
-		"device_address":    &d.DeviceAddress,
-		"gateway":           &d.Gateway,
+		"device_id":              &d.DeviceID,
+		"vm_hostname":            &d.VMHostname,
+		"hub_public_key":         &d.HubPublicKey,
+		"client_public_key":      &d.ClientPublicKey,
+		"device_address":         &d.DeviceAddress,
+		"gateway":                &d.Gateway,
+		"desktop_url":            &d.DesktopURL,
+		"tls_certificate_sha256": &d.TLSCertificateSHA256,
 	} {
 		var ok bool
 		if *field, ok = doc.fields.text(name); !ok {
@@ -282,15 +293,17 @@ func DeviceFromBundle(b *bundle.Bundle) (Device, error) {
 		return Device{}, ErrInvalid
 	}
 	d := Device{
-		SchemaVersion:   schemaVersion,
-		DeviceID:        b.DeviceID,
-		VMHostname:      b.VMHostname,
-		HubPublicKey:    base64.StdEncoding.EncodeToString(b.Root.HubPublicKey[:]),
-		ClientPublicKey: base64.StdEncoding.EncodeToString(client),
-		DeviceAddress:   b.Root.DeviceAddress.String(),
-		Gateway:         b.Root.Gateway.String(),
-		Endpoints:       slices.Clone(b.Root.Endpoints),
-		MTU:             b.Root.MTU,
+		SchemaVersion:        schemaVersion,
+		DeviceID:             b.DeviceID,
+		VMHostname:           b.VMHostname,
+		HubPublicKey:         base64.StdEncoding.EncodeToString(b.Root.HubPublicKey[:]),
+		ClientPublicKey:      base64.StdEncoding.EncodeToString(client),
+		DeviceAddress:        b.Root.DeviceAddress.String(),
+		Gateway:              b.Root.Gateway.String(),
+		Endpoints:            slices.Clone(b.Root.Endpoints),
+		MTU:                  b.Root.MTU,
+		DesktopURL:           b.DesktopURL,
+		TLSCertificateSHA256: hex.EncodeToString(b.TLSCertificateSHA256[:]),
 	}
 	if !d.valid() {
 		return Device{}, ErrInvalid

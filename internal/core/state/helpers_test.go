@@ -24,10 +24,13 @@ func b64(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
 
 func key32(n byte) string { return b64(bytes.Repeat([]byte{n}, 32)) }
 
+// leafHex is the certificate digest of the test devices.
+var leafHex = strings.Repeat("0a", 32)
+
 var (
 	baseState  = `{"schema_version":1,"route":"主线路","auto_check":true,"employee":{"kind":"uid","value":"501"},"employee_state_dir":"/Users/e/EmployeeWorkspace/remotecc/demo"}`
 	baseDevice = `{"schema_version":1,"device_id":"demo","vm_hostname":"oci-hub-vm1","hub_public_key":"` + key32(9) + `","client_public_key":"` + key32(8) +
-		`","device_address":"198.51.100.20/32","gateway":"192.0.2.10","endpoints":[{"name":"主线路","host":"hub.example.com"},{"name":"备用线路","host":"203.0.113.30"}],"mtu":1420}`
+		`","device_address":"198.51.100.20/32","gateway":"192.0.2.10","endpoints":[{"name":"主线路","host":"hub.example.com"},{"name":"备用线路","host":"203.0.113.30"}],"mtu":1420,"desktop_url":"https://192.0.2.10:8443/","tls_certificate_sha256":"` + leafHex + `"}`
 	baseRecord = `{"schema_version":1,"highest_release":"1.2.3","rejected_releases":["1.2.4","1.3.0-rc.1"],"issued_at":{"demo":"2026-11-20T08:00:00Z","other":"2026-11-21T08:00:00Z"}}`
 )
 
@@ -245,6 +248,7 @@ func wgPublic(t *testing.T) string {
 func testBundle() *bundle.Bundle {
 	return &bundle.Bundle{
 		DeviceID: "demo", VMHostname: "oci-hub-vm1", IssuedAt: date("2026-11-22T08:00:00Z"),
+		DesktopURL: "https://192.0.2.10:8443/", TLSCertificateSHA256: [32]byte(bytes.Repeat([]byte{0x0a}, 32)),
 		Root: bundle.RootPart{
 			WGKeyFile:     bundle.NewSecret([]byte(b64(testWG) + "\n")),
 			HubPublicKey:  [32]byte(bytes.Repeat([]byte{9}, 32)),

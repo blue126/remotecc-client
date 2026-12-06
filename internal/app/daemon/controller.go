@@ -79,8 +79,9 @@ type controller struct {
 	round   *round      // of down, nil without one
 	debris  []*leftover // what is left to clean up, of any generation
 
-	deviceID  *string // as of the last read of the device file
+	device    *deviceInfo // as of the last read of the device file
 	autoCheck bool
+	stateDir  string // the employee state directory, as of the last read of the state file
 }
 
 // generation is the time between two changes by down, or the end.
@@ -94,11 +95,12 @@ type attempt struct{ gen *generation }
 
 // instance is a tunnel that was published.
 type instance struct {
-	link            link
-	deviceID, route string
-	retired         chan struct{} // closed when it is not the current one any more
-	reading         bool          // a poll is running
-	greeted         bool          // its first handshake was seen
+	link    link
+	device  deviceInfo
+	route   string
+	retired chan struct{} // closed when it is not the current one any more
+	reading bool          // a poll is running
+	greeted bool          // its first handshake was seen
 }
 
 // waiter is an up that waits.
@@ -406,7 +408,7 @@ func (c *controller) finish(r *round, clean bool) {
 
 // publish makes l the current instance.
 func (c *controller) publish(o outcome) {
-	inst := &instance{link: o.link, deviceID: o.deviceID, route: o.route, retired: make(chan struct{})}
+	inst := &instance{link: o.link, device: o.device, route: o.route, retired: make(chan struct{})}
 	c.inst = inst
 	c.log.change(msgTunnelUp, "")
 	if len(c.waiters) > 0 {

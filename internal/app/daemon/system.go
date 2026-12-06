@@ -47,6 +47,12 @@ func runOn(ctx context.Context, version string, h host) error {
 	deps := h.ports(roots, lock)
 	deps.Version = version
 	deps.Roots = roots
+	// AD-14 before anything is created in the data root: the log, and the
+	// lock that Run takes, would otherwise be written into a directory
+	// another account may control. Nothing is logged on this failure.
+	if err := paths.CheckInstall(deps.FS, roots); err != nil {
+		return failed("the install directory is unsafe: "+err.Error(), codes.InstallPathUnsafe, err)
+	}
 	// Opening the log writes nothing, so that an instance that finds the
 	// lock taken leaves no trace in it.
 	w, err := h.openLog(logFile)

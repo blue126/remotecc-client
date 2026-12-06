@@ -24,10 +24,10 @@ const secretMarker = "SECRET-MARKER-9f2d7c"
 
 // fixtureDeps returns Deps backed by fakes. Every field must be set (the
 // test below enforces it), except those in unsetFixtureDeps, and every fake
-// port that can hold secret material must hold secretMarker. Deps has no
-// such port yet.
+// port that can hold secret material must hold secretMarker: the leaf
+// certificate and what ssh prints on stderr hold it.
 func fixtureDeps() Deps {
-	return Deps{Version: "1.2.3-fixture"}
+	return newConnectDeps(fixtureStatus()).deps()
 }
 
 // unsetFixtureDeps are the fields of Deps that fixtureDeps leaves unset, and
@@ -50,6 +50,8 @@ type fixture struct {
 var fixtures = map[string]fixture{
 	"version": {want: codes.OK},
 	"daemon":  {want: codes.InternalError},
+	"status":  {want: codes.OK},
+	"verify":  {want: codes.ConnectionVerified},
 }
 
 // ---- minimal JSON Schema validator ----

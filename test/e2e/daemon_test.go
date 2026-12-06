@@ -132,6 +132,7 @@ func (m *machine) install(key fakehub.Key) {
 	m.t.Helper()
 	m.installBundle(&bundle.Bundle{
 		DeviceID: "demo", VMHostname: "oci-hub-vm1", IssuedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		DesktopURL: "https://" + fakehub.Gateway.String() + ":8443/", TLSCertificateSHA256: [32]byte{1},
 		Root: bundle.RootPart{
 			WGKeyFile:     bundle.NewSecret(key.File()),
 			HubPublicKey:  m.hub.Key.Public,

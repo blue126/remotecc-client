@@ -135,7 +135,7 @@ func (m *memFS) readFile(p string) ([]byte, error) {
 func (m *memFS) writeFileAtomic(p string, data []byte, perm fs.FileMode) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	c, err := m.key("write", p, true)
+	c, err := m.key("write", p, false) // the rename replaces a final link, as the real adapter does
 	if err != nil {
 		return err
 	}

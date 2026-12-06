@@ -15,8 +15,9 @@ import (
 
 // outcome is the result of an attempt: a tunnel, or a fault.
 type outcome struct {
-	link            link
-	deviceID, route string
+	link   link
+	device deviceInfo
+	route  string
 
 	fault fault
 	// left names an interface that still has to be reset, if not nil.
@@ -37,9 +38,19 @@ var unwanted = fault{code: codes.TunnelDown}
 
 // plan is what a tunnel is made from, as far as the files give it.
 type plan struct {
-	cfg             tunnel.Config // without Endpoint and Bind
-	host            string
-	deviceID, route string
+	cfg    tunnel.Config // without Endpoint and Bind
+	host   string
+	device deviceInfo
+	route  string
+}
+
+// deviceInfo is what the status tells of a device.
+type deviceInfo struct {
+	id, vmHostname, leaf, desktopURL string
+}
+
+func infoOf(dev state.Device) deviceInfo {
+	return deviceInfo{id: dev.DeviceID, vmHostname: dev.VMHostname, leaf: dev.TLSCertificateSHA256, desktopURL: dev.DesktopURL}
 }
 
 // build makes a tunnel. It opens no interface while something is left to
@@ -81,7 +92,7 @@ func (c *controller) build(g *generation) outcome {
 		}
 		return outcome{fault: fault{code, upReason(stage), causeOf(stage)}, left: left}
 	}
-	return outcome{link: l, deviceID: p.deviceID, route: p.route}
+	return outcome{link: l, device: p.device, route: p.route}
 }
 
 // plan reads the files. The fault has no code when there is none.
@@ -91,9 +102,10 @@ func (c *controller) plan() (plan, fault) {
 	}
 	dev, err := c.store.Device()
 	c.update(func() {
-		c.deviceID = nil
+		c.device = nil
 		if err == nil {
-			c.deviceID = &dev.DeviceID
+			info := infoOf(dev)
+			c.device = &info
 		}
 	})
 	if err != nil {
@@ -103,7 +115,7 @@ func (c *controller) plan() (plan, fault) {
 	if err != nil {
 		return refuse(fileReason("state", err), err)
 	}
-	c.update(func() { c.autoCheck = st.AutoCheck })
+	c.update(func() { c.autoCheck, c.stateDir = st.AutoCheck, st.EmployeeStateDir })
 
 	key, err := c.deps.FS.ReadFile(c.keyPath)
 	secret := bundle.NewSecret(key)
@@ -135,9 +147,9 @@ func (c *controller) plan() (plan, fault) {
 			DeviceAddress: local.Addr(),
 			MTU:           dev.MTU,
 		},
-		host:     e.Host,
-		deviceID: dev.DeviceID,
-		route:    e.Name,
+		host:   e.Host,
+		device: infoOf(dev),
+		route:  e.Name,
 	}, fault{}
 }
 

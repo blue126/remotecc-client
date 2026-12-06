@@ -29,6 +29,38 @@ type Fetcher struct {
 	Err error
 	// Requests lists every request passed to Fetch.
 	Requests []port.Request
+
+	// Leaves maps host:port to the DER that LeafCertificate returns.
+	Leaves map[string][]byte
+	// LeafErr, when set, is returned by LeafCertificate.
+	LeafErr error
+	// LeafRequests lists the hostport of every LeafCertificate call.
+	LeafRequests []string
+}
+
+// LeafCertificate implements port.Fetcher.
+func (f *Fetcher) LeafCertificate(ctx context.Context, hostport string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.LeafRequests = append(f.LeafRequests, hostport)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if f.LeafErr != nil {
+		return nil, f.LeafErr
+	}
+	der, ok := f.Leaves[hostport]
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrNotFound, hostport)
+	}
+	return append([]byte(nil), der...), nil
+}
+
+// Calls returns how often Fetch and LeafCertificate were called, together.
+func (f *Fetcher) Calls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.Requests) + len(f.LeafRequests)
 }
 
 // Fetch implements port.Fetcher. MaxBytes must be positive and is enforced.

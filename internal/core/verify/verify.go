@@ -1,0 +1,251 @@
+package verify
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"net"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/blue126/remotecc-client/internal/core/bundle"
+	"github.com/blue126/remotecc-client/internal/core/codes"
+	"github.com/blue126/remotecc-client/internal/core/control"
+	"github.com/blue126/remotecc-client/internal/port"
+)
+
+// Limits of the checks. [ASSUMPTION]
+const (
+	// HandshakeWindow is how old the last handshake may be (FR-24).
+	HandshakeWindow = 180 * time.Second
+	// sshTimeout bounds the ssh run, connection and command together.
+	sshTimeout = 30 * time.Second
+	// sshConnectTimeout is the ConnectTimeout of ssh, in seconds.
+	sshConnectTimeout = "10"
+)
+
+// SSHPath is the ssh that verify runs. It is the one of the system, by its
+// absolute path, never one found through PATH.
+const SSHPath = "/usr/bin/ssh"
+
+// hostKeyFailed is what ssh prints, with StrictHostKeyChecking=yes, when
+// the host key of the workspace is not the one of known_hosts.
+const hostKeyFailed = "Host key verification failed"
+
+// sshEnv is the whole environment of ssh: nothing is inherited.
+var sshEnv = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"}
+
+// Check names one check, in the order in which they run.
+type Check string
+
+// The checks.
+const (
+	CheckDaemon    Check = "daemon"
+	CheckTunnel    Check = "tunnel"
+	CheckHandshake Check = "handshake"
+	CheckTLSPin    Check = "tls_pin"
+	CheckSSH       Check = "ssh"
+	CheckWorkspace Check = "workspace"
+)
+
+// Checks is the order of the checks.
+var Checks = []Check{CheckDaemon, CheckTunnel, CheckHandshake, CheckTLSPin, CheckSSH, CheckWorkspace}
+
+// State is the outcome of one check.
+type State string
+
+// Outcomes of a check.
+const (
+	StateOK      State = "ok"
+	StateFailed  State = "failed"
+	StateSkipped State = "skipped" // an earlier check failed
+)
+
+// Result is the outcome of one check.
+type Result struct {
+	Check Check `json:"check"`
+	State State `json:"state"`
+}
+
+// Report is the outcome of Run.
+type Report struct {
+	// Code is the result: CONNECTION_VERIFIED, or the code of the first
+	// check that failed.
+	Code codes.Code
+	// Results has every check, in the order of Checks.
+	Results []Result
+	// Status is what the daemon answered, nil when it did not.
+	Status *control.StatusData
+	// Detail says for people what failed. It never holds what a peer
+	// printed.
+	Detail string
+}
+
+// Deps are the ports of the checks.
+type Deps struct {
+	Control port.ControlDialer
+	Clock   port.Clock
+	Fetcher port.Fetcher
+	Procs   port.ProcRunner
+}
+
+// Run runs the checks in order and stops at the first that fails: no port
+// of a later check is used then. It changes nothing: it only asks the
+// daemon for its status, reads a certificate and runs one command on the
+// workspace.
+func Run(ctx context.Context, deps Deps) Report {
+	r := &run{ctx: ctx, deps: deps}
+	r.report.Code = codes.ConnectionVerified
+	for _, c := range Checks {
+		if r.failed {
+			r.report.Results = append(r.report.Results, Result{c, StateSkipped})
+			continue
+		}
+		state := StateOK
+		if !r.step(c) {
+			state, r.failed = StateFailed, true
+		}
+		r.report.Results = append(r.report.Results, Result{c, state})
+	}
+	return r.report
+}
+
+type run struct {
+	ctx    context.Context
+	deps   Deps
+	report Report
+	failed bool
+	status control.StatusData
+	// hostname is what the workspace said it is, from the ssh check.
+	hostname string
+}
+
+func (r *run) fail(code codes.Code, detail string) bool {
+	r.report.Code, r.report.Detail = code, detail
+	return false
+}
+
+func (r *run) step(c Check) bool {
+	switch c {
+	case CheckDaemon:
+		return r.daemon()
+	case CheckTunnel:
+		if r.status.Tunnel != control.TunnelStateUp {
+			return r.fail(codes.TunnelDown, "the tunnel is "+string(r.status.Tunnel))
+		}
+	case CheckHandshake:
+		return r.handshake()
+	case CheckTLSPin:
+		return r.tlsPin()
+	case CheckSSH:
+		return r.ssh()
+	case CheckWorkspace:
+		if r.hostname != *r.status.VMHostname {
+			return r.fail(codes.WorkspaceIDMismatch, "the workspace has another hostname")
+		}
+	}
+	return true
+}
+
+// daemon asks the daemon for its status and checks that it belongs to this
+// device.
+func (r *run) daemon() bool {
+	s, err := control.QueryStatus(r.ctx, r.deps.Control)
+	if err != nil {
+		return r.fail(control.CodeOf(err), "the daemon did not answer")
+	}
+	r.status = s
+	r.report.Status = &s
+	if !OwnDevice(s) {
+		return r.fail(codes.DaemonNotRunning, "the daemon does not belong to this device")
+	}
+	return true
+}
+
+// OwnDevice reports whether the status is that of a daemon of this device:
+// it names a device, the last element of the employee state directory is
+// that device, and the device is complete.
+func OwnDevice(s control.StatusData) bool {
+	dir := s.EmployeeStateDir
+	return s.DeviceID != nil && *s.DeviceID != "" && filepath.IsAbs(dir) &&
+		filepath.Base(filepath.Clean(dir)) == *s.DeviceID &&
+		s.VMHostname != nil && s.TLSCertificateSHA256 != nil && s.DesktopURL != nil
+}
+
+func (r *run) handshake() bool {
+	if r.status.LastHandshake == nil {
+		return r.fail(codes.NoRecentHandshake, "there was no handshake")
+	}
+	at, err := time.Parse(time.RFC3339, *r.status.LastHandshake)
+	if err != nil {
+		return r.fail(codes.NoRecentHandshake, "the time of the last handshake is not known")
+	}
+	if r.deps.Clock.Now().Sub(at) > HandshakeWindow {
+		return r.fail(codes.NoRecentHandshake, "the last handshake is older than 180 s")
+	}
+	return true
+}
+
+// tlsPin compares the leaf certificate of the desktop entry with the pin.
+func (r *run) tlsPin() bool {
+	hostport, ok := desktopHostPort(*r.status.DesktopURL)
+	if !ok {
+		return r.fail(codes.TLSPinFailed, "the desktop entry is not an https address")
+	}
+	der, err := r.deps.Fetcher.LeafCertificate(r.ctx, hostport)
+	if err != nil {
+		return r.fail(codes.TLSPinFailed, "cannot read the certificate of the desktop entry")
+	}
+	sum := sha256.Sum256(der)
+	if hex.EncodeToString(sum[:]) != strings.ToLower(*r.status.TLSCertificateSHA256) {
+		return r.fail(codes.TLSPinFailed, "the certificate of the desktop entry is not the pinned one")
+	}
+	return true
+}
+
+// desktopHostPort returns the host and port of an https desktop entry.
+func desktopHostPort(raw string) (string, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.Port() == "" || u.User != nil {
+		return "", false
+	}
+	return net.JoinHostPort(u.Hostname(), u.Port()), true
+}
+
+// ssh runs hostname on the workspace with the ssh_config of the employee
+// state directory, which pins the host key.
+func (r *run) ssh() bool {
+	ctx, cancel := context.WithTimeout(r.ctx, sshTimeout)
+	defer cancel()
+	res, err := r.deps.Procs.Run(ctx, SSHCommand(r.status.EmployeeStateDir, *r.status.DeviceID))
+	switch {
+	case err != nil:
+		return r.fail(codes.SSHConnectionFailed, "ssh did not run to its end")
+	case res.ExitCode != 0 && strings.Contains(string(res.Stderr), hostKeyFailed):
+		return r.fail(codes.SSHHostKeyMismatch, "ssh refused the host key of the workspace")
+	case res.ExitCode != 0:
+		return r.fail(codes.SSHConnectionFailed, "ssh failed")
+	}
+	out := strings.TrimSuffix(string(res.Stdout), "\n")
+	r.hostname = strings.TrimSuffix(out, "\r")
+	return true
+}
+
+// SSHCommand is the ssh that asks the workspace of device for its hostname.
+// It reaches the workspace by its alias in the ssh_config of the employee
+// state directory.
+func SSHCommand(stateDir, device string) port.Cmd {
+	return port.Cmd{
+		Path: SSHPath,
+		Args: []string{
+			"-F", filepath.Join(stateDir, "ssh_config"),
+			"-o", "BatchMode=yes",
+			"-o", "StrictHostKeyChecking=yes",
+			"-o", "ConnectTimeout=" + sshConnectTimeout,
+			"--", bundle.SSHAliasPrefix + device, "hostname",
+		},
+		Env: append([]string(nil), sshEnv...),
+	}
+}

@@ -168,6 +168,10 @@ func DeviceConstraints() Table {
 				"Hub 线路，顺序同设备包，第一项为默认；线路名不重复（由客户端检查）。"),
 			fromManifest(mtuRule, device, "mtu",
 				"隧道 MTU。设备包省略时为 1280。"),
+			fromManifest(desktopRule, device, "desktop_url",
+				"工作区桌面入口，同设备包的 desktop_url。"),
+			fromManifest(leafRule, device, "tls_certificate_sha256",
+				"桌面入口叶证书 DER 的 sha256，64 位小写 hex，同设备包；verify 用它比对证书指纹。"),
 		}, endpoint...),
 	}
 }
@@ -219,7 +223,9 @@ func Examples() (State, Device, AntiRollback) {
 			{Name: "主线路", Host: "hub.example.com"},
 			{Name: "备用线路", Host: "203.0.113.30"},
 		},
-		MTU: bundle.DefaultMTU,
+		MTU:                  bundle.DefaultMTU,
+		DesktopURL:           "https://192.0.2.10:8443/",
+		TLSCertificateSHA256: strings.Repeat("0a", 32),
 	}
 	a := AntiRollback{
 		SchemaVersion:    schemaVersion,

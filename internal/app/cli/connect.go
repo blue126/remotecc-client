@@ -1,0 +1,85 @@
+package cli
+
+import (
+	"context"
+	"time"
+
+	"github.com/blue126/remotecc-client/internal/core/codes"
+	"github.com/blue126/remotecc-client/internal/core/control"
+	"github.com/blue126/remotecc-client/internal/core/verify"
+	"github.com/blue126/remotecc-client/internal/port"
+)
+
+// connectTimeout bounds status and verify as a whole. verify needs at most
+// the answer of the daemon (10 s), the certificate (5 s) and ssh (30 s).
+const connectTimeout = 60 * time.Second
+
+// runStatus asks the daemon for its status, over the control channel alone:
+// it never reaches the network.
+func runStatus(deps Deps, args []string) Result {
+	if len(args) > 0 {
+		return Result{Code: codes.InvalidArgument, Detail: "status takes no arguments"}
+	}
+	if deps.Control == nil {
+		return Result{Code: codes.UnsupportedEnvironment, Detail: "status is not available on this operating system yet"}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
+	defer cancel()
+	s, err := control.QueryStatus(ctx, deps.Control)
+	if err != nil {
+		return Result{Code: control.CodeOf(err), Fields: map[string]any{"version": deps.Version}, Detail: "the daemon did not answer"}
+	}
+	fields := statusFields(deps.Version, s)
+	fields["tunnel"] = s.Tunnel
+	fields["route"] = s.Route
+	fields["last_handshake"] = s.LastHandshake
+	fields["auto_check"] = s.AutoCheck
+	return Result{Code: codes.OK, Fields: fields}
+}
+
+// statusFields are the fields of the daemon that both commands show. None is
+// secret, and the employee state directory and the pin are left out.
+func statusFields(version string, s control.StatusData) map[string]any {
+	return map[string]any{
+		"version":        version,
+		"daemon_version": s.Version,
+		"device_id":      s.DeviceID,
+		"vm_hostname":    s.VMHostname,
+		"desktop_url":    s.DesktopURL,
+	}
+}
+
+// runVerify checks, in order, the daemon, the tunnel, the handshake, the
+// certificate of the desktop entry, the host key and the hostname of the
+// workspace, and stops at the first check that fails. It changes nothing.
+func runVerify(deps Deps, args []string) Result {
+	if len(args) > 0 {
+		return Result{Code: codes.InvalidArgument, Detail: "verify takes no arguments"}
+	}
+	if deps.Control == nil || deps.Clock == nil || deps.Fetcher == nil || deps.Procs == nil {
+		return Result{Code: codes.UnsupportedEnvironment, Detail: "verify is not available on this operating system yet"}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
+	defer cancel()
+	r := verify.Run(ctx, verify.Deps{Control: deps.Control, Clock: deps.Clock, Fetcher: deps.Fetcher, Procs: deps.Procs})
+	fields := map[string]any{"version": deps.Version}
+	if r.Status != nil {
+		fields = statusFields(deps.Version, *r.Status)
+	}
+	fields["checks"] = r.Results
+	return Result{Code: r.Code, Fields: fields, Detail: r.Detail}
+}
+
+// systemClock is the port.Clock of package time.
+type systemClock struct{}
+
+var _ port.Clock = systemClock{}
+
+func (systemClock) Now() time.Time { return time.Now() }
+
+func (systemClock) NewTimer(d time.Duration) port.Timer { return systemTimer{time.NewTimer(d)} }
+
+type systemTimer struct{ t *time.Timer }
+
+func (t systemTimer) C() <-chan time.Time { return t.t.C }
+func (t systemTimer) Stop() bool          { return t.t.Stop() }

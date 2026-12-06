@@ -28,7 +28,7 @@ func TestFieldsAreTheClosedList(t *testing.T) {
 	want := map[reflect.Type][]string{
 		reflect.TypeFor[State]():           {"auto_check", "employee", "employee_state_dir", "route", "schema_version"},
 		reflect.TypeFor[Employee]():        {"kind", "value"},
-		reflect.TypeFor[Device]():          {"client_public_key", "device_address", "device_id", "endpoints", "gateway", "hub_public_key", "mtu", "schema_version", "vm_hostname"},
+		reflect.TypeFor[Device]():          {"client_public_key", "desktop_url", "device_address", "device_id", "endpoints", "gateway", "hub_public_key", "mtu", "schema_version", "tls_certificate_sha256", "vm_hostname"},
 		reflect.TypeFor[bundle.Endpoint](): {"host", "name"},
 		reflect.TypeFor[AntiRollback]():    {"highest_release", "issued_at", "rejected_releases", "schema_version"},
 	}
@@ -74,6 +74,7 @@ func TestReadBaseFiles(t *testing.T) {
 		SchemaVersion: 1, DeviceID: "demo", VMHostname: "oci-hub-vm1", HubPublicKey: key32(9), ClientPublicKey: key32(8),
 		DeviceAddress: "198.51.100.20/32", Gateway: "192.0.2.10",
 		Endpoints: []bundle.Endpoint{{Name: "主线路", Host: "hub.example.com"}, {Name: "备用线路", Host: "203.0.113.30"}}, MTU: 1420,
+		DesktopURL: "https://192.0.2.10:8443/", TLSCertificateSHA256: leafHex,
 	}
 	if err != nil || !reflect.DeepEqual(d, wantDevice) {
 		t.Errorf("%+v, %v", d, err)
@@ -288,7 +289,7 @@ func TestCorruptContent(t *testing.T) {
 func TestCorruptFields(t *testing.T) {
 	names := map[string][]string{
 		"state":  {"route", "auto_check", "employee", "employee_state_dir"},
-		"device": {"device_id", "vm_hostname", "hub_public_key", "client_public_key", "device_address", "gateway", "endpoints", "mtu"},
+		"device": {"device_id", "vm_hostname", "hub_public_key", "client_public_key", "device_address", "gateway", "endpoints", "mtu", "desktop_url", "tls_certificate_sha256"},
 		"record": {"highest_release", "rejected_releases", "issued_at"},
 	}
 	for _, tg := range targets() {
@@ -348,7 +349,10 @@ func TestFieldBoundaries(t *testing.T) {
 			{"endpoints", ep("n", long+".a")}, {"endpoints", ep("n", "203.0.113.255")}, {"endpoints", `[{"name":"n","host":"a.b","x":1}]`},
 			{"endpoints", `[{"name":"a","host":"a.b"},{"name":"A","host":"a.b"}]`},
 			{"mtu", "1280"}, {"mtu", "1500"},
+			{"desktop_url", `"https://203.0.113.9:8443/"`}, {"tls_certificate_sha256", q(strings.Repeat("f", 64))},
 		}, []edits{
+			{"desktop_url", `""`}, {"desktop_url", `"http://192.0.2.10:8443/"`}, {"desktop_url", `"https://192.0.2.10:8443"`}, {"desktop_url", `"https://hub.example.com:8443/"`},
+			{"tls_certificate_sha256", `""`}, {"tls_certificate_sha256", q(strings.Repeat("F", 64))}, {"tls_certificate_sha256", q(strings.Repeat("f", 63))}, {"tls_certificate_sha256", q(strings.Repeat("f", 64) + "\n")},
 			{"device_id", `""`}, {"device_id", `"9a"`}, {"device_id", `"A"`}, {"device_id", `"a\n"`}, {"device_id", q("a" + strings.Repeat("-", 28))},
 			{"vm_hostname", `"oci-hub-"`}, {"vm_hostname", `"vm1"`}, {"vm_hostname", q("oci-hub-a" + strings.Repeat("9", 20))},
 			{"hub_public_key", q(key32(0))}, {"client_public_key", q(key32(0))}, {"hub_public_key", q(key32(8))}, {"client_public_key", q(key32(9))},

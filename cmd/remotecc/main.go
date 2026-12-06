@@ -1,6 +1,7 @@
 // Command remotecc is the single remotecc binary. The first argument selects
 // the role: daemon, install/uninstall, CLI subcommands, or (with no
-// arguments) the TUI. The daemon role and CLI subcommands exist so far.
+// arguments) the TUI. The daemon role and the CLI subcommands (version,
+// status, verify) exist so far.
 //
 // One more role is internal: the child of UserFS (userfschild.Role), which
 // root starts as the employee. It is handled before the CLI, so it is not a
@@ -32,8 +33,8 @@ func dispatch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 // newDeps returns what the roles take from the system.
 func newDeps() cli.Deps {
-	return cli.Deps{
-		Version: buildinfo.Version,
-		Daemon:  func(ctx context.Context) error { return daemon.System(ctx, buildinfo.Version) },
-	}
+	deps := cli.SystemDeps()
+	deps.Version = buildinfo.Version
+	deps.Daemon = func(ctx context.Context) error { return daemon.System(ctx, buildinfo.Version) }
+	return deps
 }

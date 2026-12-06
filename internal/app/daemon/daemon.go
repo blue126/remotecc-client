@@ -130,8 +130,12 @@ func locked(ctx context.Context, deps Deps, up upFunc, log *logger) error {
 	// AD-14: nothing of the installation is read before it is known that
 	// no other account can have replaced it.
 	if err := paths.CheckInstall(deps.FS, deps.Roots); err != nil {
+		if ctx.Err() != nil {
+			return cancelled()
+		}
 		log.failed(slog.LevelError, msgStartFailed, reasonInstallUnsafe, causeOf(err))
-		return failed("the install directory is unsafe", codes.InstallPathUnsafe, err)
+		// The returned error names the entry and the rule, never contents.
+		return failed("the install directory is unsafe: "+err.Error(), codes.InstallPathUnsafe, err)
 	}
 	st, err := store.State()
 	if ctx.Err() != nil {
@@ -142,6 +146,7 @@ func locked(ctx context.Context, deps Deps, up upFunc, log *logger) error {
 	}
 	employee := st.Employee.Identity()
 	c := newController(ctx, deps, log, up, store, files.WGKey.Path, st.AutoCheck)
+	c.stateDir = st.EmployeeStateDir // nothing runs yet
 	defer c.stop()
 	srv, err := control.NewServer(control.Config{
 		Employee: employee,

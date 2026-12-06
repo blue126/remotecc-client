@@ -176,8 +176,10 @@ func TestSystemSecondInstance(t *testing.T) {
 		if text := w.text(); text != "" {
 			t.Errorf("the log of the other instance: %q", text)
 		}
-		if len(e.fs.Reads()) != 0 || len(e.lis.Calls()) != 0 {
-			t.Errorf("reads %v, steps %v", e.fs.Reads(), e.lis.Calls())
+		// The install check describes the tree (Lstat, Owner, Readlink)
+		// before the lock; no file is read.
+		if len(e.readFiles()) != 0 || len(e.lis.Calls()) != 0 {
+			t.Errorf("reads %v, steps %v", e.readFiles(), e.lis.Calls())
 		}
 	})
 }
@@ -251,4 +253,29 @@ func TestSystemClock(t *testing.T) {
 	if !c.NewTimer(time.Hour).Stop() {
 		t.Error("Stop of a running timer")
 	}
+}
+
+// TestSystemInstallUnsafe checks that an unsafe install directory is refused
+// before the log is opened or the lock is taken: nothing is created in it.
+func TestSystemInstallUnsafe(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the check reads modes, which Windows does not use")
+	}
+	roots := defaultRoots(t)
+	bubble(t, func(t *testing.T) {
+		e := newEnvAt(t, roots)
+		if err := e.fs.Chmod(roots.Data, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		writes := len(e.fs.Writes())
+		o := &observed{}
+		err := runOn(e.ctx, "1.2.3", e.systemHost(0, o, &logFile{}))
+		wantCode(t, err, codes.InstallPathUnsafe, codes.ExitEnvironment)
+		if !strings.Contains(err.Error(), roots.Data) {
+			t.Errorf("the error does not name the entry: %v", err)
+		}
+		if o.opened != 0 || len(o.ran) != 0 || e.lock.Held() || len(e.fs.Writes()) != writes {
+			t.Errorf("%+v, lock held %v, writes %v", o, e.lock.Held(), e.fs.Writes()[writes:])
+		}
+	})
 }

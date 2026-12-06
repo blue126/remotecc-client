@@ -2,6 +2,7 @@ package control
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/blue126/remotecc-client/internal/core/bundle"
 	"github.com/blue126/remotecc-client/internal/core/codes"
@@ -88,6 +89,14 @@ func Constraints() ConstraintTable {
 				Description: "隧道所用线路的名称；没有隧道时为 null。"},
 			{Object: status, Field: "last_handshake",
 				Description: "隧道最近一次握手的时间，UTC RFC 3339，精确到秒；没有或未知时为 null。"},
+			{Object: status, Field: "employee_state_dir",
+				Description: "员工状态目录的绝对路径，同 state.json；默认布局下最后一级目录名是 device_id，verify 据此判断守护进程是否属于本设备。"},
+			{Object: status, Field: "vm_hostname",
+				Description: "device_id 所指设备的工作区主机名，同设备包的 vm_hostname；device_id 为 null 时为 null。"},
+			{Object: status, Field: "tls_certificate_sha256",
+				Description: "device_id 所指设备的桌面入口叶证书 DER 的 sha256，64 位小写 hex，同设备包；device_id 为 null 时为 null。"},
+			{Object: status, Field: "desktop_url",
+				Description: "device_id 所指设备的桌面入口，同设备包的 desktop_url；device_id 为 null 时为 null。"},
 
 			{Object: "RouteArgs", Field: "name", Pattern: routeNamePattern, MaxLength: bundle.MaxEndpointNameRunes,
 				Description: "线路名，1 到 32 个码点，不含空白与控制字符（空格以外的空白由守护进程另行检查）；只按相等查找当前设备的线路。"},
@@ -115,13 +124,20 @@ func Examples() []json.RawMessage {
 	route := "主线路"
 	device := "demo"
 	handshake := "2026-11-20T08:00:00Z"
+	vmHostname := "oci-hub-" + device
+	leaf := strings.Repeat("0a", 32)
+	desktop := "https://192.0.2.10:8443/"
 	status, ok := success("3", Result{Code: codes.OK, Data: StatusData{
-		Version:       "1.2.3",
-		DeviceID:      &device,
-		AutoCheck:     true,
-		Tunnel:        TunnelStateUp,
-		Route:         &route,
-		LastHandshake: &handshake,
+		Version:              "1.2.3",
+		DeviceID:             &device,
+		AutoCheck:            true,
+		Tunnel:               TunnelStateUp,
+		Route:                &route,
+		LastHandshake:        &handshake,
+		EmployeeStateDir:     "/Users/employee/EmployeeWorkspace/remotecc/" + device,
+		VMHostname:           &vmHostname,
+		TLSCertificateSHA256: &leaf,
+		DesktopURL:           &desktop,
 	}})
 	if !ok {
 		panic("control: the status example does not encode")

@@ -16,7 +16,13 @@ From the result code registry in `internal/core/codes`:
   code. The TUI reads them from the registry at run time; the table is for
   reference only.
 - `cli-output.schema.json`: JSON Schema (draft 2020-12) of the single JSON
-  line every CLI subcommand writes to stdout.
+  line every CLI subcommand writes to stdout. The envelope is fixed; a
+  subcommand adds its own non-secret fields after it. `status` adds the
+  daemon's `daemon_version`, `device_id`, `tunnel`, `route`,
+  `last_handshake`, `auto_check`, `vm_hostname` and `desktop_url`; `verify`
+  adds `checks`, the state (`ok`, `failed`, `skipped`) of each check in the
+  order daemon, tunnel, handshake, tls_pin, ssh, workspace, and the device
+  fields it got from the daemon. Both add `version`, the CLI's own.
 
 From the manifest types in `internal/core/bundle`:
 
@@ -31,6 +37,10 @@ From the message types, the command table and the constraint table in
   response, with the status data and the arguments of every command under
   `$defs`. The envelope, hello and status data are open; the arguments of a
   command are closed. Rules a schema cannot express are in its descriptions.
+  Members added to the status data are compatible within 1.0: since Story
+  1.11 it also carries `employee_state_dir`, `vm_hostname`,
+  `tls_certificate_sha256` and `desktop_url`, which `remotecc verify` needs
+  without reading the employee's files.
 
 From the state file types and their constraint tables in
 `internal/core/state`:

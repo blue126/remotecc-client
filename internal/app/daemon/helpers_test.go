@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -337,7 +338,9 @@ func newEnvAt(t *testing.T, roots paths.Roots) *env {
 func (e *env) install(edit func(*bundle.Bundle, *state.State)) {
 	e.t.Helper()
 	b := &bundle.Bundle{
-		DeviceID: "demo", VMHostname: "oci-hub-vm1", IssuedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		DeviceID: "demo", VMHostname: testVMHostname, IssuedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		DesktopURL:           "https://" + fakehub.Gateway.String() + ":8443/",
+		TLSCertificateSHA256: [32]byte(bytes.Repeat([]byte{0x0a}, 32)),
 		Root: bundle.RootPart{
 			WGKeyFile:     bundle.NewSecret(e.key.File()),
 			HubPublicKey:  e.hub.Public,
@@ -349,7 +352,7 @@ func (e *env) install(edit func(*bundle.Bundle, *state.State)) {
 	}
 	st := state.State{
 		Route: firstRoute, AutoCheck: true, Employee: state.Employee{Kind: employee.Kind, Value: employee.Value},
-		EmployeeStateDir: "/Users/e/EmployeeWorkspace/remotecc/demo",
+		EmployeeStateDir: testStateDir,
 	}
 	if edit != nil {
 		edit(b, &st)
@@ -735,9 +738,22 @@ func statusText(tunnel, device, route, handshake string) string {
 		}
 		return `"` + s + `"`
 	}
-	return fmt.Sprintf(`{"version":"1.2.3","device_id":%s,"auto_check":true,"tunnel":%s,"route":%s,"last_handshake":%s}`,
-		q(device), q(tunnel), q(route), q(handshake))
+	vm, leaf, desktop := "", "", ""
+	if device != "" {
+		vm, leaf, desktop = testVMHostname, testLeaf, "https://"+fakehub.Gateway.String()+":8443/"
+	}
+	return fmt.Sprintf(`{"version":"1.2.3","device_id":%s,"auto_check":true,"tunnel":%s,"route":%s,"last_handshake":%s,`+
+		`"employee_state_dir":"`+testStateDir+`","vm_hostname":%s,"tls_certificate_sha256":%s,"desktop_url":%s}`,
+		q(device), q(tunnel), q(route), q(handshake), q(vm), q(leaf), q(desktop))
 }
+
+// What install writes of the device and of the employee, unless a test
+// changes it.
+const (
+	testVMHostname = "oci-hub-vm1"
+	testStateDir   = "/Users/e/EmployeeWorkspace/remotecc/demo"
+	testLeaf       = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+)
 
 func (e *env) wantStatus(tunnel, device, route, handshake string) {
 	e.t.Helper()

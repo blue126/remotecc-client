@@ -1,0 +1,281 @@
+package control
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/blue126/remotecc-client/internal/core/codes"
+	"github.com/blue126/remotecc-client/internal/port"
+)
+
+// ClientTimeout is the longest a client waits for one answer of the daemon,
+// the answer to the handshake included. The commands that use it, status
+// above all, answer at once; a command that waits, such as up, needs a
+// longer one. [ASSUMPTION]
+const ClientTimeout = 10 * time.Second
+
+// Errors of a Client. Their texts are fixed and hold nothing of the daemon.
+var (
+	// ErrProtocol reports a line of the daemon that breaks the protocol, or
+	// a connection that ended before the answer.
+	ErrProtocol = errors.New("control: the daemon broke the protocol")
+	// ErrVersion reports a daemon whose major version differs.
+	ErrVersion = errors.New("control: the daemon speaks another major version")
+)
+
+// Refused is the refusal line that a daemon sends in place of its Hello.
+type Refused struct {
+	// Code is codes.NotAuthorized, codes.ControlBusy or
+	// codes.ProtocolMismatch.
+	Code codes.Code
+}
+
+func (r *Refused) Error() string {
+	return "control: the daemon refused the connection: " + string(r.Code)
+}
+
+// refusals are the codes a daemon refuses a connection with.
+var refusals = []codes.Code{codes.NotAuthorized, codes.ControlBusy, codes.ProtocolMismatch}
+
+// Client is one connection to the daemon, after the handshake. Its methods
+// must not be called concurrently.
+type Client struct {
+	conn    net.Conn
+	lines   *lineReader
+	timeout time.Duration
+	next    int // the number of the next request
+}
+
+// Open does the handshake on conn and returns the client. It takes over
+// conn: on failure conn is closed.
+//
+// A refusal of the daemon is a *Refused, even when the Hello of the client
+// could not be written: the daemon refuses before it reads anything, and
+// may have closed the connection meanwhile. A daemon of another major
+// version is ErrVersion; anything else that is not a Hello is ErrProtocol.
+// Nothing takes longer than ClientTimeout, nor beyond ctx.
+func Open(ctx context.Context, conn net.Conn) (*Client, error) {
+	return open(ctx, conn, ClientTimeout)
+}
+
+func open(ctx context.Context, conn net.Conn, timeout time.Duration) (*Client, error) {
+	c := &Client{conn: conn, lines: &lineReader{r: conn}, timeout: timeout, next: 1}
+	stop := c.limit(ctx)
+	defer stop()
+
+	hello, err := encode(Hello{V: Version})
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	// Written alongside the read: over a connection without a buffer, a
+	// daemon that refuses does not read and the write would block.
+	written := make(chan error, 1)
+	go func() {
+		_, err := conn.Write(hello)
+		written <- err
+	}()
+	line, readErr := c.lines.next()
+	var refused *Refused
+	if readErr == nil {
+		err = parseGreeting(line)
+		errors.As(err, &refused)
+	}
+	if readErr != nil || err != nil {
+		// The daemon reads nothing more; this ends a write that waits.
+		_ = conn.SetWriteDeadline(time.Unix(1, 0))
+	}
+	writeErr := <-written
+	switch {
+	case refused != nil:
+		_ = conn.Close()
+		return nil, refused
+	case readErr != nil:
+		_ = conn.Close()
+		return nil, c.cause(ctx, readErr)
+	case err != nil:
+		_ = conn.Close()
+		return nil, err
+	case writeErr != nil: // a Hello without ours cannot be
+		_ = conn.Close()
+		return nil, c.cause(ctx, writeErr)
+	}
+	return c, nil
+}
+
+// parseGreeting tells a Hello from a refusal. It returns nil for the Hello
+// of a compatible daemon.
+func parseGreeting(line []byte) error {
+	m, ok := object(line)
+	if !ok {
+		return ErrProtocol
+	}
+	if _, isHello := m["v"]; isHello {
+		v, ok := text(m["v"])
+		major, minor, found := strings.Cut(v, ".")
+		if !ok || !found || !isDecimal(major) || !isDecimal(minor) {
+			return ErrProtocol
+		}
+		if own, _, _ := strings.Cut(Version, "."); major != own {
+			return ErrVersion
+		}
+		return nil
+	}
+	resp, ok := parseResponse(line)
+	if !ok || resp.ID != nil {
+		return ErrProtocol
+	}
+	for _, code := range refusals {
+		if resp.Code == code {
+			return &Refused{Code: code}
+		}
+	}
+	return ErrProtocol
+}
+
+// parseResponse decodes a response line. Every key must be there.
+func parseResponse(line []byte) (Response, bool) {
+	m, ok := object(line)
+	if !ok {
+		return Response{}, false
+	}
+	for _, key := range []string{"id", "code", "data", "next"} {
+		if _, ok := m[key]; !ok {
+			return Response{}, false
+		}
+	}
+	var resp Response
+	if json.Unmarshal(line, &resp) != nil {
+		return Response{}, false
+	}
+	if _, ok := codes.Lookup(resp.Code); !ok {
+		return Response{}, false
+	}
+	if d := string(resp.Data); d != "null" && !strings.HasPrefix(d, "{") {
+		return Response{}, false
+	}
+	return resp, true
+}
+
+// Call sends one command and returns the response to it, whatever its code.
+// args are the arguments of cmd, nil for none. A response that does not
+// answer this request is ErrProtocol. Nothing takes longer than the timeout
+// of the client, nor beyond ctx. After an error the client is of no use but
+// to be closed.
+func (c *Client) Call(ctx context.Context, cmd string, args any) (Response, error) {
+	stop := c.limit(ctx)
+	defer stop()
+	id := strconv.Itoa(c.next)
+	c.next++
+	req := Request{ID: id, Cmd: cmd}
+	if args != nil {
+		raw, err := json.Marshal(args)
+		if err != nil {
+			return Response{}, err
+		}
+		req.Args = raw
+	}
+	line, err := encode(req)
+	if err != nil {
+		return Response{}, err
+	}
+	if len(line) > MaxLine {
+		return Response{}, ErrProtocol
+	}
+	if _, err := c.conn.Write(line); err != nil {
+		return Response{}, c.cause(ctx, err)
+	}
+	answer, err := c.lines.next()
+	if err != nil {
+		return Response{}, c.cause(ctx, err)
+	}
+	resp, ok := parseResponse(answer)
+	if !ok || resp.ID == nil || *resp.ID != id {
+		return Response{}, ErrProtocol
+	}
+	return resp, nil
+}
+
+// Status asks for the status of the daemon.
+func (c *Client) Status(ctx context.Context) (StatusData, error) {
+	resp, err := c.Call(ctx, CmdStatus, nil)
+	if err != nil {
+		return StatusData{}, err
+	}
+	var data StatusData
+	if resp.Code != codes.OK || json.Unmarshal(resp.Data, &data) != nil || string(resp.Data) == "null" {
+		return StatusData{}, ErrProtocol
+	}
+	return data, nil
+}
+
+// Close closes the connection.
+func (c *Client) Close() error { return c.conn.Close() }
+
+// limit bounds what follows by the timeout and by ctx. The returned function
+// ends the limit.
+func (c *Client) limit(ctx context.Context) func() {
+	deadline := time.Now().Add(c.timeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	_ = c.conn.SetDeadline(deadline)
+	cancel := context.AfterFunc(ctx, func() { _ = c.conn.SetDeadline(time.Unix(1, 0)) })
+	return func() {
+		cancel()
+		_ = c.conn.SetDeadline(time.Time{})
+	}
+}
+
+// cause returns the error of a failed read or write: that of ctx, a timeout,
+// or ErrProtocol for a connection that ended.
+func (c *Client) cause(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return context.DeadlineExceeded
+	}
+	return ErrProtocol
+}
+
+// QueryStatus connects to the daemon through d and asks for its status once.
+// CodeOf gives the result code of an error.
+func QueryStatus(ctx context.Context, d port.ControlDialer) (StatusData, error) {
+	conn, err := d.Dial(ctx)
+	if err != nil {
+		return StatusData{}, err
+	}
+	c, err := Open(ctx, conn)
+	if err != nil {
+		return StatusData{}, err
+	}
+	defer c.Close()
+	return c.Status(ctx)
+}
+
+// CodeOf returns the result code for an error of QueryStatus, of Open or of a
+// ControlDialer: NOT_AUTHORIZED for a connection that the system or the
+// daemon refused for the account, the code of another refusal,
+// PROTOCOL_MISMATCH for another major version, and DAEMON_NOT_RUNNING for
+// everything else, since no daemon that works answered.
+func CodeOf(err error) codes.Code {
+	var refused *Refused
+	switch {
+	case err == nil:
+		return codes.OK
+	case errors.Is(err, port.ErrRefused):
+		return codes.NotAuthorized
+	case errors.As(err, &refused):
+		return refused.Code
+	case errors.Is(err, ErrVersion):
+		return codes.ProtocolMismatch
+	}
+	return codes.DaemonNotRunning
+}

@@ -71,6 +71,16 @@
       "type": "integer",
       "minimum": 1280,
       "maximum": 1500
+    },
+    "desktop_url": {
+      "description": "工作区桌面入口，同设备包的 desktop_url。",
+      "type": "string",
+      "pattern": "^https://(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}:8443/$"
+    },
+    "tls_certificate_sha256": {
+      "description": "桌面入口叶证书 DER 的 sha256，64 位小写 hex，同设备包；verify 用它比对证书指纹。",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
     }
   },
   "required": [
@@ -82,7 +92,9 @@
     "device_address",
     "gateway",
     "endpoints",
-    "mtu"
+    "mtu",
+    "desktop_url",
+    "tls_certificate_sha256"
   ],
   "additionalProperties": true,
   "examples": [
@@ -104,7 +116,9 @@
           "host": "203.0.113.30"
         }
       ],
-      "mtu": 1280
+      "mtu": 1280,
+      "desktop_url": "https://192.0.2.10:8443/",
+      "tls_certificate_sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
     }
   ]
 }

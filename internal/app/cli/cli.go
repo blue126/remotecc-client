@@ -11,6 +11,7 @@ import (
 
 	"github.com/blue126/remotecc-client/internal/app/daemon"
 	"github.com/blue126/remotecc-client/internal/core/codes"
+	"github.com/blue126/remotecc-client/internal/port"
 )
 
 // Deps carries what subcommands need from outside the package. cmd fills it
@@ -22,6 +23,13 @@ type Deps struct {
 	// Daemon runs the daemon role until ctx is cancelled, and returns what
 	// daemon.Code takes. nil means the role is not available.
 	Daemon func(ctx context.Context) error
+	// Control reaches the daemon; status and verify need it. nil means
+	// they are not available.
+	Control port.ControlDialer
+	// Clock, Fetcher and Procs are the other ports of verify.
+	Clock   port.Clock
+	Fetcher port.Fetcher
+	Procs   port.ProcRunner
 }
 
 // Result is what a subcommand hands back to Main, which alone writes it out.
@@ -53,6 +61,8 @@ func Commands() []Command {
 	return []Command{
 		{Name: "version", Summary: "print the build version", Run: runVersion},
 		{Name: "daemon", Summary: "run the daemon (started by the system service)", Run: runDaemon},
+		{Name: "status", Summary: "show the state of the daemon and the tunnel", Run: runStatus},
+		{Name: "verify", Summary: "check the daemon, tunnel, handshake, certificate and workspace", Run: runVerify},
 	}
 }
 

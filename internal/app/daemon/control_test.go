@@ -1156,7 +1156,8 @@ func TestStatus(t *testing.T) {
 		e.wantStatus("down", "demo", "", "")
 		e.handshake = e.clock.Now()
 		e.do("up", "OK")
-		if got := e.status(); got != `{"version":"1.2.3","device_id":"demo2","auto_check":false,"tunnel":"up","route":"line2","last_handshake":"`+e.clock.Now().Format(time.RFC3339)+`"}` {
+		want := strings.Replace(statusText("up", "demo2", otherRoute, e.clock.Now().Format(time.RFC3339)), `"auto_check":true`, `"auto_check":false`, 1)
+		if got := e.status(); got != want {
 			t.Errorf("status %s", got)
 		}
 		e.finish()
@@ -1330,7 +1331,7 @@ func TestRealTunnel(t *testing.T) {
 		e := newEnv(t)
 		c := newController(t, e)
 		o := c.build(c.gen)
-		if o.link == nil || o.deviceID != "demo" || o.route != firstRoute {
+		if o.link == nil || o.device.id != "demo" || o.route != firstRoute {
 			t.Fatalf("%+v", o)
 		}
 		if s, err := o.link.Stats(); err != nil || !s.LastHandshake.IsZero() || isClosed(o.link.Done()) {
