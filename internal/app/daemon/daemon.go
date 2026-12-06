@@ -1,0 +1,197 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+
+	"golang.zx2c4.com/wireguard/conn"
+	"golang.zx2c4.com/wireguard/tun"
+
+	"github.com/blue126/remotecc-client/internal/core/codes"
+	"github.com/blue126/remotecc-client/internal/core/control"
+	"github.com/blue126/remotecc-client/internal/core/paths"
+	"github.com/blue126/remotecc-client/internal/core/state"
+	"github.com/blue126/remotecc-client/internal/port"
+)
+
+// Deps carries what the daemon needs from outside the package.
+type Deps struct {
+	// Version is the semver of this build.
+	Version string
+	// Roots are the directories of the installation.
+	Roots     paths.Roots
+	Lock      port.InstanceLock
+	FS        port.PrivFS
+	Control   port.ControlListener
+	Peers     port.PeerCred
+	Clock     port.Clock
+	NetConfig port.NetConfig
+	Resolver  port.Resolver
+	// OpenTUN makes a tunnel interface. It leaves nothing behind when it
+	// fails. Nothing but the daemon uses the device it returns.
+	OpenTUN func(mtu int) (tun.Device, error)
+	// Bind, when set, returns what carries the encrypted packets of the next
+	// tunnel; nil means UDP sockets.
+	Bind func() conn.Bind
+	// Log takes the log; nil discards it. Lines are written under locks of the
+	// daemon and possibly of wireguard-go, so its handler must not block, not
+	// panic and not call back into the daemon. Nothing is written once Run has
+	// returned.
+	Log *slog.Logger
+}
+
+// ErrCleanup reports that the configuration of an interface may still be
+// there.
+var ErrCleanup = errors.New("daemon: the configuration of an interface could not be undone")
+
+// runError is an error of Run: a fixed text, and the code for it.
+type runError struct {
+	text string
+	code codes.Code
+	// The cause can hold anything. fmt would print some of it as a field of
+	// this struct, but it prints a function only as an address.
+	cause func() error
+}
+
+func (e *runError) Error() string { return "daemon: " + e.text }
+func (e *runError) Unwrap() error { return e.cause() }
+
+func failed(text string, code codes.Code, cause error) error {
+	return &runError{text: text, code: code, cause: func() error { return cause }}
+}
+
+// Code returns the result code for what Run returned.
+func Code(err error) codes.Code {
+	var e *runError
+	switch {
+	case err == nil:
+		return codes.OK
+	case errors.As(err, &e):
+		return e.code
+	}
+	return codes.InternalError
+}
+
+// Run is the daemon. It holds the instance lock for the whole call, keeps
+// the tunnel and serves the control channel, until ctx is cancelled.
+//
+// It returns nil then. While it starts, that comes before every error: once
+// ctx is cancelled Run returns nil, even when the lock is taken or a step
+// fails. Otherwise it returns an error: when the lock is taken (errors.Is port.ErrInstanceHeld,
+// before any other port is used), when it cannot start, when accepting
+// control connections keeps failing, and, whatever made it stop, ErrCleanup
+// when something of an interface may be left. The texts are fixed; errors.Is
+// reaches the cause.
+//
+// When Run returns, the interface is closed, everything it started has
+// ended and the lock is released. How long that takes is up to the ports
+// alone.
+func Run(ctx context.Context, deps Deps) error { return run(ctx, deps, realUp) }
+
+func run(ctx context.Context, deps Deps, up upFunc) error {
+	log := newLogger(deps.Log, deps.Clock)
+	release, err := deps.Lock.Acquire()
+	if err != nil {
+		switch {
+		case ctx.Err() != nil:
+			return nil
+		case errors.Is(err, port.ErrInstanceHeld):
+			// The log, too, belongs to the other instance.
+			return failed("another instance is running", codes.AlreadyRunning, err)
+		}
+		return startFailed(log, reasonLock, "cannot take the instance lock", err)
+	}
+	defer release()
+	defer log.close() // before the lock is released
+	return locked(ctx, deps, up, log)
+}
+
+// startFailed logs why the daemon cannot start, and returns the error for it.
+func startFailed(log *logger, reason, text string, cause error) error {
+	log.failed(slog.LevelError, msgStartFailed, reason, causeOf(cause))
+	return failed(text, codes.InternalError, cause)
+}
+
+// locked is Run below the lock.
+func locked(ctx context.Context, deps Deps, up upFunc, log *logger) error {
+	cancelled := func() error {
+		log.info(msgStopped, reasonRequested)
+		return nil
+	}
+	files, err := paths.StateFiles(deps.Roots)
+	if err != nil {
+		return startFailed(log, reasonRoots, "invalid directories", err)
+	}
+	store, err := state.New(deps.FS, deps.Roots)
+	if err != nil {
+		return startFailed(log, reasonRoots, "invalid directories", err)
+	}
+	st, err := store.State()
+	if ctx.Err() != nil {
+		return cancelled()
+	}
+	if err != nil {
+		return startFailed(log, fileReason("state", err), "cannot read the state", err)
+	}
+	employee := st.Employee.Identity()
+	c := newController(ctx, deps, log, up, store, files.WGKey.Path, st.AutoCheck)
+	defer c.stop()
+	srv, err := control.NewServer(control.Config{
+		Employee: employee,
+		Peers:    deps.Peers,
+		Clock:    deps.Clock,
+		Handlers: map[string]control.Handler{
+			control.CmdStatus: control.Handle(c.status),
+			control.CmdUp:     control.Handle(c.up),
+			control.CmdDown:   control.Handle(c.down),
+		},
+		Report: log.control,
+	})
+	if err != nil {
+		return startFailed(log, reasonServer, "cannot set up the control channel", err)
+	}
+
+	endpoint := paths.ControlEndpoint()
+	err = deps.Control.Cleanup(ctx, endpoint)
+	if ctx.Err() != nil {
+		return cancelled()
+	}
+	if err != nil {
+		return startFailed(log, reasonEndpoint, "cannot clean up the control endpoint", err)
+	}
+	ln, err := deps.Control.Listen(ctx, endpoint, employee)
+	if err != nil {
+		if ctx.Err() != nil {
+			return cancelled()
+		}
+		return startFailed(log, reasonListen, "cannot open the control endpoint", err)
+	}
+
+	// The current generation ends with ctx, and not only once Serve has
+	// waited for its handlers.
+	noticed := make(chan struct{})
+	ignore := context.AfterFunc(ctx, func() {
+		defer close(noticed)
+		c.stop()
+	})
+	log.info(msgStarted, "")
+	c.start()
+	err = srv.Serve(ctx, ln) // closes ln, also when ctx was cancelled meanwhile
+	reason := reasonRequested
+	if err != nil {
+		reason = reasonControl
+		log.failed(slog.LevelError, msgControl, "", causeOf(err))
+		err = failed("the control channel failed", codes.InternalError, err)
+	}
+	if !ignore() {
+		<-noticed
+	}
+	c.stop()
+	if !c.close() {
+		log.info(msgStopped, reasonCleanup)
+		return failed("cannot undo the configuration of an interface", codes.InternalError, errors.Join(ErrCleanup, err))
+	}
+	log.info(msgStopped, reason)
+	return err
+}

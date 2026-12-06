@@ -10,7 +10,18 @@ GOEXE   := $(shell $(GO) env GOEXE)
 
 TARGETS := darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64
 
-.PHONY: build test cross clean check-version
+# Files rendered by "go generate" from the result code registry
+# (internal/core/codes), the manifest types (internal/core/bundle), the
+# control protocol types (internal/core/control) and the state file types
+# (internal/core/state). Never edit them by hand.
+GENERATED := docs/contracts/result-codes.md docs/contracts/tui-copy.md docs/contracts/cli-output.schema.json docs/contracts/bundle-v3.schema.json docs/contracts/control-v1.schema.json docs/contracts/state-v1.schema.json docs/contracts/device-v1.schema.json docs/contracts/antirollback-v1.schema.json
+
+# How long "make fuzz" spends on each target, and the package it fuzzes: the
+# control protocol, which takes bytes from other processes.
+FUZZTIME ?= 60s
+FUZZPKG  := ./internal/core/control
+
+.PHONY: build test fuzz cross clean check-version generate check-generated vectors
 
 check-version:
 	@if [ -z "$(strip $(VERSION))" ]; then \
@@ -24,6 +35,41 @@ build: check-version
 test:
 	$(GO) vet ./...
 	$(GO) test -race ./...
+
+# Fuzzes every target of the package; go test takes one at a time. The limit on
+# minimizing is there because the coverage of a server with several goroutines
+# varies: by default, most of the time would go into minimizing in vain.
+fuzz:
+	@set -e; list="$$($(GO) test -list '^Fuzz' $(FUZZPKG))"; \
+	targets="$$(echo "$$list" | grep '^Fuzz')" || { \
+		echo "error: no fuzz targets in $(FUZZPKG)" >&2; \
+		exit 1; \
+	}; \
+	for t in $$targets; do \
+		echo "fuzzing $$t for $(FUZZTIME)"; \
+		$(GO) test -run '^$$' -fuzz "^$$t\$$" -fuzztime $(FUZZTIME) -fuzzminimizetime 10x $(FUZZPKG); \
+	done
+
+generate:
+	$(GO) generate ./...
+
+# Regenerates, then fails if a generated file differs from what is committed
+# (modified, or not committed at all), or if git cannot tell.
+check-generated: generate
+	@status="$$(git status --porcelain -- $(GENERATED))" || { \
+		echo "error: git status failed; check-generated needs a git checkout" >&2; \
+		exit 1; \
+	}; \
+	if [ -n "$$status" ]; then \
+		echo "error: generated files differ from the committed ones; run 'make generate' and commit:" >&2; \
+		echo "$$status" >&2; \
+		exit 1; \
+	fi
+
+# Replaces every signed test vector with ones signed by new throwaway keys.
+# Not part of "generate": the output is random by design.
+vectors:
+	$(GO) run ./internal/tools/genvectors
 
 cross: check-version
 	@mkdir -p dist

@@ -11,10 +11,42 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 )
+
+// The packages that take untrusted device bundle bytes, relative to the
+// module root.
+const (
+	bundlePkg = "internal/core/bundle"
+	trustPkg  = "internal/core/trust"
+)
+
+// statePkg reads and writes the state files.
+const statePkg = "internal/core/state"
+
+// controlPkg holds the control protocol, whose message types genschema
+// renders.
+const controlPkg = "internal/core/control"
+
+// stateImporters are the only packages that may import statePkg: who may
+// write state, and what is derived from its types.
+var stateImporters = []string{
+	"internal/app/daemon", "internal/app/install", "internal/core/update", "internal/tools/genschema", "test/e2e",
+}
+
+// The user-space network stack, which must not ship in the binary.
+const (
+	netstackPkg  = "golang.zx2c4.com/wireguard/tun/netstack"
+	gvisorModule = "gvisor.dev"
+)
+
+// isNetstack reports whether imp belongs to the user-space network stack.
+func isNetstack(imp string) bool {
+	return under(imp, netstackPkg) || under(imp, gvisorModule)
+}
 
 // Violation is a single import that breaks a dependency rule.
 type Violation struct {
@@ -81,7 +113,49 @@ func ModulePath(root string) (string, error) {
 func Check(root, module string) (Report, error) {
 	var rep Report
 	fset := token.NewFileSet()
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	err := walkGoFiles(root, func(p, rel string) error {
+		f, err := parser.ParseFile(fset, p, nil, parser.ImportsOnly|parser.SkipObjectResolution)
+		if err != nil {
+			return fmt.Errorf("parse %s: %w", rel, err)
+		}
+		rep.Files = append(rep.Files, rel)
+		pkgDir := path.Dir(rel)
+		for _, spec := range f.Imports {
+			imp, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				return fmt.Errorf("%s: bad import path %s: %w", rel, spec.Path.Value, err)
+			}
+			name := ""
+			if spec.Name != nil {
+				name = spec.Name.Name
+			}
+			if reason := checkImport(module, rel, imp); reason != "" {
+				rep.Violations = append(rep.Violations, Violation{
+					File: rel, Package: pkgDir, Import: imp, Name: name, Reason: reason,
+				})
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return Report{}, err
+	}
+	sort.Strings(rep.Files)
+	sort.Slice(rep.Violations, func(i, j int) bool {
+		a, b := rep.Violations[i], rep.Violations[j]
+		if a.File != b.File {
+			return a.File < b.File
+		}
+		return a.Import < b.Import
+	})
+	return rep, nil
+}
+
+// walkGoFiles calls fn for every production .go file under root with its
+// path and its slash-separated path relative to root. It applies the skip
+// rules documented on Check.
+func walkGoFiles(root string, fn func(p, rel string) error) error {
+	return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -105,41 +179,8 @@ func Check(root, module string) (Report, error) {
 		if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
 			return nil
 		}
-		f, err := parser.ParseFile(fset, p, nil, parser.ImportsOnly|parser.SkipObjectResolution)
-		if err != nil {
-			return fmt.Errorf("parse %s: %w", rel, err)
-		}
-		rep.Files = append(rep.Files, rel)
-		pkgDir := path.Dir(rel)
-		for _, spec := range f.Imports {
-			imp, err := strconv.Unquote(spec.Path.Value)
-			if err != nil {
-				return fmt.Errorf("%s: bad import path %s: %w", rel, spec.Path.Value, err)
-			}
-			name := ""
-			if spec.Name != nil {
-				name = spec.Name.Name
-			}
-			if reason := checkImport(module, pkgDir, imp); reason != "" {
-				rep.Violations = append(rep.Violations, Violation{
-					File: rel, Package: pkgDir, Import: imp, Name: name, Reason: reason,
-				})
-			}
-		}
-		return nil
+		return fn(p, rel)
 	})
-	if err != nil {
-		return Report{}, err
-	}
-	sort.Strings(rep.Files)
-	sort.Slice(rep.Violations, func(i, j int) bool {
-		a, b := rep.Violations[i], rep.Violations[j]
-		if a.File != b.File {
-			return a.File < b.File
-		}
-		return a.Import < b.Import
-	})
-	return rep, nil
 }
 
 func skipDir(rel, name string) bool {
@@ -158,9 +199,11 @@ func under(rel, dir string) bool {
 	return rel == dir || strings.HasPrefix(rel, dir+"/")
 }
 
-// checkImport returns the reason why package pkgDir (relative to the module
-// root) may not import imp, or "" if the import is allowed.
-func checkImport(module, pkgDir, imp string) string {
+// checkImport returns the reason why file, a non-test file whose path is
+// slash-separated and relative to the module root, may not import imp, or ""
+// if the import is allowed. Most rules depend on the package directory alone.
+func checkImport(module, file, imp string) string {
+	pkgDir := path.Dir(file)
 	internal := imp == module || strings.HasPrefix(imp, module+"/")
 	target := ""
 	if internal {
@@ -193,6 +236,11 @@ func checkImport(module, pkgDir, imp string) string {
 			return "core must not import net/http (downloads go through port.Fetcher)"
 		case !internal && under(imp, "golang.org/x/sys"):
 			return "core must not import golang.org/x/sys (system calls belong in platform adapters)"
+		case std && (imp == "io/fs" || imp == "embed" || imp == "path/filepath") &&
+			(under(pkgDir, bundlePkg) || under(pkgDir, trustPkg)):
+			return "core/bundle and core/trust must not import " + imp + " (bundles and keys are bytes, never paths)"
+		case internal && under(target, "internal/port") && (under(pkgDir, bundlePkg) || under(pkgDir, trustPkg)):
+			return "core/bundle and core/trust must not import internal/port (its file ports read by path)"
 		}
 
 	case under(pkgDir, "internal/port"):
@@ -223,6 +271,26 @@ func checkImport(module, pkgDir, imp string) string {
 		if internal && !under(target, "internal/buildinfo") {
 			return "buildinfo must not import internal packages"
 		}
+
+	case under(pkgDir, "internal/tools/gencodes"):
+		// The generator must keep building whatever a registry change
+		// breaks elsewhere, so it depends on the registry alone.
+		switch {
+		case internal && target != "internal/core/codes":
+			return "gencodes may import only the standard library and internal/core/codes"
+		case !internal && !std:
+			return "gencodes must not import third-party modules"
+		}
+
+	case under(pkgDir, "internal/tools/genschema"):
+		// Only its direct imports are limited: core/bundle and core/control
+		// import other core packages, and those have to build too.
+		switch {
+		case internal && target != bundlePkg && target != statePkg && target != controlPkg:
+			return "genschema may import only the standard library, internal/core/bundle, internal/core/control and internal/core/state"
+		case !internal && !std:
+			return "genschema must not import third-party modules"
+		}
 	}
 
 	// Rules for every package; a layer rule above takes precedence.
@@ -233,8 +301,36 @@ func checkImport(module, pkgDir, imp string) string {
 	case internal && under(target, "internal/platform") &&
 		!under(pkgDir, "internal/app") && !under(pkgDir, "internal/platform"):
 		return "only internal/app may import platform packages"
+	case internal && under(target, statePkg) && !under(pkgDir, statePkg) &&
+		!slices.ContainsFunc(stateImporters, func(dir string) bool { return under(pkgDir, dir) }):
+		return "only app/daemon, app/install, core/update, genschema and test/e2e may import core/state (others go through the control channel)"
+	case isNetstack(imp) && !under(pkgDir, "test/e2e"):
+		return "only tests and test/e2e may import the user-space network stack (it must not ship in the binary)"
+	case isExec(imp) && !isProcRunnerFile(file):
+		return "only internal/platform/<os>/procrunner_<os>.go may import " + imp + " (processes go through ProcRunner)"
 	}
 	return ""
+}
+
+// isExec reports whether imp starts processes the way os/exec does:
+// os/exec itself, or golang.org/x/sys/execabs, which re-exports it.
+func isExec(imp string) bool {
+	return imp == "os/exec" || imp == "golang.org/x/sys/execabs"
+}
+
+// knownOS lists the GOOS values, as go/build knows them.
+var knownOS = []string{
+	"aix", "android", "darwin", "dragonfly", "freebsd", "hurd", "illumos", "ios", "js",
+	"linux", "nacl", "netbsd", "openbsd", "plan9", "solaris", "wasip1", "windows", "zos",
+}
+
+// isProcRunnerFile reports whether file is the ProcRunner adapter of a
+// platform: internal/platform/<os>/procrunner_<os>.go, directly in the
+// directory of its own os, where <os> is a GOOS value.
+func isProcRunnerFile(file string) bool {
+	parts := strings.Split(file, "/")
+	return len(parts) == 4 && parts[0] == "internal" && parts[1] == "platform" &&
+		slices.Contains(knownOS, parts[2]) && parts[3] == "procrunner_"+parts[2]+".go"
 }
 
 // platformRoot returns "internal/platform/<os>" for a directory inside it,

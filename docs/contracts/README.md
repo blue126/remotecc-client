@@ -1,15 +1,81 @@
 # Contracts
 
-External contracts of the remotecc client. The Go types are the single source
-of truth (AD-17); JSON Schemas here are generated from them. A drift check
-will run in CI once CI is added in a later story.
+External contracts of the remotecc client. The Go code is the single source
+of truth (AD-9, AD-17); the files listed under "Generated" are rendered from
+it and must not be edited by hand.
 
-Planned contents (added by later stories):
+## Generated
 
-- `bundle-v3.md` and its generated schema: device bundle manifest v3
+Rendered by `make generate` (`go generate ./...`).
+
+From the result code registry in `internal/core/codes`:
+
+- `result-codes.md`: every result code with its meaning, next step and exit
+  code, plus the exit code categories. The README refers to this table.
+- `tui-copy.md`: the short label and next step the TUI shows for each result
+  code. The TUI reads them from the registry at run time; the table is for
+  reference only.
+- `cli-output.schema.json`: JSON Schema (draft 2020-12) of the single JSON
+  line every CLI subcommand writes to stdout.
+
+From the manifest types in `internal/core/bundle`:
+
+- `bundle-v3.schema.json`: JSON Schema (draft 2020-12) of the device bundle
+  manifest v3.
+
+From the message types, the command table and the constraint table in
+`internal/core/control`:
+
+- `control-v1.schema.json`: JSON Schema (draft 2020-12) of one line of the
+  control protocol between the daemon and its clients: hello, request and
+  response, with the status data and the arguments of every command under
+  `$defs`. The envelope, hello and status data are open; the arguments of a
+  command are closed. Rules a schema cannot express are in its descriptions.
+
+From the state file types and their constraint tables in
+`internal/core/state`:
+
+- `state-v1.schema.json`, `device-v1.schema.json`,
+  `antirollback-v1.schema.json`: JSON Schemas (draft 2020-12) of the three
+  state files in the install directory: the installation state with the
+  registered employee, the device parameters taken from the device bundle,
+  and the anti-rollback record. Every object is open: unknown members are
+  ignored. `antirollback.json` keeps them when it changes; `state.json` keeps
+  them when the route or `auto_check` changes, but install replaces the whole
+  file; install replaces `device.json` as a whole. A file of a higher
+  `schema_version` is read by the fields this version knows but never
+  written. Integers are plain decimal digits; the client treats `1.0` or
+  `1e0` as corrupt. The rules of the device fields and of `issued_at` are those of the
+  manifest. Rules a schema cannot express (byte and numeric limits, the file
+  size, conditions between fields) are in the descriptions.
+
+`go test ./...` fails when one of these files differs from its Go source, and
+`make check-generated` fails when a regenerated file differs from the
+committed one.
+
+## Written by hand
+
+- `bundle-v3.md`: the device bundle v3 contract: outer and inner files,
+  manifest fields and the order of validation.
+- `signing.md`: minisign signature format and key sets, with a worked sample.
+
+## Test vectors
+
+`testdata/bundle-v3/` holds complete signed device bundles with their expected
+result code and first failing layer. `make vectors` replaces the whole set
+with one signed by new throwaway keys; it is not part of `make generate`,
+because its output is random. The device keys inside the zips are for tests
+only; no signing key is ever written.
+
+`testdata/minisign/` holds a message signed with the official `minisign` tool
+and the public key; the client's signature verification is tested against it.
+Its README tells how it was made.
+
+## Planned
+
+Added by later stories:
+
 - `releases.md`: release manifest
-- `signing.md`: minisign format and key sets, with signed test vectors
-- `cli-output.md` and `cli-output.schema.json`: one-line JSON CLI output
 
 Examples use documentation-reserved addresses only. No employee data, Hub
 addresses or credentials belong in this directory.

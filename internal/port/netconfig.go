@@ -11,6 +11,10 @@ type NetConfig interface {
 	// ifname and sets the MTU. It is idempotent.
 	Configure(ifname string, local, peer netip.Addr, route netip.Prefix, mtu int) error
 	// Reset removes everything Configure added for ifname. It is idempotent
-	// and succeeds when nothing is configured.
+	// and succeeds once it has confirmed that this is gone, whether it had to
+	// remove anything or not. That includes an interface that does not exist
+	// any more, and one of the same name that belongs to someone else, which
+	// Reset must not change. It is an error when Reset cannot confirm it or
+	// when something is left.
 	Reset(ifname string) error
 }

@@ -1,0 +1,134 @@
+package daemon
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"syscall"
+	"testing"
+
+	"github.com/blue126/remotecc-client/internal/core/paths"
+	"github.com/blue126/remotecc-client/internal/platform/darwin"
+)
+
+func TestSystemPorts(t *testing.T) {
+	roots := defaultRoots(t)
+	lock, _ := paths.LockFile(roots)
+	d := systemPorts(roots, lock)
+	for name, ok := range map[string]bool{
+		"Lock":      reflect.DeepEqual(d.Lock, darwin.NewInstanceLock(lock.Path)),
+		"FS":        reflect.TypeOf(d.FS) == reflect.TypeFor[*darwin.PrivFS](),
+		"Control":   reflect.TypeOf(d.Control) == reflect.TypeFor[*darwin.ControlListener](),
+		"Peers":     reflect.TypeOf(d.Peers) == reflect.TypeFor[*darwin.PeerCred](),
+		"Clock":     d.Clock == systemClock{},
+		"NetConfig": reflect.TypeOf(d.NetConfig) == reflect.TypeFor[*darwin.Net](),
+		"Resolver":  reflect.TypeOf(d.Resolver) == reflect.TypeFor[*darwin.Resolver](),
+		"OpenTUN":   d.OpenTUN != nil,
+		// Filled in by runOn, or left to their defaults.
+		"Version": d.Version == "", "Roots": d.Roots == paths.Roots{}, "Bind": d.Bind == nil, "Log": d.Log == nil,
+	} {
+		if !ok {
+			t.Errorf("%s: %#v", name, reflect.ValueOf(d).FieldByName(name).Interface())
+		}
+	}
+}
+
+func TestOpenLog(t *testing.T) {
+	data := t.TempDir()
+	f, err := paths.DaemonLog(paths.Roots{Program: data, Data: data})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The modes are 0700 and 0600 under any umask that leaves the owner
+	// alone.
+	w, err := openLog(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := os.Lstat(filepath.Dir(f.Path))
+	file, _ := os.Lstat(f.Path)
+	if dir == nil || !dir.IsDir() || dir.Mode().Perm() != 0o700 || file == nil || file.Mode() != 0o600 || file.Size() != 0 {
+		t.Fatalf("directory %v, file %v", dir, file)
+	}
+	if _, err := w.Write([]byte("one\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Again: it appends, and opening writes nothing.
+	w, err = openLog(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(f.Path); string(got) != "one\n" {
+		t.Errorf("after opening: %q", got)
+	}
+	if _, err := w.Write([]byte("two\n")); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
+	if got, _ := os.ReadFile(f.Path); string(got) != "one\ntwo\n" {
+		t.Errorf("after appending: %q", got)
+	}
+}
+
+func TestOpenLogRefuses(t *testing.T) {
+	for name, tc := range map[string]struct {
+		prepare func(t *testing.T, data string)
+		is      error
+	}{
+		"no data root": {func(t *testing.T, data string) {
+			if err := os.Remove(data); err != nil {
+				t.Fatal(err)
+			}
+		}, fs.ErrNotExist},
+		"directory is a link": {func(t *testing.T, data string) {
+			other := t.TempDir()
+			if err := os.Symlink(other, filepath.Join(data, "logs")); err != nil {
+				t.Fatal(err)
+			}
+		}, syscall.ENOTDIR},
+		"directory is a file": {func(t *testing.T, data string) {
+			if err := os.WriteFile(filepath.Join(data, "logs"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, syscall.ENOTDIR},
+		"file is a link": {func(t *testing.T, data string) {
+			target := filepath.Join(t.TempDir(), "target")
+			if err := os.WriteFile(target, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(data, "logs"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(data, "logs", "daemon.log")); err != nil {
+				t.Fatal(err)
+			}
+		}, syscall.ELOOP},
+		"file is a directory": {func(t *testing.T, data string) {
+			if err := os.MkdirAll(filepath.Join(data, "logs", "daemon.log"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, syscall.EISDIR},
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := filepath.Join(t.TempDir(), "data")
+			if err := os.Mkdir(data, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			tc.prepare(t, data)
+			f, _ := paths.DaemonLog(paths.Roots{Program: data, Data: data})
+			w, err := openLog(f)
+			if err == nil {
+				_ = w.Close()
+			}
+			if !errors.Is(err, tc.is) {
+				t.Errorf("%v, want %v", err, tc.is)
+			}
+		})
+	}
+}

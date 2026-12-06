@@ -1,0 +1,127 @@
+# macOS 手工验收清单
+
+需要真机、root 或重启的验收项。只在隔离的测试 Mac 上做，使用开发构建（`0.0.0-dev`）、测试 Hub 与测试设备包，不用真实设备包或生产密钥。每项记下日期、macOS 版本、构建的提交与结果，命令输出原样保留作为证据。
+
+下文的路径都来自 `internal/core/paths`：
+
+| 名称 | 位置 |
+| --- | --- |
+| 安装目录（程序根与数据根） | `/Library/Application Support/remotecc/` |
+| 服务运行的程序 | `/Library/Application Support/remotecc/current/remotecc daemon` |
+| 服务标签 | `com.github.blue126.remotecc` |
+| plist | `/Library/LaunchDaemons/com.github.blue126.remotecc.plist` |
+| 控制端点 | `/Library/Application Support/remotecc/run/remotecc.sock` |
+| 守护进程日志 | `/Library/Application Support/remotecc/logs/daemon.log` |
+| launchd 接住的标准输出与错误 | `logs/com.github.blue126.remotecc.out.log`、`.err.log` |
+
+以下 shell 片段假定：
+
+```sh
+ROOT="/Library/Application Support/remotecc"
+SOCK="$ROOT/run/remotecc.sock"
+LABEL=com.github.blue126.remotecc
+```
+
+## 一、root 测试
+
+普通用户在仓库根目录编译测试程序，再以 root 运行；`env -i` 保证测试不依赖调用者的环境。
+
+```sh
+go test -c -o darwin.test ./internal/platform/darwin
+```
+
+| 测试 | 命令 | 核对 |
+| --- | --- | --- |
+| 服务注册与拉起（1.9 下 B） | `sudo env -i REMOTECC_ROOT_TESTS=1 ./darwin.test -test.run RootService -test.v` | 以测试标签 `com.github.blue126.remotecc.roottest` 和忽略参数、常驻的替身脚本安装；plist 经 `plutil -lint`，`KeepAlive`、`RunAtLoad` 为真，`ProgramArguments` 为替身与 `daemon`；启动后 `kill -9`，10 s 内出现新 pid；卸载后不留 plist |
+| utun 与路由（1.9 上 A） | `sudo env -i REMOTECC_ROOT_TESTS=1 ./darwin.test -test.run 'RootConfigure|RootMTUChange|RootExplicitRoute|RootKilledHolder' -test.v` | 只新增网关主机路由，默认路由、DNS、其他接口不变；持有者被杀后接口与路由消失 |
+| 控制端点权限（1.9 中 A1/A2） | `sudo env -i REMOTECC_ROOT_TESTS=1 REMOTECC_TEST_EMPLOYEE_UID=<员工 uid> REMOTECC_TEST_OTHER_UID=<另一账号 uid> ./darwin.test -test.run RootControl -test.v` | 员工与 root 可连，另一账号在 `connect` 得 `EACCES`；服务端认出员工 uid 与 root 的 `"0"` |
+
+每个测试都须见到 `--- PASS`，不能是 `--- SKIP`。`RootService` 在 plist 已存在时直接失败，不覆盖；那时先确认没有残留的测试任务（`sudo launchctl list com.github.blue126.remotecc.roottest`），再删掉该 plist。
+
+`RootService` 在第一次 kill 之前先等过 launchd 的 `ThrottleInterval`（10 s）：launchd 距上次启动不足 10 s 时会推迟拉起，长期运行的守护进程不受此影响。
+
+## 二、安装后的守护进程
+
+以下各项要求守护进程已由安装注册并运行（Story 1.13 的 `sudo remotecc install --allow-dev-build <测试设备包>`）；安装角色完成前只能做第一节。
+
+### 1. 被杀后 10 s 内重新可连
+
+```sh
+now() { perl -MTime::HiRes=time -e 'printf "%.3f\n", time'; }
+sudo launchctl list "$LABEL" | grep '"PID"'      # 记下 pid
+sudo -v                                          # 先缓存 sudo 凭据，免得计时中途询问密码
+sudo kill -9 <pid>; start=$(now); ok=
+while [ "$(echo "$(now) - $start < 15" | bc)" = 1 ]; do
+  if printf '{"v":"1.0"}\n{"id":"1","cmd":"status"}\n' | sudo nc -U -w 2 "$SOCK" | grep -q '"code":"OK"'; then ok=1; break; fi
+  sleep 0.2
+done
+echo "ok=${ok:-no} $(echo "$(now) - $start" | bc) s"
+sudo launchctl list "$LABEL" | grep '"PID"'      # 新 pid
+```
+
+- 通过：打印 `ok=1`，秒数（精确到毫秒）不超过 10，且新 pid 与旧 pid 不同。`ok=no` 表示 15 s 内没有重新可连，不通过。
+- 守护进程须已运行超过 10 s 再 kill（见上节的 `ThrottleInterval`）。
+- 同时核对 `daemon.log` 没有 `ALREADY_RUNNING` 一类的启动失败，`run/` 下没有新增的 `.stage-*` 残留。
+
+### 2. 停在登录窗口时已经握手
+
+1. 测试 Mac 关闭自动登录，网络在登录前就可用：用有线网络，或把 Wi-Fi 存进系统钥匙串（System keychain），否则登录前没有网络，此项无从判断。FileVault 开启时，预启动解锁屏不是登录窗口：解锁前 LaunchDaemon 不运行，解锁的账号通常直接登录。此时用 `sudo fdesetup authrestart` 重启以跳过预启动解锁，或在 FileVault 关闭的测试机上做（是否停在登录窗口以实测为准，记入结果）。
+2. 重启，停在登录窗口不少于 3 分钟，记下登录的时刻，然后登录。
+3. 登录后：
+
+```sh
+sysctl kern.boottime                             # 本次开机时刻（本地时间与 Unix 秒）
+sudo grep '"msg":"first_handshake"' "$ROOT/logs/daemon.log" | tail -n 5
+last -1 "$USER"                                  # 本次登录时刻（本地时间，精确到分钟）
+```
+
+- 通过：晚于 `kern.boottime` 的第一条 `first_handshake`（即本次开机后的第一条）的 `time`（UTC）早于登录时刻，且两者相差与在登录窗口停留的时间大致相符。早于开机时刻的条目属于上次开机，不算。
+- 不通过时一并保留 `.err.log` 与 `daemon.log` 的开机后部分。
+
+### 3. 只有 WireGuard 的 UDP
+
+```sh
+pid=$(sudo launchctl list "$LABEL" | sed -n 's/.*"PID" = \([0-9]*\);.*/\1/p')
+if [ -z "$pid" ]; then
+  echo "launchd lists no pid for $LABEL: the daemon is not running"
+else
+  sudo lsof -nP -a -p "$pid" -i                  # 网络 socket
+  sudo lsof -nP -a -p "$pid" -U                  # 本地 socket
+fi
+```
+
+- 没有 pid 时此项不通过，不运行 `lsof`。
+- 通过：`-i` 只列出 UDP（WireGuard 的 socket），没有任何 TCP 或处于 `LISTEN` 的条目；`-U` 只见控制端点及其已接受的连接。
+- 在隧道已建立、且有一个控制连接打开时各看一次。
+
+### 4. 真实 `up` 完成
+
+补上 1.9（下 A）延后的核对：`Deps.OpenTUN` 打开的设备能经同一个 `Deps.NetConfig` 配置。
+
+```sh
+D=$(mktemp -d)
+printf '{"v":"1.0"}\n{"id":"1","cmd":"down"}\n' | sudo nc -U -w 30 "$SOCK"
+netstat -rn -f inet > "$D/routes.before"; scutil --dns > "$D/dns.before"; ifconfig -l | tr ' ' '\n' | sort > "$D/ifaces.before"
+printf '{"v":"1.0"}\n{"id":"2","cmd":"up"}\n'   | sudo nc -U -w 130 "$SOCK"
+printf '{"v":"1.0"}\n{"id":"3","cmd":"status"}\n' | sudo nc -U -w 2 "$SOCK"
+netstat -rn -f inet > "$D/routes.after";  scutil --dns > "$D/dns.after";  ifconfig -l | tr ' ' '\n' | sort > "$D/ifaces.after"
+comm -13 "$D/ifaces.before" "$D/ifaces.after"    # 新出现的接口：应恰好一个 utun
+diff "$D/routes.before" "$D/routes.after"        # 路由变化
+diff "$D/dns.before" "$D/dns.after" && echo "DNS unchanged"
+ifconfig <新 utun>
+```
+
+- 通过：`up` 的响应 `code` 为 `OK`；`status` 的 `tunnel` 为 `up`、`last_handshake` 非空；`comm` 恰好列出一个新 utun，它有设备地址与网关的点对点地址；路由的 `diff` 只多出经该 utun 到网关的一条主机路由（`/32`），没有删除或改动的行，默认路由不变（`down` 后若无关的路由自行变化，重做一次比较）；DNS 的 `diff` 为空并打印 `DNS unchanged`。把 `$D` 下的文件留作证据。
+- `daemon.log` 中不得出现配置阶段的失败（例如设备未打开）；若 `up` 得 `INTERNAL_ERROR`，保留该段日志。
+
+## 三、结果记录
+
+| 项目 | 日期 | macOS | 提交 | 结果 | 证据位置 |
+| --- | --- | --- | --- | --- | --- |
+| 一、RootService | | | | | |
+| 一、utun 与路由 | | | | | |
+| 一、RootControl | | | | | |
+| 二、1 被杀后重新可连 | | | | | |
+| 二、2 登录前握手 | | | | | |
+| 二、3 lsof | | | | | |
+| 二、4 真实 up | | | | | |

@@ -1,7 +1,7 @@
 package fake
 
 import (
-	"errors"
+	"fmt"
 	"sync"
 
 	"github.com/blue126/remotecc-client/internal/port"
@@ -10,10 +10,13 @@ import (
 var _ port.InstanceLock = (*InstanceLock)(nil)
 
 // ErrLocked is returned by InstanceLock.Acquire while the lock is held.
-var ErrLocked = errors.New("fake: instance lock held")
+var ErrLocked = fmt.Errorf("fake: %w", port.ErrInstanceHeld)
 
 // InstanceLock is an in-process lock.
 type InstanceLock struct {
+	// Err, when set, is returned by Acquire. Set it before use.
+	Err error
+
 	mu   sync.Mutex
 	held bool
 }
@@ -22,6 +25,9 @@ type InstanceLock struct {
 func (l *InstanceLock) Acquire() (func(), error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.Err != nil {
+		return nil, l.Err
+	}
 	if l.held {
 		return nil, ErrLocked
 	}

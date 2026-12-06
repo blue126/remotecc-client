@@ -1,6 +1,7 @@
 package fake
 
 import (
+	"context"
 	"sort"
 	"sync"
 	"time"
@@ -15,6 +16,7 @@ type Clock struct {
 	mu     sync.Mutex
 	now    time.Time
 	timers []*Timer
+	added  chan struct{} // closed when a timer is added; nil without waiters
 }
 
 // NewClock returns a clock reading start.
@@ -38,7 +40,34 @@ func (c *Clock) NewTimer(d time.Duration) port.Timer {
 		return t
 	}
 	c.timers = append(c.timers, t)
+	if c.added != nil {
+		close(c.added)
+		c.added = nil
+	}
 	return t
+}
+
+// BlockUntil waits until at least n timers are pending, that is neither
+// fired nor stopped. It returns the error of ctx if that does not happen
+// before ctx is done.
+func (c *Clock) BlockUntil(ctx context.Context, n int) error {
+	for {
+		c.mu.Lock()
+		if len(c.timers) >= n {
+			c.mu.Unlock()
+			return nil
+		}
+		if c.added == nil {
+			c.added = make(chan struct{})
+		}
+		added := c.added
+		c.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-added:
+		}
+	}
 }
 
 // Advance moves the clock forward by d and fires every timer that is due,

@@ -1,0 +1,395 @@
+package e2e
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"runtime"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"golang.zx2c4.com/wireguard/tun"
+
+	"github.com/blue126/remotecc-client/internal/app/daemon"
+	"github.com/blue126/remotecc-client/internal/core/bundle"
+	"github.com/blue126/remotecc-client/internal/core/control"
+	"github.com/blue126/remotecc-client/internal/core/paths"
+	"github.com/blue126/remotecc-client/internal/core/state"
+	"github.com/blue126/remotecc-client/internal/port"
+	"github.com/blue126/remotecc-client/internal/port/fake"
+	"github.com/blue126/remotecc-client/test/e2e/fakehub"
+)
+
+// systemClock is the real time, which WireGuard goes by.
+type systemClock struct{}
+
+type systemTimer struct{ *time.Timer }
+
+func (t systemTimer) C() <-chan time.Time { return t.Timer.C }
+
+func (systemClock) Now() time.Time                      { return time.Now() }
+func (systemClock) NewTimer(d time.Duration) port.Timer { return systemTimer{time.NewTimer(d)} }
+
+// machine is a daemon with a fake Hub.
+type machine struct {
+	t     *testing.T
+	ctx   context.Context
+	hub   *fakehub.Hub
+	fs    *fake.PrivFS
+	files paths.StateFileSet
+	// What the test itself did.
+	reads, writes int
+	lock          *fake.InstanceLock
+	lis           *fake.ControlListener
+	nc            *fake.NetConfig
+
+	mu     sync.Mutex
+	nets   []*fakehub.Net
+	devs   []*breakable
+	opened []time.Time
+
+	cancel context.CancelFunc
+	result chan error
+}
+
+const employeeUID = "501"
+
+func roots() paths.Roots {
+	if runtime.GOOS == "windows" {
+		return paths.Roots{Program: `C:\p`, Data: `D:\d`}
+	}
+	return paths.Roots{Program: "/p", Data: "/d"}
+}
+
+// startDaemon installs a device and starts its daemon.
+func startDaemon(t *testing.T, opts fakehub.Options) *machine {
+	t.Helper()
+	key := fakehub.NewKey(t)
+	opts.Client = key.Public
+	m := newMachine(t, opts)
+	m.install(key)
+	t.Cleanup(m.stop)
+	m.start(nil)
+	return m
+}
+
+// newMachine returns a machine on which nothing is installed.
+func newMachine(t *testing.T, opts fakehub.Options) *machine {
+	t.Helper()
+	m := &machine{
+		t: t, ctx: limit(t), hub: fakehub.Start(t, opts),
+		fs: fake.NewPrivFS(), lock: &fake.InstanceLock{}, lis: &fake.ControlListener{}, nc: &fake.NetConfig{},
+		result: make(chan error, 1),
+	}
+	if m.hub.Endpoint.Port() != bundle.WireGuardPort {
+		t.Fatal("the Hub is at another port")
+	}
+	return m
+}
+
+// start runs the daemon until it listens. edit may change what it depends on.
+func (m *machine) start(edit func(*daemon.Deps)) {
+	m.t.Helper()
+	listening := make(chan struct{})
+	var once sync.Once
+	accept := m.lis.OnAccept
+	m.lis.OnAccept = func() error {
+		once.Do(func() { close(listening) })
+		if accept != nil {
+			return accept()
+		}
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancel = cancel
+	deps := daemon.Deps{
+		Version: "1.2.3", Roots: roots(), Lock: m.lock, FS: m.fs, Control: m.lis,
+		Peers: &fake.PeerCred{ByConn: fake.PeerOf}, Clock: systemClock{}, NetConfig: m.nc,
+		Resolver: &fake.Resolver{}, OpenTUN: m.open, Bind: m.hub.ClientBind,
+	}
+	if edit != nil {
+		edit(&deps)
+	}
+	go func() { m.result <- daemon.Run(ctx, deps) }()
+	select {
+	case <-listening:
+	case <-m.ctx.Done():
+		m.t.Fatal("the daemon does not listen")
+	}
+}
+
+func (m *machine) install(key fakehub.Key) {
+	m.t.Helper()
+	m.installBundle(&bundle.Bundle{
+		DeviceID: "demo", VMHostname: "oci-hub-vm1", IssuedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		Root: bundle.RootPart{
+			WGKeyFile:     bundle.NewSecret(key.File()),
+			HubPublicKey:  m.hub.Key.Public,
+			DeviceAddress: netip.PrefixFrom(fakehub.DeviceAddress, 32),
+			Gateway:       fakehub.Gateway,
+			Endpoints:     []bundle.Endpoint{{Name: "main", Host: m.hub.Endpoint.Addr().String()}},
+			MTU:           bundle.DefaultMTU,
+		},
+	})
+}
+
+func (m *machine) installBundle(b *bundle.Bundle) {
+	m.t.Helper()
+	check := func(err error) {
+		m.t.Helper()
+		if err != nil {
+			m.t.Fatal(err)
+		}
+	}
+	var err error
+	m.files, err = paths.StateFiles(roots())
+	check(err)
+	check(m.fs.MkdirAll(roots().Data, 0o755))
+	store, err := state.New(m.fs, roots())
+	check(err)
+	p, err := store.PrepareInstall(b, state.State{
+		Route: "main", Employee: state.Employee{Kind: port.IdentityUID, Value: employeeUID},
+		EmployeeStateDir: "/Users/e/EmployeeWorkspace/remotecc/demo",
+	})
+	check(err)
+	check(p.Commit())
+	check(m.fs.WriteFileAtomic(m.files.WGKey.Path, b.Root.WGKeyFile.Reveal(), m.files.WGKey.Mode))
+	m.reads, m.writes = len(m.fs.Reads()), len(m.fs.Writes())
+}
+
+func (m *machine) open(mtu int) (tun.Device, error) {
+	n, err := fakehub.CreateNet(mtu, fakehub.DeviceAddress)
+	if err != nil {
+		return nil, err
+	}
+	d := &breakable{Net: n}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.nets, m.devs, m.opened = append(m.nets, n), append(m.devs, d), append(m.opened, time.Now())
+	return d, nil
+}
+
+// breakable is an interface that can fail by itself.
+type breakable struct {
+	*fakehub.Net
+	broken atomic.Bool
+	closes atomic.Int64
+}
+
+func (d *breakable) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
+	n, err := d.Net.Read(bufs, sizes, offset)
+	if d.broken.Load() {
+		return 0, os.ErrInvalid
+	}
+	return n, err
+}
+
+func (d *breakable) Close() error {
+	d.closes.Add(1)
+	return d.Net.Close()
+}
+
+// breakDown makes Read fail, which a packet wakes.
+func (d *breakable) breakDown(t *testing.T) {
+	t.Helper()
+	d.broken.Store(true)
+	c, err := d.DialUDPAddrPort(netip.AddrPort{}, netip.AddrPortFrom(fakehub.Gateway, fakehub.ServicePort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Close()
+}
+
+// interfaces returns all interfaces and when they were opened.
+func (m *machine) interfaces() ([]*breakable, []time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.devs), slices.Clone(m.opened)
+}
+
+// current is the latest interface.
+func (m *machine) current() *fakehub.Net {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.nets[len(m.nets)-1]
+}
+
+// stop stops the daemon and checks what is left.
+func (m *machine) stop() {
+	m.settle()
+	m.cancel()
+	if err := fakehub.Within(m.t, "Run", func() error { return <-m.result }); err != nil {
+		m.t.Errorf("Run: %v", err)
+	}
+	if m.lock.Held() || !m.lis.Closed() || len(m.nc.Interfaces) != 0 || m.nc.Resets != len(m.nets) {
+		m.t.Errorf("lock held: %v, listener closed: %v, %d resets of %d interfaces, left %v",
+			m.lock.Held(), m.lis.Closed(), m.nc.Resets, len(m.nets), m.nc.Interfaces)
+	}
+	if n := len(m.fs.Writes()); n != m.writes {
+		m.t.Errorf("the daemon wrote %d times", n-m.writes)
+	}
+}
+
+// settle waits until no traffic is in flight, as closing the stack requires.
+func (m *machine) settle() {
+	m.mu.Lock()
+	nets := slices.Clone(m.nets)
+	m.mu.Unlock()
+	for _, n := range nets {
+		n.MustSettle(m.t)
+	}
+}
+
+// do sends a command and returns the code and the data of the answer.
+func (m *machine) do(cmd string) (string, control.StatusData) {
+	m.t.Helper()
+	c, _, err := m.lis.Dial(m.ctx, port.Identity{Kind: port.IdentityUID, Value: employeeUID})
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(30 * time.Second))
+	r := bufio.NewReader(c)
+	if got := m.exchange(c, r, `{"v":"1.0"}`); got != `{"v":"1.0"}`+"\n" {
+		m.t.Fatalf("handshake: %s", got)
+	}
+	var resp control.Response
+	answer := m.exchange(c, r, fmt.Sprintf(`{"id":"1","cmd":%q}`, cmd))
+	if err := json.Unmarshal([]byte(answer), &resp); err != nil {
+		m.t.Fatal(err)
+	}
+	var data control.StatusData
+	if err := json.Unmarshal(resp.Data, &data); err != nil {
+		m.t.Fatal(err)
+	}
+	return string(resp.Code), data
+}
+
+func (m *machine) exchange(c net.Conn, r *bufio.Reader, line string) string {
+	m.t.Helper()
+	if _, err := io.WriteString(c, line+"\n"); err != nil {
+		m.t.Fatal(err)
+	}
+	answer, err := r.ReadString('\n')
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	return answer
+}
+
+func (m *machine) want(cmd, code string) {
+	m.t.Helper()
+	if got, _ := m.do(cmd); got != code {
+		m.t.Fatalf("%s: %s, want %s", cmd, got, code)
+	}
+}
+
+// connected checks a tunnel after a successful up.
+func (m *machine) connected(since time.Time) {
+	m.t.Helper()
+	code, s := m.do("status")
+	if code != "OK" || s.Tunnel != control.TunnelStateUp || s.DeviceID == nil || *s.DeviceID != "demo" ||
+		s.Route == nil || *s.Route != "main" || s.LastHandshake == nil {
+		m.t.Fatalf("status %s, %+v", code, s)
+	}
+	at, err := time.Parse(time.RFC3339, *s.LastHandshake)
+	if err != nil || at.Before(since.Truncate(time.Second)) || at.After(time.Now()) {
+		m.t.Errorf("handshake at %s, since %v", *s.LastHandshake, since)
+	}
+	want := fake.NetConfigEntry{
+		Local: fakehub.DeviceAddress, Peer: fakehub.Gateway,
+		Route: netip.PrefixFrom(fakehub.Gateway, 32), MTU: bundle.DefaultMTU,
+	}
+	if got := m.nc.Interfaces["go"]; len(m.nc.Interfaces) != 1 || got != want {
+		m.t.Errorf("configured %+v", m.nc.Interfaces)
+	}
+	answer, err := fakehub.Ask(m.ctx, m.current(), "udp", fakehub.Gateway, "through the tunnel")
+	if err != nil || answer != fakehub.Reply("through the tunnel") {
+		m.t.Errorf("answer %q, %v", answer, err)
+	}
+}
+
+// TestDaemon connects, disconnects and connects again by control commands.
+func TestDaemon(t *testing.T) {
+	begin := time.Now()
+	m := startDaemon(t, fakehub.Options{})
+	m.want("up", "OK")
+	m.connected(begin)
+
+	m.settle()
+	m.want("down", "OK")
+	if _, s := m.do("status"); s.Tunnel != control.TunnelStateDown || s.Route != nil || s.LastHandshake != nil {
+		t.Errorf("status %+v", s)
+	}
+	if len(m.nc.Interfaces) != 0 || m.nc.Resets != 1 {
+		t.Errorf("%d resets, left %v", m.nc.Resets, m.nc.Interfaces)
+	}
+	if err := m.hub.ClientBind().Send(nil, nil); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("the bind is open: %v", err)
+	}
+
+	again := time.Now()
+	m.want("up", "OK")
+	m.connected(again)
+	if len(m.nets) != 2 {
+		t.Errorf("%d interfaces", len(m.nets))
+	}
+
+	allowed := []string{m.files.State.Path, m.files.Device.Path, m.files.WGKey.Path}
+	for _, r := range m.fs.Reads()[m.reads:] {
+		if r.Op != "ReadFile" || !slices.Contains(allowed, r.Path) {
+			t.Errorf("%s of %s", r.Op, r.Path)
+		}
+	}
+}
+
+// TestDaemonLosesTheDevice has an interface that fails by itself, with the
+// real tunnel on it.
+func TestDaemonLosesTheDevice(t *testing.T) {
+	m := startDaemon(t, fakehub.Options{})
+	m.want("up", "OK")
+	m.settle()
+	lost := time.Now()
+	devs, _ := m.interfaces()
+	devs[0].breakDown(t)
+	eventually(t, m.ctx, "a new interface", func() bool {
+		devs, _ = m.interfaces()
+		return len(devs) == 2
+	})
+	_, opened := m.interfaces()
+	if d := opened[1].Sub(lost); d < 5*time.Second {
+		t.Errorf("opened again after %v", d)
+	}
+	if n := devs[0].closes.Load(); n != 1 {
+		t.Errorf("closed %d times", n)
+	}
+	// A handshake is not there before the interface, so this is a new one.
+	m.want("up", "OK")
+	if m.nc.Resets != 1 {
+		t.Errorf("%d resets", m.nc.Resets)
+	}
+	m.connected(lost)
+}
+
+// TestDaemonWithSilentHub is connected, but nobody answers.
+func TestDaemonWithSilentHub(t *testing.T) {
+	m := startDaemon(t, fakehub.Options{DropResponses: true})
+	if err := m.hub.WaitTraffic(m.ctx, func(tr fakehub.Traffic) bool { return tr.HubResponses > 0 }); err != nil {
+		t.Fatal(err)
+	}
+	if code, s := m.do("status"); code != "OK" || s.Tunnel != control.TunnelStateUp || s.LastHandshake != nil {
+		t.Errorf("status %s, %+v", code, s)
+	}
+}

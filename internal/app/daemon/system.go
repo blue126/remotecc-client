@@ -1,0 +1,78 @@
+package daemon
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"time"
+
+	"github.com/blue126/remotecc-client/internal/core/codes"
+	"github.com/blue126/remotecc-client/internal/core/paths"
+	"github.com/blue126/remotecc-client/internal/port"
+)
+
+// host is what the daemon role takes from the operating system. System
+// fills it with the adapters of the system; tests fill it with fakes.
+type host struct {
+	// euid returns the effective user ID of this process.
+	euid func() int
+	// ports returns Deps with every port set, the clock included, for the
+	// roots and the instance lock file. It touches no file.
+	ports func(roots paths.Roots, lock paths.File) Deps
+	// openLog opens the log file for appending, and creates it and its
+	// directory if needed. It writes nothing into the file.
+	openLog func(f paths.File) (io.WriteCloser, error)
+	// run is Run.
+	run func(ctx context.Context, deps Deps) error
+}
+
+// runOn is System over h. Nothing in it depends on the environment: the
+// directories are the constants of paths.DefaultRoots.
+func runOn(ctx context.Context, version string, h host) error {
+	if h.euid() != 0 {
+		return failed("the daemon needs root", codes.NeedsAdmin, nil)
+	}
+	roots, ok := paths.DefaultRoots()
+	if !ok {
+		return unsupported()
+	}
+	lock, err := paths.LockFile(roots)
+	if err != nil {
+		return failed("invalid directories", codes.InternalError, err)
+	}
+	logFile, err := paths.DaemonLog(roots)
+	if err != nil {
+		return failed("invalid directories", codes.InternalError, err)
+	}
+	deps := h.ports(roots, lock)
+	deps.Version = version
+	deps.Roots = roots
+	// Opening the log writes nothing, so that an instance that finds the
+	// lock taken leaves no trace in it.
+	w, err := h.openLog(logFile)
+	if err != nil {
+		return failed("cannot open the log", codes.InternalError, err)
+	}
+	defer w.Close()
+	deps.Log = slog.New(slog.NewJSONHandler(w, nil))
+	return h.run(ctx, deps)
+}
+
+// unsupported is what System returns where the daemon has no adapters.
+func unsupported() error {
+	return failed("unsupported operating system", codes.UnsupportedEnvironment, nil)
+}
+
+// systemClock is the port.Clock of package time.
+type systemClock struct{}
+
+var _ port.Clock = systemClock{}
+
+func (systemClock) Now() time.Time { return time.Now() }
+
+func (systemClock) NewTimer(d time.Duration) port.Timer { return systemTimer{time.NewTimer(d)} }
+
+type systemTimer struct{ t *time.Timer }
+
+func (t systemTimer) C() <-chan time.Time { return t.t.C }
+func (t systemTimer) Stop() bool          { return t.t.Stop() }

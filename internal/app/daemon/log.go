@@ -1,0 +1,343 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"log/slog"
+	"net"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/blue126/remotecc-client/internal/core/control"
+	"github.com/blue126/remotecc-client/internal/core/state"
+	"github.com/blue126/remotecc-client/internal/core/tunnel"
+	"github.com/blue126/remotecc-client/internal/port"
+)
+
+// logWindow is the time within which a line is written once. [ASSUMPTION]
+const logWindow = time.Minute
+
+// Messages of the log, besides the events of core/tunnel. These and the
+// reasons are all the text that is ever written.
+const (
+	msgStarted       = "daemon_started"
+	msgStartFailed   = "daemon_start_failed"
+	msgStopped       = "daemon_stopped"
+	msgTarget        = "target_changed"
+	msgTunnelUp      = "tunnel_up"
+	msgTunnelDown    = "tunnel_down"
+	msgHandshake     = "first_handshake"
+	msgConnectFailed = "connect_failed"
+	msgCleanupFailed = "cleanup_failed"
+	msgPeer          = "control_peer_refused"
+	msgAccept        = "control_accept_failed"
+	msgControl       = "control_failed"
+	msgCommand       = "command_failed"
+)
+
+// Reasons.
+const (
+	// Of msgStartFailed, along with those of fileReason.
+	reasonLock     = "lock"
+	reasonRoots    = "directories"
+	reasonServer   = "control_setup"
+	reasonEndpoint = "endpoint_cleanup"
+	reasonListen   = "endpoint_listen"
+	// Of msgStopped.
+	reasonRequested = "requested"
+	reasonControl   = "control_failed"
+	reasonCleanup   = "cleanup_failed"
+	// Of msgTarget.
+	reasonConnect    = "connect"
+	reasonDisconnect = "disconnect"
+	// Of msgTunnelDown, along with reasonDisconnect.
+	reasonDeviceLost = "device_lost"
+	reasonStopping   = "stopping"
+	// Of msgConnectFailed, along with those of fileReason and upReasons.
+	reasonResolve     = "resolve"
+	reasonNoAddress   = "no_usable_address"
+	reasonInside      = "endpoint_inside_tunnel"
+	reasonKeyRead     = "key_unreadable"
+	reasonKeyInvalid  = "key_invalid"
+	reasonKeyMismatch = "key_mismatch"
+	reasonDevice      = "device_corrupt"
+	reasonOpen        = "interface_open"
+	reasonPending     = "cleanup_pending"
+	// Of msgCleanupFailed.
+	reasonClose = "close"
+	reasonReset = "reset"
+	// Of msgPeer.
+	reasonIdentify   = "identify_failed"
+	reasonNotAllowed = "not_allowed"
+	// Of msgCommand.
+	reasonError  = "error"
+	reasonPanic  = "panic"
+	reasonResult = "result"
+)
+
+// cause is what may be logged about an error: a fixed name, or nothing.
+type cause struct {
+	name  string
+	errno syscall.Errno // counts if numbered
+	// numbered reports whether there is an errno.
+	numbered bool
+}
+
+// Names of causes that no other error has.
+var (
+	dnsNotFound = cause{name: "dns_not_found"}
+	dnsTimeout  = cause{name: "dns_timeout"}
+)
+
+// sentinels are the errors that have a name, in the order in which they are
+// looked for.
+var sentinels = []struct {
+	err  error
+	name string
+}{
+	{fs.ErrInvalid, "invalid"},
+	{fs.ErrPermission, "permission_denied"},
+	{fs.ErrExist, "already_exists"},
+	{fs.ErrNotExist, "not_found"},
+	{fs.ErrClosed, "closed"},
+	{context.Canceled, "canceled"},
+	{context.DeadlineExceeded, "deadline_exceeded"},
+	{net.ErrClosed, "connection_closed"},
+}
+
+// causeOf returns the cause of an error. It takes nothing from the error but
+// what it knows itself.
+func causeOf(err error) cause {
+	if err == nil {
+		return cause{}
+	}
+	var c cause
+	known := port.Cause(err)
+	if known == nil {
+		known = err // it may still match one that only this package knows
+	}
+	if errno, ok := known.(syscall.Errno); ok {
+		c = cause{name: "system_error", errno: errno, numbered: true}
+	}
+	for _, s := range sentinels {
+		if errors.Is(known, s.err) {
+			c.name = s.name
+			break
+		}
+	}
+	return c
+}
+
+// resolveCause is causeOf for an error of a resolver.
+func resolveCause(err error) cause {
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		switch {
+		case dns.IsNotFound:
+			return dnsNotFound
+		case dns.IsTimeout:
+			return dnsTimeout
+		}
+	}
+	return causeOf(err)
+}
+
+// fileReason is the reason for an error of core/state with the file called
+// name.
+func fileReason(name string, err error) string {
+	switch {
+	case errors.Is(err, state.ErrNotInstalled):
+		return name + "_missing"
+	case errors.Is(err, state.ErrCorrupt):
+		return name + "_corrupt"
+	case errors.Is(err, state.ErrRead):
+		return name + "_unreadable"
+	}
+	return name + "_failed"
+}
+
+// upReasons are the reasons for the errors of tunnel.Up.
+var upReasons = []struct {
+	err    error
+	reason string
+}{
+	{tunnel.ErrConfig, "tunnel_config"},
+	{tunnel.ErrInterface, "interface_name"},
+	{tunnel.ErrConfigure, "interface_configure"},
+	{tunnel.ErrMTU, "interface_mtu"},
+	{tunnel.ErrSetup, "wireguard_setup"},
+	{tunnel.ErrStart, "wireguard_start"},
+	{tunnel.ErrDeviceLost, "wireguard_lost"},
+}
+
+func upReason(err error) string {
+	for _, r := range upReasons {
+		if errors.Is(err, r.err) {
+			return r.reason
+		}
+	}
+	return "tunnel_failed"
+}
+
+// splitUp takes an error of tunnel.Up apart: the failure itself, and that of
+// the cleanup after it, if any. Each has a cause of its own.
+func splitUp(err error) (stage error, left *tunnel.CleanupError) {
+	stage = err
+	if !errors.As(err, &left) {
+		return stage, nil
+	}
+	if all, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, e := range all.Unwrap() {
+			var c *tunnel.CleanupError
+			if !errors.As(e, &c) {
+				return e, left
+			}
+		}
+	}
+	return stage, left
+}
+
+// logger writes the log of one run. Lines of the same message and reason are
+// written once per logWindow; the next one after it says how many were not.
+// Changes of the target and the tunnel, and first handshakes, are not limited:
+// the last one in the log has to be the state.
+// The fields are behind mu, which is held while a line is written: lines
+// come in order, and none after close. Whoever writes a line may hold other
+// locks, so a handler must not call back into the daemon.
+type logger struct {
+	handler slog.Handler
+	clock   port.Clock
+
+	mu     sync.Mutex
+	closed bool
+	lines  map[line]*window
+}
+
+type line struct{ msg, reason string }
+
+// window is what the limit knows about a line.
+type window struct {
+	written    time.Time
+	suppressed int
+}
+
+func newLogger(l *slog.Logger, clock port.Clock) *logger {
+	h := slog.Handler(slog.DiscardHandler)
+	if l != nil {
+		h = l.Handler()
+	}
+	return &logger{handler: h, clock: clock, lines: map[line]*window{}}
+}
+
+// close ends the log. Goroutines of wireguard-go can outlive their device.
+func (l *logger) close() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.closed = true
+}
+
+// log writes a line unless it is suppressed. Every string in it must be one
+// of a fixed set, or a valid account ID.
+func (l *logger) log(level slog.Level, msg, reason string, attrs ...slog.Attr) {
+	l.write(level, msg, reason, true, attrs)
+}
+
+// write writes a line. A line that is not limited is always written, and
+// does not count for the limit.
+func (l *logger) write(level slog.Level, msg, reason string, limited bool, attrs []slog.Attr) {
+	ctx := context.Background()
+	if !l.handler.Enabled(ctx, level) {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		return
+	}
+	now := l.clock.Now()
+	r := slog.NewRecord(now.UTC(), level, msg, 0)
+	if reason != "" {
+		r.AddAttrs(slog.String("reason", reason))
+	}
+	r.AddAttrs(attrs...)
+	if limited {
+		key := line{msg, reason}
+		w := l.lines[key]
+		if w == nil {
+			w = &window{}
+			l.lines[key] = w
+		} else if age := now.Sub(w.written); 0 <= age && age < logWindow {
+			w.suppressed++
+			return
+		}
+		if w.suppressed > 0 {
+			r.AddAttrs(slog.Int("suppressed", w.suppressed))
+		}
+		*w = window{written: now}
+	}
+	_ = l.handler.Handle(ctx, r) // there is nowhere to report it
+}
+
+func (l *logger) info(msg, reason string) { l.log(slog.LevelInfo, msg, reason) }
+
+// failed writes a line about a failure.
+func (l *logger) failed(level slog.Level, msg, reason string, c cause) {
+	var attrs []slog.Attr
+	if c.name != "" {
+		attrs = append(attrs, slog.String("cause", c.name))
+	}
+	if c.numbered {
+		attrs = append(attrs, slog.Uint64("errno", uint64(c.errno)))
+	}
+	l.log(level, msg, reason, attrs...)
+}
+
+// cleanup writes the line about a failed cleanup.
+func (l *logger) cleanup(reason string, err error) {
+	l.failed(slog.LevelError, msgCleanupFailed, reason, causeOf(err))
+}
+
+// change writes the line about a change of the target or the tunnel.
+func (l *logger) change(msg, reason string) { l.write(slog.LevelInfo, msg, reason, false, nil) }
+
+// handshake writes the line about the first handshake of a tunnel.
+func (l *logger) handshake(at time.Time) {
+	l.write(slog.LevelInfo, msgHandshake, "", false, []slog.Attr{slog.Time("handshake_at", at.UTC())})
+}
+
+// wireGuard is a tunnel.Config.Event.
+func (l *logger) wireGuard(e tunnel.Event) { l.log(slog.LevelWarn, string(e), "") }
+
+// control is a control.Config.Report.
+func (l *logger) control(e control.Event) {
+	command := func(reason string) {
+		var attrs []slog.Attr
+		if e.Command != "" {
+			attrs = append(attrs, slog.String("command", e.Command))
+		}
+		l.log(slog.LevelError, msgCommand, reason, attrs...)
+	}
+	switch e.Kind {
+	case control.EventIdentifyFailed:
+		l.failed(slog.LevelWarn, msgPeer, reasonIdentify, causeOf(e.Err))
+	case control.EventPeerRefused:
+		var attrs []slog.Attr
+		switch e.Peer.Kind {
+		case port.IdentityUID:
+			attrs = append(attrs, slog.String("uid", e.Peer.Value))
+		case port.IdentitySID:
+			attrs = append(attrs, slog.String("sid", e.Peer.Value))
+		}
+		l.log(slog.LevelWarn, msgPeer, reasonNotAllowed, attrs...)
+	case control.EventAcceptFailed:
+		l.failed(slog.LevelWarn, msgAccept, "", causeOf(e.Err))
+	case control.EventHandlerFailed:
+		command(reasonError)
+	case control.EventHandlerPanicked:
+		command(reasonPanic)
+	case control.EventResultRejected:
+		command(reasonResult)
+	}
+}

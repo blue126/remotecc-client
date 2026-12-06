@@ -3,14 +3,22 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/blue126/remotecc-client/internal/app/cli"
 	"github.com/blue126/remotecc-client/internal/buildinfo"
 )
+
+// run invokes the CLI exactly as main does, with captured output.
+func run(args []string, stdout, stderr *bytes.Buffer) int {
+	return cli.Main(args, stdout, stderr, newDeps())
+}
 
 // singleJSONLine asserts out is exactly one newline-terminated JSON object
 // and returns it decoded.
@@ -39,8 +47,9 @@ func TestVersionDefault(t *testing.T) {
 	if stdout.String() != want {
 		t.Fatalf("stdout = %q, want %q", stdout.String(), want)
 	}
-	if stderr.Len() != 0 {
-		t.Errorf("stderr = %q, want empty", stderr.String())
+	// Human-readable text goes to stderr only.
+	if !strings.Contains(stderr.String(), "OK") || strings.Contains(stderr.String(), "{") {
+		t.Errorf("stderr = %q, want the explanation of OK and no JSON", stderr.String())
 	}
 }
 
@@ -62,6 +71,25 @@ func TestInvalidArguments(t *testing.T) {
 				t.Errorf("stdout = %q", stdout.String())
 			}
 			if !strings.Contains(stderr.String(), "usage: remotecc") {
+				t.Errorf("stderr lacks usage: %q", stderr.String())
+			}
+		})
+	}
+}
+
+func TestHelp(t *testing.T) {
+	for _, arg := range []string{"help", "--help", "-h"} {
+		t.Run(arg, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run([]string{arg}, &stdout, &stderr)
+			if code != 0 {
+				t.Errorf("exit code = %d, want 0", code)
+			}
+			const want = `{"schema_version":1,"code":"OK"}` + "\n"
+			if stdout.String() != want {
+				t.Errorf("stdout = %q, want %q", stdout.String(), want)
+			}
+			if !strings.Contains(stderr.String(), "usage: remotecc") || !strings.Contains(stderr.String(), "version") {
 				t.Errorf("stderr lacks usage: %q", stderr.String())
 			}
 		})
@@ -100,17 +128,59 @@ func TestVersionInjectedByLdflags(t *testing.T) {
 		t.Errorf("stdout = %q", stdout.String())
 	}
 
-	// The unknown-command path through the real binary: exit code 2.
+	// Paths that end in a non-zero exit code or need no arguments, through
+	// the real binary.
+	for _, tc := range []struct {
+		args     []string
+		wantExit int
+		wantCode string
+	}{
+		{[]string{"nope"}, 2, "INVALID_ARGUMENT"},
+		{nil, 2, "INVALID_ARGUMENT"},
+		{[]string{"--help"}, 0, "OK"},
+	} {
+		stdout.Reset()
+		stderr.Reset()
+		cmd = exec.Command(bin, tc.args...)
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		exit := 0
+		if err := cmd.Run(); err != nil {
+			exitErr, ok := err.(*exec.ExitError)
+			if !ok {
+				t.Fatalf("run %v: %v", tc.args, err)
+			}
+			exit = exitErr.ExitCode()
+		}
+		if exit != tc.wantExit {
+			t.Errorf("run %v: exit code = %d, want %d", tc.args, exit, tc.wantExit)
+		}
+		if m := singleJSONLine(t, stdout.String()); m["code"] != tc.wantCode {
+			t.Errorf("run %v: stdout = %q", tc.args, stdout.String())
+		}
+		if !strings.Contains(stderr.String(), "usage: remotecc") {
+			t.Errorf("run %v: stderr lacks usage: %q", tc.args, stderr.String())
+		}
+	}
+
+	// The daemon role refuses at once: tests do not run as root, and other
+	// systems have no adapters.
+	if runtime.GOOS == "darwin" && os.Geteuid() == 0 {
+		t.Skip("would start the daemon as root")
+	}
+	want := "UNSUPPORTED_ENVIRONMENT"
+	if runtime.GOOS == "darwin" {
+		want = "NEEDS_ADMIN"
+	}
 	stdout.Reset()
 	stderr.Reset()
-	cmd = exec.Command(bin, "nope")
+	cmd = exec.Command(bin, "daemon")
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
-	exitErr, ok := err.(*exec.ExitError)
-	if !ok || exitErr.ExitCode() != 2 {
-		t.Fatalf("run nope: err = %v, want exit code 2", err)
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 3 {
+		t.Errorf("run daemon: %v", err)
 	}
-	if m := singleJSONLine(t, stdout.String()); m["code"] != "INVALID_ARGUMENT" {
-		t.Errorf("stdout = %q", stdout.String())
+	if m := singleJSONLine(t, stdout.String()); m["code"] != want {
+		t.Errorf("run daemon: stdout = %q, want %s", stdout.String(), want)
 	}
 }

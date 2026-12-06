@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"net/netip"
+	"reflect"
 	"testing"
 	"time"
 
@@ -70,6 +71,66 @@ func TestClockTimersReceiveOwnDeadline(t *testing.T) {
 	}
 }
 
+func TestClockBlockUntil(t *testing.T) {
+	c := NewClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	limit, cancelLimit := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelLimit()
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if err := c.BlockUntil(cancelled, 0); err != nil {
+		t.Errorf("no timer wanted: %v", err)
+	}
+	if err := c.BlockUntil(cancelled, 1); !errors.Is(err, context.Canceled) {
+		t.Errorf("no timer, cancelled: %v", err)
+	}
+
+	// Two waiters, one timer each time: the first is released after the
+	// first timer, the second only after the second.
+	results := make([]chan error, 2)
+	for i := range results {
+		results[i] = make(chan error, 1)
+		go func() { results[i] <- c.BlockUntil(limit, i+1) }()
+	}
+	first := c.NewTimer(time.Second)
+	if err := <-results[0]; err != nil {
+		t.Fatalf("one timer: %v", err)
+	}
+	select {
+	case err := <-results[1]:
+		t.Fatalf("released with one of two timers: %v", err)
+	default:
+	}
+	second := c.NewTimer(time.Minute)
+	if err := <-results[1]; err != nil {
+		t.Fatalf("two timers: %v", err)
+	}
+
+	// Timers that fired, were stopped, or fired at once do not count.
+	c.Advance(time.Second)
+	<-first.C()
+	if err := c.BlockUntil(cancelled, 2); !errors.Is(err, context.Canceled) {
+		t.Errorf("a fired timer counts: %v", err)
+	}
+	if err := c.BlockUntil(cancelled, 1); err != nil {
+		t.Errorf("the pending timer does not count: %v", err)
+	}
+	second.Stop()
+	c.NewTimer(0)
+	if err := c.BlockUntil(cancelled, 1); !errors.Is(err, context.Canceled) {
+		t.Errorf("a stopped or expired timer counts: %v", err)
+	}
+
+	// A waiter can be cancelled while it waits.
+	ctx, stop := context.WithCancel(context.Background())
+	waiting := make(chan error, 1)
+	go func() { waiting <- c.BlockUntil(ctx, 1) }()
+	stop()
+	if err := <-waiting; !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled while waiting: %v", err)
+	}
+}
+
 func TestCancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -109,6 +170,21 @@ func TestProcRunnerRejectsRelativePath(t *testing.T) {
 	}
 	if len(p.Calls) != 0 {
 		t.Fatalf("rejected command was recorded")
+	}
+}
+
+func TestProcRunnerRejectsEnvNUL(t *testing.T) {
+	var p ProcRunner
+	_, err := p.Run(context.Background(), port.Cmd{Path: "/bin/true", Env: []string{"A=1", "B=x\x00y"}})
+	if err != port.ErrEnvNUL {
+		t.Fatalf("err = %v, want ErrEnvNUL", err)
+	}
+	if len(p.Calls) != 0 {
+		t.Fatalf("rejected command was recorded")
+	}
+	// The path is checked first.
+	if _, err := p.Run(context.Background(), port.Cmd{Path: "true", Env: []string{"\x00"}}); !errors.Is(err, port.ErrRelativePath) {
+		t.Fatalf("err = %v, want ErrRelativePath", err)
 	}
 }
 
@@ -172,13 +248,78 @@ func TestInstanceLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.Acquire(); !errors.Is(err, ErrLocked) {
+	if _, err := l.Acquire(); !errors.Is(err, ErrLocked) || !errors.Is(err, port.ErrInstanceHeld) {
 		t.Fatalf("second Acquire: %v", err)
 	}
 	release()
 	release()
 	if l.Held() {
 		t.Fatal("lock still held after release")
+	}
+	l.Err = errors.New("no")
+	if _, err := l.Acquire(); err != l.Err || l.Held() {
+		t.Errorf("Acquire with Err: %v, held %v", err, l.Held())
+	}
+}
+
+func TestResolverLookups(t *testing.T) {
+	addr := netip.MustParseAddr("192.0.2.1")
+	r := Resolver{Hosts: map[string][]netip.Addr{"h": {addr}}}
+	if got, err := r.LookupIP(context.Background(), "h"); err != nil || len(got) != 1 || got[0] != addr {
+		t.Errorf("%v, %v", got, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	entered := make(chan struct{})
+	r.OnLookup = func(ctx context.Context, _ string) error {
+		close(entered)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	result := make(chan error, 1)
+	go func() { _, err := r.LookupIP(ctx, "other"); result <- err }()
+	<-entered
+	cancel()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled: %v", err)
+	}
+	if got := r.Lookups(); !reflect.DeepEqual(got, []string{"h", "other"}) {
+		t.Errorf("lookups %q", got)
+	}
+}
+
+func TestNetConfigReset(t *testing.T) {
+	a := netip.MustParseAddr("192.0.2.1")
+	var n NetConfig
+	configure := func(name string) {
+		t.Helper()
+		if err := n.Configure(name, a, a, netip.PrefixFrom(a, 32), 1280); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := n.Reset("none"); err != nil {
+		t.Errorf("no interface: %v", err)
+	}
+	configure("ours")
+	if err := n.Reset("ours"); err != nil || len(n.Interfaces) != 0 {
+		t.Errorf("%v, left %v", err, n.Interfaces)
+	}
+	configure("theirs")
+	n.Taken = map[string]bool{"theirs": true}
+	if err := n.Reset("theirs"); err != nil || len(n.Interfaces) != 1 {
+		t.Errorf("%v, left %v", err, n.Interfaces)
+	}
+	no := errors.New("no")
+	n.Taken = nil
+	n.OnReset = func(string) error { return no }
+	if err := n.Reset("theirs"); err != no || len(n.Interfaces) != 1 {
+		t.Errorf("%v, left %v", err, n.Interfaces)
+	}
+	n.OnConfigure = func(string) error { return no }
+	if err := n.Configure("x", a, a, netip.PrefixFrom(a, 32), 1280); err != no || len(n.Interfaces) != 1 {
+		t.Errorf("%v, left %v", err, n.Interfaces)
+	}
+	if n.Resets != 4 {
+		t.Errorf("%d resets", n.Resets)
 	}
 }
 
@@ -245,5 +386,92 @@ func TestNetEventsReentrantHandler(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("deadlock: re-entrant handler did not finish")
+	}
+}
+
+func TestPrivFSRecordsAndFails(t *testing.T) {
+	f := NewPrivFS()
+	if err := f.MkdirAll("/d", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("old")
+	if err := f.WriteFileAtomic("/d/f", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	copy(data, "xxx")
+	want := []PrivFSCall{
+		{Op: "MkdirAll", Path: "/d", Perm: 0o700},
+		{Op: "WriteFileAtomic", Path: "/d/f", Data: []byte("old"), Perm: 0o600},
+	}
+	got := f.Writes()
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("writes %+v", got)
+	}
+	// The snapshot is the caller's own.
+	got[0].Path, got[1].Data[0] = "", 'x'
+	if got := f.Writes(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("writes %+v", got)
+	}
+
+	content := func(path string) string {
+		t.Helper()
+		data, err := f.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	if err := f.WriteFileAtomic("/d/g", []byte("other"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bad := errors.New("bad")
+	f.FailWrite("/d/./f", bad, false) // the same file, spelled differently
+	if err := f.WriteFileAtomic("/d/f", []byte("new"), 0o600); err != bad || content("/d/f") != "old" {
+		t.Errorf("not replaced: %v, %q", err, content("/d/f"))
+	}
+	f.FailWrite("/d/f", bad, true)
+	if err := f.WriteFileAtomic("/d/f", []byte("new"), 0o600); err != bad || content("/d/f") != "new" {
+		t.Errorf("replaced: %v, %q", err, content("/d/f"))
+	}
+	if err := f.WriteFileAtomic("/d/g", []byte("more"), 0o600); err != nil || content("/d/g") != "more" {
+		t.Errorf("other path: %v", err)
+	}
+	f.FailWrite("/d/f", nil, false)
+	if err := f.WriteFileAtomic("/d/f", []byte("last"), 0o600); err != nil {
+		t.Errorf("after the failure: %v", err)
+	}
+	if n := len(f.Writes()); n != 7 {
+		t.Errorf("%d writes recorded, want 7 with the failed ones", n)
+	}
+
+	f.FailRead("/d/f", bad)
+	if _, err := f.ReadFile("/d/f"); err != bad {
+		t.Errorf("read: %v", err)
+	}
+	if content("/d/g") != "more" {
+		t.Error("another path is affected")
+	}
+	f.FailRead("/d/f", nil)
+	before := len(f.Reads())
+	if content("/d/f") != "last" {
+		t.Error("the content changed")
+	}
+	if _, err := f.ReadDir("/d"); err != nil {
+		t.Error(err)
+	}
+	if _, err := f.Lstat("/d/f"); err != nil {
+		t.Error(err)
+	}
+	reads := f.Reads()[before:]
+	if !reflect.DeepEqual(reads, []PrivFSCall{{Op: "ReadFile", Path: "/d/f"}, {Op: "ReadDir", Path: "/d"}, {Op: "Lstat", Path: "/d/f"}}) {
+		t.Errorf("reads %+v", reads)
+	}
+
+	f.Err = bad
+	if err := f.Remove("/d/f"); err != bad {
+		t.Errorf("Remove: %v", err)
+	}
+	if w := f.Writes(); w[len(w)-1].Op != "Remove" {
+		t.Error("a refused call is not recorded")
 	}
 }

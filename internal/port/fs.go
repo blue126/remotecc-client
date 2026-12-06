@@ -8,8 +8,14 @@ import "io/fs"
 type PrivFS interface {
 	// ReadFile returns the contents of path.
 	ReadFile(path string) ([]byte, error)
-	// WriteFileAtomic writes data to a temporary file created with perm and
-	// renames it over path.
+	// WriteFileAtomic replaces the file at path: it writes data to a
+	// temporary file in the same directory, created with its final
+	// permissions perm, renames it over path, and returns after the rename
+	// has reached the disk. No temporary file is left behind on failure.
+	//
+	// After an error path holds either all of the old content (or is still
+	// missing) or all of data, never a part of it. The caller has to read
+	// it again to know which.
 	WriteFileAtomic(path string, data []byte, perm fs.FileMode) error
 	// MkdirAll creates path and any missing parents with perm.
 	MkdirAll(path string, perm fs.FileMode) error

@@ -1,0 +1,144 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/blue126/remotecc-client/internal/core/codes"
+	"github.com/blue126/remotecc-client/internal/core/control"
+	"github.com/blue126/remotecc-client/internal/core/tunnel"
+)
+
+// errStopping is the answer to what comes too late. Nobody receives it.
+var errStopping = errors.New("daemon: stopping")
+
+// up handles control.CmdUp: it wants the tunnel connected, and waits for a
+// handshake.
+//
+// The end of ctx comes with the end of the daemon: a request lives longer
+// than up waits.
+func (c *controller) up(ctx context.Context, _ control.NoArgs) (control.Result, error) {
+	w := &waiter{deadline: c.deps.Clock.Now().Add(upBudget), done: make(chan struct{})}
+	timer := c.deps.Clock.NewTimer(upBudget)
+	defer timer.Stop()
+	c.update(func() {
+		c.waiters = append(c.waiters, w)
+		switch {
+		case c.stopped:
+			c.commit(w, codes.TunnelDown)
+		case c.inst != nil:
+			c.stats(c.inst, true, func() {})
+		default:
+			c.aim(true)
+			w.attempt = c.request()
+		}
+	})
+	select {
+	case <-w.done:
+	case <-timer.C():
+		c.update(func() { w.due = true })
+	case <-ctx.Done():
+	}
+	select {
+	case <-w.done:
+	case <-ctx.Done():
+		c.update(func() {
+			if !isClosed(w.done) {
+				c.commit(w, codes.TunnelDown) // the daemon ends
+			}
+		})
+	}
+	return control.Result{Code: w.code}, nil
+}
+
+// down handles control.CmdDown: it wants the tunnel disconnected, and waits
+// until it is.
+func (c *controller) down(ctx context.Context, _ control.NoArgs) (control.Result, error) {
+	var r *round
+	c.update(func() {
+		if c.stopped {
+			return
+		}
+		c.aim(false)
+		c.renew(reasonDisconnect)
+		if c.round == nil {
+			c.round = &round{done: make(chan struct{})}
+		}
+		r = c.round
+	})
+	if r == nil {
+		return control.Result{}, errStopping
+	}
+	select {
+	case <-r.done:
+	case <-ctx.Done():
+		if !isClosed(r.done) {
+			return control.Result{}, ctx.Err()
+		}
+	}
+	code := codes.OK
+	if !r.clean {
+		code = codes.InternalError
+	}
+	return control.Result{Code: code}, nil
+}
+
+// status handles control.CmdStatus.
+func (c *controller) status(ctx context.Context, _ control.NoArgs) (control.Result, error) {
+	result := make(chan control.StatusData, 1)
+	c.update(func() {
+		inst := c.inst
+		if inst == nil {
+			result <- c.snapshot()
+			return
+		}
+		c.tasks.Go(func() {
+			s, err := inst.link.Stats()
+			c.update(func() {
+				if err == nil {
+					c.greet(inst, s)
+				}
+				// Nothing of an earlier instance may be in the answer.
+				data := c.snapshot()
+				if inst == c.inst && err == nil {
+					data.LastHandshake = handshakeText(s)
+				}
+				result <- data
+			})
+		})
+	})
+	var data control.StatusData
+	select {
+	case data = <-result:
+	case <-ctx.Done():
+		c.update(func() { data = c.snapshot() })
+	}
+	return control.Result{Code: codes.OK, Data: data}, nil
+}
+
+// snapshot is the status without a handshake. mu is held.
+func (c *controller) snapshot() control.StatusData {
+	data := control.StatusData{
+		Version:   c.deps.Version,
+		DeviceID:  c.deviceID,
+		AutoCheck: c.autoCheck,
+		Tunnel:    control.TunnelStateDown,
+	}
+	switch {
+	case c.inst != nil:
+		data.Tunnel = control.TunnelStateUp
+		data.DeviceID, data.Route = &c.inst.deviceID, &c.inst.route
+	case c.connect:
+		data.Tunnel = control.TunnelStateConnecting
+	}
+	return data
+}
+
+func handshakeText(s tunnel.Stats) *string {
+	if s.LastHandshake.IsZero() {
+		return nil
+	}
+	text := s.LastHandshake.UTC().Format(time.RFC3339)
+	return &text
+}

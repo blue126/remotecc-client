@@ -1,0 +1,286 @@
+{
+  "notice": "仅测试：这里的密钥由 internal/tools/genvectors 一次性生成，不对应任何真实设备；地址均为文档保留地址。",
+  "bundle_keyset": "bundle-keyset.pub",
+  "release_keyset": "release-keyset.pub",
+  "vectors": [
+    {
+      "name": "ok-base",
+      "description": "基础正向设备包",
+      "code": "OK",
+      "layer": 0,
+      "global_signature_input_hex": "639f59c4d8845f4e8034fa4ff7d40aa0d5373cf633d363d9c165a4ce6d375175b1e63bd38ff39b46362fdef25d808d4e7b272a0cc1f05e4bcd3ea7f89475760074696d657374616d703a313739353136313630300966696c653a6d616e69666573742e6a736f6e09686173686564"
+    },
+    {
+      "name": "ok-untrusted-comment",
+      "description": "不可信注释被改成别的内容（写着另一个 key id），其余不变",
+      "code": "OK",
+      "layer": 0,
+      "global_signature_input_hex": "639f59c4d8845f4e8034fa4ff7d40aa0d5373cf633d363d9c165a4ce6d375175b1e63bd38ff39b46362fdef25d808d4e7b272a0cc1f05e4bcd3ea7f89475760074696d657374616d703a313739353136313630300966696c653a6d616e69666573742e6a736f6e09686173686564"
+    },
+    {
+      "name": "ok-no-mtu",
+      "description": "省略可选字段 mtu",
+      "code": "OK",
+      "layer": 0,
+      "global_signature_input_hex": "29fe1782625047d84163e5149ea44ec926f842d64397cf8ff444d12cf2dbae55a08d4d75102d3013e2387a96e3f605d08395dd26d7911412a3abb3d16ee0280374696d657374616d703a313739353136313630300966696c653a6d616e69666573742e6a736f6e09686173686564"
+    },
+    {
+      "name": "ok-permission-bits-only",
+      "description": "成员外部属性只有权限位、没有文件类型位（Python zipfile.writestr 的布局）",
+      "code": "OK",
+      "layer": 0,
+      "global_signature_input_hex": "639f59c4d8845f4e8034fa4ff7d40aa0d5373cf633d363d9c165a4ce6d375175b1e63bd38ff39b46362fdef25d808d4e7b272a0cc1f05e4bcd3ea7f89475760074696d657374616d703a313739353136313630300966696c653a6d616e69666573742e6a736f6e09686173686564"
+    },
+    {
+      "name": "outer-digest-mismatch",
+      "description": "device-bundle.sha256 格式正确，但与 zip 字节不符",
+      "code": "BUNDLE_INVALID",
+      "layer": 1,
+      "layer_name": "outer-digest"
+    },
+    {
+      "name": "outer-digest-crlf",
+      "description": "device-bundle.sha256 的摘要正确，但以 CRLF 结尾",
+      "code": "BUNDLE_INVALID",
+      "layer": 1,
+      "layer_name": "outer-digest"
+    },
+    {
+      "name": "zip-extra-file",
+      "description": "内层多一个文件 README.md",
+      "code": "BUNDLE_INVALID",
+      "layer": 2,
+      "layer_name": "zip-structure"
+    },
+    {
+      "name": "zip-missing-signature",
+      "description": "内层缺 manifest.json.minisig",
+      "code": "BUNDLE_INVALID",
+      "layer": 2,
+      "layer_name": "zip-structure"
+    },
+    {
+      "name": "zip-duplicate-entry",
+      "description": "仍为 5 个条目，但 client-key 换成了第二个 wg.key",
+      "code": "BUNDLE_INVALID",
+      "layer": 2,
+      "layer_name": "zip-structure"
+    },
+    {
+      "name": "zip-duplicate-entry-extra",
+      "description": "5 个条目齐全，另有第二份 wg.key",
+      "code": "BUNDLE_INVALID",
+      "layer": 2,
+      "layer_name": "zip-structure"
+    },
+    {
+      "name": "zip-symlink",
+      "description": "client-key 条目的类型是符号链接，内容仍是真正的私钥字节",
+      "code": "BUNDLE_INVALID",
+      "layer": 2,
+      "layer_name": "zip-structure"
+    },
+    {
+      "name": "zip-file-too-large",
+      "description": "manifest.json 解压后 64 KiB 加 1 字节（签名前以 LF 填充）",
+      "code": "BUNDLE_INVALID",
+      "layer": 2,
+      "layer_name": "zip-structure"
+    },
+    {
+      "name": "zip-total-too-large",
+      "description": "每个文件都不超过 64 KiB，但解压后总计超过 128 KiB（manifest.json 以 LF 填充，可信注释很长）",
+      "code": "BUNDLE_INVALID",
+      "layer": 2,
+      "layer_name": "zip-structure"
+    },
+    {
+      "name": "signature-manifest-changed",
+      "description": "签名之后 manifest.json 被改了一个字节",
+      "code": "BUNDLE_SIGNATURE_INVALID",
+      "layer": 3,
+      "layer_name": "signature",
+      "params": {
+        "changed_offset": "48",
+        "original_byte_hex": "30"
+      }
+    },
+    {
+      "name": "signature-legacy-algorithm",
+      "description": "密码学有效的旧式 Ed 签名（直接签原文，不做 BLAKE2b）",
+      "code": "BUNDLE_SIGNATURE_INVALID",
+      "layer": 3,
+      "layer_name": "signature"
+    },
+    {
+      "name": "signature-unknown-key-id",
+      "description": "用不在任何集合中的密钥正确签名",
+      "code": "BUNDLE_SIGNATURE_INVALID",
+      "layer": 3,
+      "layer_name": "signature",
+      "params": {
+        "signer_public_key": "RWQSjxlm39ybZNcPAPXRgp8wPaUqxvkHt7Z9Rddmn6IIVnRP2nvZU4e9"
+      }
+    },
+    {
+      "name": "signature-key-id-of-another-key",
+      "description": "key id 在设备包公钥集合中，但由另一把密钥签名",
+      "code": "BUNDLE_SIGNATURE_INVALID",
+      "layer": 3,
+      "layer_name": "signature",
+      "params": {
+        "signer_public_key": "RWQSjxlm39ybZNcPAPXRgp8wPaUqxvkHt7Z9Rddmn6IIVnRP2nvZU4e9"
+      }
+    },
+    {
+      "name": "signature-release-key",
+      "description": "用测试发布密钥正确签名；发布公钥集合对设备包无效",
+      "code": "BUNDLE_SIGNATURE_INVALID",
+      "layer": 3,
+      "layer_name": "signature"
+    },
+    {
+      "name": "signature-trusted-comment-changed",
+      "description": "只改可信注释：主签名仍有效，全局签名失效",
+      "code": "BUNDLE_SIGNATURE_INVALID",
+      "layer": 3,
+      "layer_name": "signature",
+      "params": {
+        "original_trusted_comment": "timestamp:1795161600\tfile:manifest.json\thashed"
+      }
+    },
+    {
+      "name": "manifest-v2",
+      "description": "v2 字段集、schema_version 为 2，用测试设备包密钥签名",
+      "code": "MANIFEST_UNSUPPORTED",
+      "layer": 4,
+      "layer_name": "raw-json"
+    },
+    {
+      "name": "manifest-version-4",
+      "description": "schema_version 为 4，其余与 v3 相同",
+      "code": "MANIFEST_UNSUPPORTED",
+      "layer": 4,
+      "layer_name": "raw-json"
+    },
+    {
+      "name": "manifest-duplicate-version-key",
+      "description": "schema_version 出现两次，先 3 后 2",
+      "code": "MANIFEST_INVALID",
+      "layer": 4,
+      "layer_name": "raw-json"
+    },
+    {
+      "name": "schema-wireguard-endpoint",
+      "description": "v3 清单含已移除的字段 wireguard_endpoint",
+      "code": "MANIFEST_INVALID",
+      "layer": 5,
+      "layer_name": "schema"
+    },
+    {
+      "name": "schema-endpoint-unknown-field",
+      "description": "endpoints 的一项含未知字段 port",
+      "code": "MANIFEST_INVALID",
+      "layer": 5,
+      "layer_name": "schema"
+    },
+    {
+      "name": "schema-endpoints-empty",
+      "description": "endpoints 为空数组",
+      "code": "MANIFEST_INVALID",
+      "layer": 5,
+      "layer_name": "schema"
+    },
+    {
+      "name": "schema-host-with-port",
+      "description": "线路主机带端口",
+      "code": "MANIFEST_INVALID",
+      "layer": 5,
+      "layer_name": "schema"
+    },
+    {
+      "name": "schema-host-upper-case",
+      "description": "线路主机含大写字母",
+      "code": "MANIFEST_INVALID",
+      "layer": 5,
+      "layer_name": "schema"
+    },
+    {
+      "name": "schema-mtu-fraction",
+      "description": "mtu 写成 1280.0",
+      "code": "MANIFEST_INVALID",
+      "layer": 5,
+      "layer_name": "schema"
+    },
+    {
+      "name": "content-known-hosts-two-lines",
+      "description": "known_hosts 有两行；files_sha256 与之一致",
+      "code": "BUNDLE_INVALID",
+      "layer": 6,
+      "layer_name": "content"
+    },
+    {
+      "name": "content-issued-at-not-a-date",
+      "description": "issued_at 为 2026-02-30T00:00:00Z",
+      "code": "MANIFEST_INVALID",
+      "layer": 6,
+      "layer_name": "content"
+    },
+    {
+      "name": "content-endpoint-name-duplicate",
+      "description": "两个线路名去掉 JSON 转义后相同",
+      "code": "MANIFEST_INVALID",
+      "layer": 6,
+      "layer_name": "content"
+    },
+    {
+      "name": "content-desktop-url",
+      "description": "desktop_url 不指向 ssh_gateway",
+      "code": "MANIFEST_INVALID",
+      "layer": 6,
+      "layer_name": "content"
+    },
+    {
+      "name": "content-tunnel-name",
+      "description": "tunnel_name 不是由 device_id 派生的值",
+      "code": "MANIFEST_INVALID",
+      "layer": 6,
+      "layer_name": "content"
+    },
+    {
+      "name": "content-device-address-is-gateway",
+      "description": "设备地址等于 ssh_gateway",
+      "code": "MANIFEST_INVALID",
+      "layer": 6,
+      "layer_name": "content"
+    },
+    {
+      "name": "content-wg-key-mismatch",
+      "description": "wg.key 推出的公钥不等于 client_wireguard_public_key；files_sha256 与文件一致",
+      "code": "MANIFEST_INVALID",
+      "layer": 6,
+      "layer_name": "content"
+    },
+    {
+      "name": "content-replaced-client-key",
+      "description": "client-key 换成另一份格式正确的内容；manifest 与签名不变，files_sha256 不符",
+      "code": "BUNDLE_INVALID",
+      "layer": 6,
+      "layer_name": "content"
+    },
+    {
+      "name": "content-replaced-known-hosts",
+      "description": "known_hosts 换成另一份格式正确的内容；manifest 与签名不变，files_sha256 不符",
+      "code": "BUNDLE_INVALID",
+      "layer": 6,
+      "layer_name": "content"
+    },
+    {
+      "name": "content-replaced-wg-key",
+      "description": "wg.key 换成另一份格式正确的内容；manifest 与签名不变，files_sha256 不符",
+      "code": "BUNDLE_INVALID",
+      "layer": 6,
+      "layer_name": "content"
+    }
+  ]
+}

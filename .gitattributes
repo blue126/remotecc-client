@@ -1,0 +1,6 @@
+# Keep LF line endings on every platform: generated files are compared
+# byte for byte against the generator's output.
+* text=auto eol=lf
+
+# Test vectors are byte-exact, including deliberate CRLF.
+/docs/contracts/testdata/** -text
