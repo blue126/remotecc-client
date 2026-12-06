@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/blue126/remotecc-client/internal/app/daemon"
+	"github.com/blue126/remotecc-client/internal/app/install"
 	"github.com/blue126/remotecc-client/internal/core/codes"
 	"github.com/blue126/remotecc-client/internal/port"
 )
@@ -30,6 +31,9 @@ type Deps struct {
 	Clock   port.Clock
 	Fetcher port.Fetcher
 	Procs   port.ProcRunner
+	// Install runs the install role for a parsed request. nil means it is
+	// not available.
+	Install func(req install.Request) install.Result
 }
 
 // Result is what a subcommand hands back to Main, which alone writes it out.
@@ -63,6 +67,7 @@ func Commands() []Command {
 		{Name: "daemon", Summary: "run the daemon (started by the system service)", Run: runDaemon},
 		{Name: "status", Summary: "show the state of the daemon and the tunnel", Run: runStatus},
 		{Name: "verify", Summary: "check the daemon, tunnel, handshake, certificate and workspace", Run: runVerify},
+		{Name: "install", Summary: "install from the device bundle (run with sudo)", Run: runInstall},
 	}
 }
 

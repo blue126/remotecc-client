@@ -1,7 +1,8 @@
 // Command remotecc is the single remotecc binary. The first argument selects
 // the role: daemon, install/uninstall, CLI subcommands, or (with no
-// arguments) the TUI. The daemon role and the CLI subcommands (version,
-// status, verify) exist so far.
+// arguments) the TUI. The daemon role, the install role (its validation and
+// preparation) and the CLI subcommands (version, status, verify) exist so
+// far.
 //
 // One more role is internal: the child of UserFS (userfschild.Role), which
 // root starts as the employee. It is handled before the CLI, so it is not a
@@ -15,6 +16,7 @@ import (
 
 	"github.com/blue126/remotecc-client/internal/app/cli"
 	"github.com/blue126/remotecc-client/internal/app/daemon"
+	"github.com/blue126/remotecc-client/internal/app/install"
 	"github.com/blue126/remotecc-client/internal/app/userfschild"
 	"github.com/blue126/remotecc-client/internal/buildinfo"
 )
@@ -36,5 +38,6 @@ func newDeps() cli.Deps {
 	deps := cli.SystemDeps()
 	deps.Version = buildinfo.Version
 	deps.Daemon = func(ctx context.Context) error { return daemon.System(ctx, buildinfo.Version) }
+	deps.Install = func(req install.Request) install.Result { return install.System(buildinfo.Version, req) }
 	return deps
 }

@@ -27,6 +27,10 @@ var literalAllowlist = map[string]bool{
 	// The variable that makes wireguard-go write the name of a new utun
 	// interface to a file (internal/platform/darwin refuses it).
 	"WG_TUN_NAME_FILE": true,
+	// The variable in which sudo passes the user ID of the account that ran
+	// it (internal/platform/darwin reads it to find the registered
+	// employee).
+	"SUDO_UID": true,
 }
 
 // LiteralViolation is one place outside internal/core/codes where

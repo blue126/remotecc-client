@@ -217,3 +217,28 @@ func TestUserFSRoleBypassesCLI(t *testing.T) {
 		t.Errorf("lstat through the link /tmp: exit %d, want 70", code)
 	}
 }
+
+// TestInstallWithoutRoot runs install with the adapters of the system as an
+// ordinary account: it changes nothing and gives the command to copy.
+func TestInstallWithoutRoot(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("checks the refusal without root")
+	}
+	t.Setenv("PATH", os.Getenv("PATH")) // the install role pins PATH
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"install", "./device bundle.zip", "--user", "alice"}, &stdout, &stderr)
+	m := singleJSONLine(t, stdout.String())
+	if runtime.GOOS != "darwin" {
+		if m["code"] != "UNSUPPORTED_ENVIRONMENT" {
+			t.Errorf("stdout = %q", stdout.String())
+		}
+		return
+	}
+	const cmd = "sudo remotecc install './device bundle.zip' --user alice"
+	if m["code"] != "NEEDS_ADMIN" || m["command"] != cmd || code == 0 {
+		t.Errorf("exit %d, stdout = %q", code, stdout.String())
+	}
+	if !strings.Contains(stderr.String(), cmd) {
+		t.Errorf("stderr = %q", stderr.String())
+	}
+}

@@ -1,0 +1,194 @@
+package paths
+
+import (
+	"errors"
+	"path"
+	"runtime"
+	"strings"
+)
+
+// ErrName reports a version, device ID or account directory that cannot be
+// a single path component: empty, "." or "..", or holding a separator or a
+// NUL byte.
+var ErrName = errors.New("paths: not a single path component")
+
+// versionsDirName is the directory of the program root that holds one
+// directory per installed version (AD-8).
+const versionsDirName = "versions"
+
+// ProgramDirMode is the mode of versions/ and of each version directory in
+// it: every account may run the program, only root may change it.
+const ProgramDirMode = programDirMode
+
+// ProgramMode is the mode of the binary in a version directory.
+const ProgramMode = programDirMode
+
+// VersionsDir returns versions/ in the program root, or ErrRoots.
+func VersionsDir(roots Roots) (string, error) { return versionsDir(runtime.GOOS, roots) }
+
+func versionsDir(goos string, roots Roots) (string, error) {
+	if !isAbs(goos, roots.Program) || !isAbs(goos, roots.Data) {
+		return "", ErrRoots
+	}
+	return join(goos, roots.Program, versionsDirName), nil
+}
+
+// VersionDir returns the directory of version in versions/. It returns
+// ErrRoots for roots that are not absolute and ErrName for a version that is
+// not a single path component; the caller has checked that it is a semver.
+func VersionDir(roots Roots, version string) (string, error) {
+	return versionDir(runtime.GOOS, roots, version)
+}
+
+func versionDir(goos string, roots Roots, version string) (string, error) {
+	dir, err := versionsDir(goos, roots)
+	if err != nil {
+		return "", err
+	}
+	if !component(version) {
+		return "", ErrName
+	}
+	return join(goos, dir, version), nil
+}
+
+// VersionBinary returns the program in the directory of version, the file
+// current/remotecc resolves to when current points at that version.
+func VersionBinary(roots Roots, version string) (string, error) {
+	return versionBinary(runtime.GOOS, roots, version)
+}
+
+func versionBinary(goos string, roots Roots, version string) (string, error) {
+	dir, err := versionDir(goos, roots, version)
+	if err != nil {
+		return "", err
+	}
+	name := "remotecc"
+	if goos == "windows" {
+		name += ".exe"
+	}
+	return join(goos, dir, name), nil
+}
+
+// CurrentLink returns the current symbolic link of the program root and the
+// target it gets for version: relative to the program root, so that the link
+// stays valid wherever the root is mounted. It returns ErrRoots, ErrName, or
+// ErrNoCurrent on Windows, whose service points at a version directly.
+func CurrentLink(roots Roots, version string) (link, target string, err error) {
+	return currentLink(runtime.GOOS, roots, version)
+}
+
+func currentLink(goos string, roots Roots, version string) (string, string, error) {
+	if _, err := versionDir(goos, roots, version); err != nil {
+		return "", "", err
+	}
+	if goos == "windows" {
+		return "", "", ErrNoCurrent
+	}
+	return path.Join(roots.Program, "current"), versionsDirName + "/" + version, nil
+}
+
+// LinkVersion returns the version a target of current names, as Readlink
+// gives it, and whether it names a directory directly in versions/ at all.
+func LinkVersion(roots Roots, target string) (string, bool) {
+	resolved := target
+	if !strings.HasPrefix(resolved, "/") {
+		resolved = path.Join(roots.Program, resolved)
+	}
+	resolved = path.Clean(resolved)
+	versions := path.Join(roots.Program, versionsDirName)
+	if path.Dir(resolved) != versions || !component(path.Base(resolved)) {
+		return "", false
+	}
+	return path.Base(resolved), true
+}
+
+// InstallLockFile returns the lock that install and uninstall hold on the
+// data root while they change it, so that they exclude each other, or
+// ErrRoots. Its content is never read.
+func InstallLockFile(roots Roots) (File, error) { return installLockFile(runtime.GOOS, roots) }
+
+func installLockFile(goos string, roots Roots) (File, error) {
+	if !isAbs(goos, roots.Program) || !isAbs(goos, roots.Data) {
+		return File{}, ErrRoots
+	}
+	return dataFile(goos, roots, "install.lock"), nil
+}
+
+// The place of the employee state directory below the home directory.
+const (
+	workspaceDirName = "EmployeeWorkspace"
+	appDirName       = "remotecc"
+	downloadsDirName = "Downloads"
+)
+
+// EmployeeStateDir returns the employee state directory of a device below
+// the home directory of the registered employee:
+// <home>/EmployeeWorkspace/remotecc/<deviceID>. install computes it once and
+// records it in state.json (AD-6); every other role reads that record. It
+// returns ErrRoots for a home that is not absolute and ErrName for a device
+// ID that is not a single path component.
+func EmployeeStateDir(home, deviceID string) (string, error) {
+	return employeeStateDir(runtime.GOOS, home, deviceID)
+}
+
+func employeeStateDir(goos, home, deviceID string) (string, error) {
+	if !isAbs(goos, home) {
+		return "", ErrRoots
+	}
+	if !component(deviceID) {
+		return "", ErrName
+	}
+	return join(goos, home, workspaceDirName, appDirName, deviceID), nil
+}
+
+// EmployeeStateParents returns the directories from the home directory down
+// to the parent of the employee state directory of a device, in that order:
+// <home>, <home>/EmployeeWorkspace, <home>/EmployeeWorkspace/remotecc.
+func EmployeeStateParents(home string) ([]string, error) {
+	return employeeStateParents(runtime.GOOS, home)
+}
+
+func employeeStateParents(goos, home string) ([]string, error) {
+	if !isAbs(goos, home) {
+		return nil, ErrRoots
+	}
+	h := clean(goos, home)
+	ws := join(goos, h, workspaceDirName)
+	return []string{h, ws, join(goos, ws, appDirName)}, nil
+}
+
+// DownloadsDir returns the downloads directory below the home directory,
+// where install looks for the device bundle when it is given no path, or
+// ErrRoots for a home that is not absolute.
+func DownloadsDir(home string) (string, error) { return downloadsDir(runtime.GOOS, home) }
+
+func downloadsDir(goos, home string) (string, error) {
+	if !isAbs(goos, home) {
+		return "", ErrRoots
+	}
+	return join(goos, home, downloadsDirName), nil
+}
+
+// component reports whether s is one path component on every system.
+func component(s string) bool {
+	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, "/\\\x00")
+}
+
+// clean is path.Clean, or for Windows the path without trailing separators.
+func clean(goos, p string) string {
+	if goos == "windows" {
+		if t := strings.TrimRight(p, `\/`); len(t) > 2 {
+			return t
+		}
+		return p
+	}
+	return path.Clean(p)
+}
+
+// join joins an absolute base with names in the form of goos.
+func join(goos, base string, names ...string) string {
+	if goos == "windows" {
+		return strings.TrimRight(base, `\/`) + `\` + strings.Join(names, `\`)
+	}
+	return path.Join(append([]string{base}, names...)...)
+}

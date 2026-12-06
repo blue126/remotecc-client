@@ -1,0 +1,74 @@
+package install
+
+import (
+	"os"
+	"path"
+
+	"github.com/blue126/remotecc-client/internal/core/codes"
+	"github.com/blue126/remotecc-client/internal/core/paths"
+	"github.com/blue126/remotecc-client/internal/platform/darwin"
+	"github.com/blue126/remotecc-client/internal/port"
+)
+
+// servicePATH is the PATH through which kardianos/service finds launchctl
+// (the AD-3 exception of the macOS Service): only system directories, so
+// that a PATH that sudo kept from the employee cannot put another launchctl
+// before root.
+const servicePATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+
+// System is the install role on macOS: it runs Run for req with the
+// adapters of the system.
+func System(version string, req Request) Result {
+	deps, res := systemDeps(version)
+	if res != nil {
+		return *res
+	}
+	return Run(deps, req)
+}
+
+// systemDeps returns the adapters of macOS. Making them touches no file.
+func systemDeps(version string) (Deps, *Result) {
+	internal := func(d string) (Deps, *Result) {
+		return Deps{}, &Result{Code: codes.InternalError, Detail: d}
+	}
+	roots, ok := paths.DefaultRoots()
+	if !ok {
+		return internal("no install directory is known for this system")
+	}
+	if err := os.Setenv("PATH", servicePATH); err != nil {
+		return internal("cannot set PATH: " + err.Error())
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return internal("cannot find the running program: " + err.Error())
+	}
+	serviceExe, err := paths.ServiceExecutable(roots)
+	if err != nil {
+		return internal(err.Error())
+	}
+	log, err := paths.DaemonLog(roots)
+	if err != nil {
+		return internal(err.Error())
+	}
+	svc, err := darwin.NewService(paths.ServiceLabel, serviceExe, path.Dir(log.Path))
+	if err != nil {
+		return internal(err.Error())
+	}
+	lock, err := paths.InstallLockFile(roots)
+	if err != nil {
+		return internal(err.Error())
+	}
+	run := darwin.NewProcRunner()
+	return Deps{
+		Version: version,
+		Roots:   roots,
+		Env:     darwin.NewEnv(),
+		PrivFS:  darwin.NewPrivFS(),
+		UserFS: func(u port.User) (port.UserFS, error) {
+			return darwin.NewUserFS(run, exe, u.UID, u.GID)
+		},
+		Service:    svc,
+		Lock:       darwin.NewInstanceLock(lock.Path),
+		Executable: exe,
+	}, nil
+}

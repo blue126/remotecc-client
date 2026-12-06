@@ -1,0 +1,102 @@
+package paths
+
+import (
+	"errors"
+	"reflect"
+	"testing"
+)
+
+func TestVersionPaths(t *testing.T) {
+	r := installRoot + "/"
+	if got, err := versionsDir("darwin", darwinRoots); err != nil || got != r+"versions" {
+		t.Errorf("versions: %q, %v", got, err)
+	}
+	if got, err := versionDir("darwin", darwinRoots, "1.2.3-rc.1+b"); err != nil || got != r+"versions/1.2.3-rc.1+b" {
+		t.Errorf("version dir: %q, %v", got, err)
+	}
+	if got, err := versionBinary("darwin", darwinRoots, "1.2.3"); err != nil || got != r+"versions/1.2.3/remotecc" {
+		t.Errorf("binary: %q, %v", got, err)
+	}
+	link, target, err := currentLink("darwin", darwinRoots, "1.2.3")
+	if err != nil || link != r+"current" || target != "versions/1.2.3" {
+		t.Errorf("current: %q %q %v", link, target, err)
+	}
+	// The link target is what CheckInstall accepts and LinkVersion reads.
+	if v, ok := LinkVersion(darwinRoots, target); !ok || v != "1.2.3" {
+		t.Errorf("link version: %q %v", v, ok)
+	}
+	if v, ok := LinkVersion(darwinRoots, r+"versions/0.9.0"); !ok || v != "0.9.0" {
+		t.Errorf("absolute link version: %q %v", v, ok)
+	}
+	for _, bad := range []string{"versions", "versions/../x", "/etc", "versions/a/b", "../versions/1.0.0", ""} {
+		if v, ok := LinkVersion(darwinRoots, bad); ok {
+			t.Errorf("%q names version %q", bad, v)
+		}
+	}
+	for _, bad := range []string{"", ".", "..", "1/2", `1\2`, "1\x00"} {
+		if _, err := versionDir("darwin", darwinRoots, bad); !errors.Is(err, ErrName) {
+			t.Errorf("version %q: %v", bad, err)
+		}
+		if _, _, err := currentLink("darwin", darwinRoots, bad); !errors.Is(err, ErrName) {
+			t.Errorf("current for %q: %v", bad, err)
+		}
+	}
+	if _, err := versionsDir("darwin", Roots{Program: "rel", Data: "/x"}); !errors.Is(err, ErrRoots) {
+		t.Errorf("relative roots: %v", err)
+	}
+	win := Roots{Program: `C:\Program Files\remotecc`, Data: `C:\ProgramData\remotecc`}
+	if got, err := versionBinary("windows", win, "1.0.0"); err != nil || got != `C:\Program Files\remotecc\versions\1.0.0\remotecc.exe` {
+		t.Errorf("windows binary: %q, %v", got, err)
+	}
+	if _, _, err := currentLink("windows", win, "1.0.0"); !errors.Is(err, ErrNoCurrent) {
+		t.Errorf("windows current: %v", err)
+	}
+}
+
+func TestInstallLockFile(t *testing.T) {
+	f, err := installLockFile("darwin", darwinRoots)
+	if err != nil || f.Path != installRoot+"/install.lock" || f.Mode != 0o600 {
+		t.Errorf("%+v, %v", f, err)
+	}
+	if lock, _ := lockFile("darwin", darwinRoots); lock.Path == f.Path {
+		t.Error("install shares the lock of the daemon")
+	}
+	if _, err := installLockFile("darwin", Roots{}); !errors.Is(err, ErrRoots) {
+		t.Errorf("%v", err)
+	}
+}
+
+func TestEmployeePaths(t *testing.T) {
+	if got, err := employeeStateDir("darwin", "/Users/alice/", "demo"); err != nil || got != "/Users/alice/EmployeeWorkspace/remotecc/demo" {
+		t.Errorf("state dir: %q, %v", got, err)
+	}
+	got, err := employeeStateParents("darwin", "/Users/alice/")
+	if want := []string{"/Users/alice", "/Users/alice/EmployeeWorkspace", "/Users/alice/EmployeeWorkspace/remotecc"}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("parents: %q, %v", got, err)
+	}
+	if got, err := downloadsDir("darwin", "/Users/alice"); err != nil || got != "/Users/alice/Downloads" {
+		t.Errorf("downloads: %q, %v", got, err)
+	}
+	if got, err := employeeStateDir("windows", `C:\Users\alice\`, "demo"); err != nil || got != `C:\Users\alice\EmployeeWorkspace\remotecc\demo` {
+		t.Errorf("windows state dir: %q, %v", got, err)
+	}
+	if got, err := employeeStateParents("windows", `C:\Users\alice\`); err != nil || got[0] != `C:\Users\alice` || got[2] != `C:\Users\alice\EmployeeWorkspace\remotecc` {
+		t.Errorf("windows parents: %q, %v", got, err)
+	}
+	for _, home := range []string{"", "Users/alice", "~"} {
+		if _, err := employeeStateDir("darwin", home, "demo"); !errors.Is(err, ErrRoots) {
+			t.Errorf("home %q: %v", home, err)
+		}
+		if _, err := downloadsDir("darwin", home); !errors.Is(err, ErrRoots) {
+			t.Errorf("downloads of %q: %v", home, err)
+		}
+		if _, err := employeeStateParents("darwin", home); !errors.Is(err, ErrRoots) {
+			t.Errorf("parents of %q: %v", home, err)
+		}
+	}
+	for _, id := range []string{"", "..", "a/b"} {
+		if _, err := employeeStateDir("darwin", "/Users/alice", id); !errors.Is(err, ErrName) {
+			t.Errorf("device %q: %v", id, err)
+		}
+	}
+}

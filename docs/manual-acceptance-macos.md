@@ -42,6 +42,47 @@ go test -c -o darwin.test ./internal/platform/darwin
 
 `RootService` 在第一次 kill 之前先等过 launchd 的 `ThrottleInterval`（10 s）：launchd 距上次启动不足 10 s 时会推迟拉起，长期运行的守护进程不受此影响。
 
+## 一（补）、install 的校验与准备（1.12）
+
+在测试 Mac 上，以员工账号登录，用 `make build DEV_BUNDLE_KEYS=<测试密钥>` 的开发构建与 `docs/contracts/testdata/bundle-v3/ok-base` 的设备包。1.12 的 install 到准备阶段为止：返回 `OK`、`"stage":"prepared"`，不写员工文件、不启动守护进程。
+
+**校验阶段零改动。** 每项前后各取一次快照并比较，须完全相同：
+
+```sh
+snap() {
+  sudo ls -laR "/Library/Application Support/remotecc" 2>&1
+  sudo stat -f '%m %z' "/Library/Application Support/remotecc/antirollback.json" 2>&1
+  ls -la /Library/LaunchDaemons; ifconfig; netstat -rn -f inet
+  ls -laR ~/EmployeeWorkspace 2>&1; ls -la ~/Downloads
+}
+snap > /tmp/before; <运行该项的命令>; snap > /tmp/after; diff /tmp/before /tmp/after
+```
+
+| 项 | 做法 | 核对 |
+| --- | --- | --- |
+| 未提权 | `bin/remotecc install --allow-dev-build "<带空格的路径>/device-bundle.zip"` | `NEEDS_ADMIN`；JSON 的 `command` 与 stderr 给出 `sudo remotecc install --allow-dev-build '<路径>'`，原样复制可运行 |
+| 登记员工不明 | `sudo -i` 后直接运行 `bin/remotecc install --allow-dev-build` | `REGISTERED_USER_UNKNOWN`；加 `--user <员工>` 后通过此项 |
+| 开发构建未许可 | `sudo bin/remotecc install` | `DEV_BUILD_REFUSED` |
+| 找不到 / 不唯一 | `~/Downloads` 中无包；再放 `device-bundle.zip` 与 `device-bundle (1).zip` | `BUNDLE_NOT_FOUND`；`BUNDLE_AMBIGUOUS`，JSON 的 `candidates` 与 stderr 列出两个文件名 |
+| 包被拒 | 用 `signature-manifest-changed` 向量 | `BUNDLE_SIGNATURE_INVALID` |
+| 被取代 | 先完成一次准备，再用 `issued_at` 更早的同一 `device_id` 的包 | `BUNDLE_SUPERSEDED` |
+| 安装目录不安全 | `sudo chmod g+w "/Library/Application Support/remotecc"` 后运行，之后改回 | `INSTALL_PATH_UNSAFE`，指出该目录 |
+| 状态目录不安全 | `ln -s /tmp ~/EmployeeWorkspace` 后运行，之后删掉链接 | `STATE_PATH_UNSAFE` |
+
+**准备阶段。** 干净系统上 `sudo bin/remotecc install --allow-dev-build`：
+
+| 核对 | 方法 |
+| --- | --- |
+| 返回 `OK`、`"stage":"prepared"`、`"dev_build":true`，stderr 有“这是开发构建，不得用于正式试点” | 输出 |
+| `versions/0.0.0-dev/remotecc` 0755 root:wheel，内容与 `bin/remotecc` 相同；`current` 是指向 `versions/0.0.0-dev` 的符号链接 | `sudo ls -la`、`sudo cmp` |
+| `wg.key`、`device.json`、`state.json`、`antirollback.json` 均 0600 root；`device.json` 不含 `wg.key` 内容；`state.json` 的员工状态目录为 `~/EmployeeWorkspace/remotecc/<device_id>` | `sudo ls -la`、`sudo grep -c "$(sudo cat wg.key)" device.json` 为 0 |
+| plist 存在，`ProgramArguments` 为 `/Library/Application Support/remotecc/current/remotecc` 与 `daemon`，不含 `bin/` 的路径；守护进程未启动 | `plutil -p`、`sudo launchctl list com.github.blue126.remotecc` 报找不到 |
+| 员工主目录下没有新文件；`~/.ssh/config` 未变 | `ls -laR ~/EmployeeWorkspace`、`shasum ~/.ssh/config` 前后比较 |
+| 读入后替换包不影响结果 | 另开终端在 install 运行时把 `~/Downloads/device-bundle.zip` 换成任意内容，结果与写入的 `device.json` 不变（时机难控，尽力而为） |
+| 重装另一版本时先停后启 | 守护进程运行时以 `make build VERSION=0.0.1` 的构建再装一次：`sudo log show --predicate 'process == "launchd"' --last 5m` 中先 unload 后 load；`versions/` 只剩 `0.0.0-dev` 与 `0.0.1` |
+| 中断后重跑 | 准备完成后 `sudo rm device.json state.json`，同一包重跑：返回 `OK`，`wg.key` 未变（`stat -f %m`），`device.json` 的 `client_public_key` 与 `wg.key` 配套 |
+| sudo 下的 PATH | `sudo env PATH=/tmp/evil:$PATH bin/remotecc install …`，`/tmp/evil/launchctl` 为会留下标记文件的脚本：标记文件不出现 |
+
 ## 二、安装后的守护进程
 
 以下各项要求守护进程已由安装注册并运行（Story 1.13 的 `sudo remotecc install --allow-dev-build <测试设备包>`）；安装角色完成前只能做第一节。
@@ -128,6 +169,8 @@ ifconfig <新 utun>
 | 一、RootControl | | | | | |
 | 一、RootUserFS | | | | | |
 | 一、RootInstallCheck | | | | | |
+| 一（补）、install 校验零改动 | | | | | |
+| 一（补）、install 准备阶段 | | | | | |
 | 二、1 被杀后重新可连 | | | | | |
 | 二、2 登录前握手 | | | | | |
 | 二、3 lsof | | | | | |

@@ -2,6 +2,7 @@ package fake
 
 import (
 	"errors"
+	"slices"
 	"sync"
 
 	"github.com/blue126/remotecc-client/internal/port"
@@ -9,12 +10,23 @@ import (
 
 var _ port.Service = (*Service)(nil)
 
-// ErrNotInstalled is returned by Service operations that need an installed
-// service.
-var ErrNotInstalled = errors.New("fake: service not installed")
+// Errors of Service. Like launchctl through kardianos/service, installing
+// twice, starting a running service and stopping a stopped one fail.
+var (
+	// ErrNotInstalled is returned by operations that need an installed
+	// service.
+	ErrNotInstalled = errors.New("fake: service not installed")
+	// ErrInstalled is returned by Install for an installed service.
+	ErrInstalled = errors.New("fake: service already installed")
+	// ErrRunning is returned by Start for a running service.
+	ErrRunning = errors.New("fake: service already running")
+	// ErrNotRunning is returned by Stop for a stopped service.
+	ErrNotRunning = errors.New("fake: service not running")
+)
 
 // Service is an in-memory service manager. The zero value is a service
-// that is not installed.
+// that is not installed. It records every call, whether it succeeded or
+// not.
 type Service struct {
 	mu sync.Mutex
 	// Err, when set, is returned by every method.
@@ -23,14 +35,35 @@ type Service struct {
 	running   bool
 	// Restarts counts RestartSelf calls.
 	Restarts int
+	calls    []string
 }
+
+// NewInstalledService returns a Service that is installed, and running
+// when running is set.
+func NewInstalledService(running bool) *Service {
+	return &Service{installed: true, running: running}
+}
+
+// Calls returns the names of the methods called so far, in order.
+func (s *Service) Calls() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.calls)
+}
+
+// call records a call. The caller holds s.mu.
+func (s *Service) call(name string) { s.calls = append(s.calls, name) }
 
 // Install implements port.Service.
 func (s *Service) Install() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.call("Install")
 	if s.Err != nil {
 		return s.Err
+	}
+	if s.installed {
+		return ErrInstalled
 	}
 	s.installed = true
 	return nil
@@ -40,6 +73,7 @@ func (s *Service) Install() error {
 func (s *Service) Uninstall() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.call("Uninstall")
 	if s.Err != nil {
 		return s.Err
 	}
@@ -51,11 +85,15 @@ func (s *Service) Uninstall() error {
 func (s *Service) Start() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.call("Start")
 	if s.Err != nil {
 		return s.Err
 	}
 	if !s.installed {
 		return ErrNotInstalled
+	}
+	if s.running {
+		return ErrRunning
 	}
 	s.running = true
 	return nil
@@ -65,11 +103,15 @@ func (s *Service) Start() error {
 func (s *Service) Stop() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.call("Stop")
 	if s.Err != nil {
 		return s.Err
 	}
 	if !s.installed {
 		return ErrNotInstalled
+	}
+	if !s.running {
+		return ErrNotRunning
 	}
 	s.running = false
 	return nil
@@ -79,6 +121,7 @@ func (s *Service) Stop() error {
 func (s *Service) Status() (port.ServiceStatus, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.call("Status")
 	if s.Err != nil {
 		return port.ServiceUnknown, s.Err
 	}
@@ -96,6 +139,7 @@ func (s *Service) Status() (port.ServiceStatus, error) {
 func (s *Service) RestartSelf() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.call("RestartSelf")
 	if s.Err != nil {
 		return s.Err
 	}

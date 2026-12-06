@@ -37,9 +37,10 @@ type PrivFSCall struct {
 	Op string
 	// Path is the path as it was given.
 	Path string
-	// Data is what WriteFileAtomic was given.
+	// Data is what WriteFileAtomic or CreateExclusive was given, or the
+	// target of SymlinkAtomic.
 	Data []byte
-	// Perm is what WriteFileAtomic or MkdirAll was given.
+	// Perm is what WriteFileAtomic, CreateExclusive or MkdirAll was given.
 	Perm fs.FileMode
 }
 
@@ -65,7 +66,9 @@ func (f *PrivFS) Reads() []PrivFSCall {
 	return slices.Clone(f.reads)
 }
 
-// Writes returns the calls of WriteFileAtomic, MkdirAll and Remove so far.
+// Writes returns the calls of WriteFileAtomic, MkdirAll, Remove,
+// SymlinkAtomic and CreateExclusive so far. Data is what WriteFileAtomic or
+// CreateExclusive was given; for SymlinkAtomic it is the target.
 func (f *PrivFS) Writes() []PrivFSCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -86,8 +89,9 @@ func (f *PrivFS) FailRead(path string, err error) {
 	f.readErrs[cleanKey(path)] = err
 }
 
-// FailWrite makes WriteFileAtomic to path return err: without any effect, or
-// when replaced is set after it has replaced the file. A nil err ends that.
+// FailWrite makes WriteFileAtomic, CreateExclusive and SymlinkAtomic to path
+// return err: without any effect, or when replaced is set after it has
+// replaced the file. A nil err ends that.
 func (f *PrivFS) FailWrite(path string, err error, replaced bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -146,6 +150,43 @@ func (f *PrivFS) WriteFileAtomic(path string, data []byte, perm fs.FileMode) err
 		return fail.err
 	}
 	if err := f.mem().writeFileAtomic(path, data, perm); err != nil {
+		return err
+	}
+	return fail.err
+}
+
+// failure returns the failure registered for path.
+func (f *PrivFS) failure(path string) writeFailure {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.writeFails[cleanKey(path)]
+}
+
+// SymlinkAtomic implements port.PrivFS.
+func (f *PrivFS) SymlinkAtomic(target, path string) error {
+	if err := f.write(PrivFSCall{Op: "SymlinkAtomic", Path: path, Data: []byte(target)}); err != nil {
+		return err
+	}
+	fail := f.failure(path)
+	if fail.err != nil && !fail.replaced {
+		return fail.err
+	}
+	if err := f.mem().symlinkAtomic(target, path); err != nil {
+		return err
+	}
+	return fail.err
+}
+
+// CreateExclusive implements port.PrivFS.
+func (f *PrivFS) CreateExclusive(path string, data []byte, perm fs.FileMode) error {
+	if err := f.write(PrivFSCall{Op: "CreateExclusive", Path: path, Data: data, Perm: perm}); err != nil {
+		return err
+	}
+	fail := f.failure(path)
+	if fail.err != nil && !fail.replaced {
+		return fail.err
+	}
+	if err := f.mem().createExclusive(path, data, perm); err != nil {
 		return err
 	}
 	return fail.err

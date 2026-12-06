@@ -1,0 +1,319 @@
+package install
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"strconv"
+	"strings"
+
+	"github.com/blue126/remotecc-client/internal/buildinfo"
+	"github.com/blue126/remotecc-client/internal/core/bundle"
+	"github.com/blue126/remotecc-client/internal/core/codes"
+	"github.com/blue126/remotecc-client/internal/core/paths"
+	"github.com/blue126/remotecc-client/internal/core/state"
+	"github.com/blue126/remotecc-client/internal/core/update"
+	"github.com/blue126/remotecc-client/internal/port"
+)
+
+// StagePrepared is the field "stage" of a successful install that has
+// prepared the install directory but not yet written the employee files nor
+// started the daemon (Story 1.13 does both).
+const StagePrepared = "prepared"
+
+// DevBuildWarning is the warning on stderr of an install of a development
+// build that --allow-dev-build let through.
+const DevBuildWarning = "警告：这是开发构建，不得用于正式试点"
+
+// Request is what the install command was given.
+type Request struct {
+	// Args are the arguments after "install" as they were typed. A
+	// NEEDS_ADMIN result repeats them in the command to copy.
+	Args []string
+	// BundlePath is the absolute path of device-bundle.zip, or "" to look
+	// in the downloads directory of the registered employee.
+	BundlePath string
+	// User is the account given with --user, or "" for the one that ran
+	// sudo.
+	User string
+	// AllowDevBuild is --allow-dev-build.
+	AllowDevBuild bool
+}
+
+// Result is the outcome of an install, for the CLI to write out.
+type Result struct {
+	Code codes.Code
+	// Fields are non-secret fields of the JSON line.
+	Fields map[string]any
+	// Detail is the human-readable reason for stderr.
+	Detail string
+}
+
+// Deps are the ports of install.
+type Deps struct {
+	// Version is the semver of this build.
+	Version string
+	// Roots are the install directory.
+	Roots paths.Roots
+	Env   port.Env
+	// PrivFS reaches the install directory and the running binary, never a
+	// path of the employee.
+	PrivFS port.PrivFS
+	// UserFS returns the UserFS that acts as u. Every file of the employee,
+	// the device bundle included, is read through it.
+	UserFS func(u port.User) (port.UserFS, error)
+	// Service is the LaunchDaemon of the daemon.
+	Service port.Service
+	// Lock is the lock of paths.InstallLockFile, which install and
+	// uninstall hold while they change the install directory.
+	Lock port.InstanceLock
+	// Executable is the absolute path of the running binary, which is
+	// copied into the install directory.
+	Executable string
+}
+
+// plan is a validated install: everything prepare needs, and nothing written
+// yet.
+type plan struct {
+	user     port.User
+	bundle   *bundle.Bundle
+	name     string
+	stateDir string
+	store    *state.Store
+	devBuild bool
+	// fields are those of every result from here on.
+	fields map[string]any
+	// warnings go to stderr before any detail.
+	warnings []string
+}
+
+// Run installs: it validates without changing anything, and only when every
+// check passes prepares the install directory. See validate and prepare.
+func Run(deps Deps, req Request) Result {
+	p, res := validate(deps, req)
+	if res != nil {
+		return *res
+	}
+	return prepare(deps, p)
+}
+
+// sudoCommand is the command that repeats the install with sudo, quoted for
+// a POSIX shell so that it can be copied as it is.
+func sudoCommand(args []string) string {
+	parts := []string{"sudo", "remotecc", "install"}
+	for _, a := range args {
+		parts = append(parts, shellQuote(a))
+	}
+	return strings.Join(parts, " ")
+}
+
+// shellQuote leaves a word of safe characters as it is and puts anything
+// else in single quotes.
+func shellQuote(s string) string {
+	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./=:@+,%") == "" {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// fail returns a result with the fields and warnings gathered so far.
+func (p *plan) fail(code codes.Code, detail string) *Result {
+	return &Result{Code: code, Fields: p.fields, Detail: p.detail(detail)}
+}
+
+// detail puts the warnings before d.
+func (p *plan) detail(d string) string {
+	lines := append([]string(nil), p.warnings...)
+	if d != "" {
+		lines = append(lines, d)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// validate runs the checks of install in their order and returns the first
+// failure. It changes nothing: it reads the install directory through
+// PrivFS and the files of the employee through UserFS, and calls neither
+// the service manager nor a write.
+func validate(deps Deps, req Request) (*plan, *Result) {
+	p := &plan{fields: map[string]any{}}
+	// 1. Elevated.
+	if !deps.Env.Elevated() {
+		cmd := sudoCommand(req.Args)
+		return nil, &Result{Code: codes.NeedsAdmin, Fields: map[string]any{"command": cmd},
+			Detail: "install needs root; run: " + cmd}
+	}
+	// 2. The registered employee.
+	u, res := registeredUser(deps.Env, req.User)
+	if res != nil {
+		return nil, res
+	}
+	p.user = u
+	p.fields["user"] = u.Name
+	// 3. A development build.
+	if deps.Version == buildinfo.DevVersion {
+		if !req.AllowDevBuild {
+			return nil, p.fail(codes.DevBuildRefused, "this is a development build ("+buildinfo.DevVersion+"); add --allow-dev-build to install it anyway")
+		}
+		p.devBuild = true
+		p.fields["dev_build"] = true
+		p.warnings = append(p.warnings, DevBuildWarning)
+	}
+	// 4. The device bundle, read once through the employee.
+	ufs, err := deps.UserFS(u)
+	if err != nil {
+		return nil, p.fail(codes.InternalError, fmt.Sprintf("cannot act as %s: %v", u.Name, err))
+	}
+	found, res := locate(ufs, u.Home, req.BundlePath)
+	if res != nil {
+		for k, v := range res.Fields {
+			p.fields[k] = v
+		}
+		return nil, p.fail(res.Code, res.Detail)
+	}
+	p.name = found.name
+	p.fields["bundle"] = found.name
+	// 5. The bundle itself. Only the bytes in memory count from here on.
+	b, err := VerifyBundle(found.zip, found.digest)
+	clear(found.zip)
+	var be *bundle.Error
+	switch {
+	case errors.As(err, &be):
+		return nil, p.fail(be.Code, be.Error())
+	case err != nil:
+		return nil, p.fail(codes.InternalError, err.Error())
+	}
+	p.bundle = b
+	p.fields["device_id"] = b.DeviceID
+	// 6 and 7. antirollback.json: superseded, then downgraded.
+	if res := p.checkRecord(deps); res != nil {
+		return nil, res
+	}
+	// 8. The install directory, if it exists.
+	if err := paths.CheckInstall(deps.PrivFS, deps.Roots); err != nil {
+		return nil, p.fail(codes.InstallPathUnsafe, err.Error())
+	}
+	// 9. The employee state directory and its parents.
+	if p.stateDir, err = paths.EmployeeStateDir(u.Home, b.DeviceID); err != nil {
+		return nil, p.fail(codes.StatePathUnsafe, fmt.Sprintf("no employee state directory below %q: %v", u.Home, err))
+	}
+	if res := p.checkStateDir(ufs); res != nil {
+		return nil, res
+	}
+	return p, nil
+}
+
+// registeredUser returns the account given with --user, or else the one
+// that ran sudo.
+func registeredUser(env port.Env, name string) (port.User, *Result) {
+	unknown := func(d string) (port.User, *Result) {
+		return port.User{}, &Result{Code: codes.RegisteredUserUnknown, Detail: d}
+	}
+	if name == "" {
+		id, err := env.RegisteredUserSource()
+		if err != nil || id.Kind != port.IdentityUID {
+			return unknown("no account ran install through sudo; name the employee with --user <account>")
+		}
+		name = id.Value
+	}
+	u, err := env.LookupUser(name)
+	switch {
+	case errors.Is(err, port.ErrUnknownUser):
+		return unknown(fmt.Sprintf("there is no account %q", name))
+	case err != nil:
+		return unknown(fmt.Sprintf("cannot look up the account %q: %v", name, err))
+	case u.UID == 0:
+		return unknown(fmt.Sprintf("the account %q is root, which cannot be the registered employee; name the employee with --user <account>", u.Name))
+	}
+	return u, nil
+}
+
+// checkRecord runs steps 6 and 7 on antirollback.json.
+func (p *plan) checkRecord(deps Deps) *Result {
+	store, err := state.New(deps.PrivFS, deps.Roots)
+	if err != nil {
+		return p.fail(codes.InternalError, err.Error())
+	}
+	p.store = store
+	record, err := store.AntiRollback()
+	if err != nil {
+		return p.recordError(err)
+	}
+	at, seen, err := store.IssuedAt(p.bundle.DeviceID)
+	if err != nil {
+		return p.recordError(err)
+	}
+	if seen && p.bundle.IssuedAt.Before(at) {
+		return p.fail(codes.BundleSuperseded, fmt.Sprintf("the bundle of %s was issued at %s, before the one already seen, issued at %s",
+			p.bundle.DeviceID, p.bundle.IssuedAt.UTC().Format("2006-01-02T15:04:05Z"), at.UTC().Format("2006-01-02T15:04:05Z")))
+	}
+	return p.checkVersion(deps.Version, record.HighestRelease)
+}
+
+// checkVersion is step 7.
+func (p *plan) checkVersion(version, highest string) *Result {
+	down, err := update.IsDowngrade(version, highest)
+	switch {
+	case errors.Is(err, update.ErrVersion):
+		return p.fail(codes.InternalError, fmt.Sprintf("cannot compare the version %q with the highest verified release %q", version, highest))
+	case err != nil:
+		return p.fail(codes.InternalError, err.Error())
+	case down:
+		return p.fail(codes.InstallDowngradeRejected, fmt.Sprintf("this is version %s; this machine has already verified %s", version, highest))
+	}
+	return nil
+}
+
+// recordError is the result for antirollback.json that cannot be used. It
+// is not repaired: the record is what keeps old bundles and versions out.
+func (p *plan) recordError(err error) *Result {
+	switch {
+	case errors.Is(err, state.ErrCorrupt), errors.Is(err, state.ErrTooLarge):
+		return p.fail(codes.InternalError, "antirollback.json in the install directory is corrupt or missing although an installation exists; "+
+			"it is not repaired automatically: follow the recovery steps of the operations handbook")
+	case errors.Is(err, state.ErrNewerSchema):
+		return p.fail(codes.InstallDowngradeRejected, "the state files were written by a newer version of remotecc")
+	}
+	return p.fail(codes.InternalError, "cannot read antirollback.json: "+err.Error())
+}
+
+// checkStateDir is step 9: from the home directory down to the employee
+// state directory, nothing that exists may be a symbolic link, something
+// other than a directory, or owned by another account. What does not exist
+// yet passes: 1.13 creates it as the employee.
+func (p *plan) checkStateDir(ufs port.UserFS) *Result {
+	dirs, err := paths.EmployeeStateParents(p.user.Home)
+	if err != nil {
+		return p.fail(codes.StatePathUnsafe, err.Error())
+	}
+	unsafe := func(d, why string) *Result {
+		return p.fail(codes.StatePathUnsafe, fmt.Sprintf("%s %s", d, why))
+	}
+	for _, d := range append(dirs, p.stateDir) {
+		info, err := ufs.Lstat(d)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil
+		case errors.Is(err, port.ErrSymlink):
+			return unsafe(d, "is or passes through a symbolic link")
+		case err != nil:
+			return unsafe(d, fmt.Sprintf("cannot be described as %s: %v", p.user.Name, err))
+		case !info.IsDir():
+			return unsafe(d, "is not a directory")
+		}
+		uid, _, err := ufs.Owner(d)
+		switch {
+		case errors.Is(err, port.ErrSymlink):
+			return unsafe(d, "is or passes through a symbolic link")
+		case err != nil:
+			return unsafe(d, fmt.Sprintf("its owner cannot be read as %s: %v", p.user.Name, err))
+		case uid != p.user.UID:
+			return unsafe(d, fmt.Sprintf("is owned by uid %d, not by %s (uid %d)", uid, p.user.Name, p.user.UID))
+		}
+	}
+	return nil
+}
+
+// employee is the registered employee as state.json records it.
+func employee(u port.User) state.Employee {
+	return state.Employee{Kind: port.IdentityUID, Value: strconv.FormatUint(uint64(u.UID), 10)}
+}

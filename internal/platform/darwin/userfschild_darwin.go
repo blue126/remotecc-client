@@ -31,6 +31,7 @@ const (
 	opReadDir  = "readdir"
 	opRemove   = "remove"
 	opLstat    = "lstat"
+	opOwner    = "owner"
 )
 
 // The exit codes of the child. UserFS maps them back to errors. They stay
@@ -53,6 +54,12 @@ const (
 
 // errSymlink is what the child reports for a symbolic link in a path.
 var errSymlink = errors.New("symbolic link in path")
+
+// ownerReport is how the child reports the owner of a file for owner.
+type ownerReport struct {
+	UID uint32 `json:"uid"`
+	GID uint32 `json:"gid"`
+}
 
 // childEntry is how the child describes a file on its stdout: one JSON
 // object for lstat, an array of them for readdir.
@@ -100,7 +107,7 @@ func userFSChild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return exitUsage
 		}
 		perm = uint32(n)
-	case opRead, opReadDir, opRemove, opLstat:
+	case opRead, opReadDir, opRemove, opLstat, opOwner:
 		if len(args) != 2 {
 			fmt.Fprintln(stderr, "userfs: too many arguments")
 			return exitUsage
@@ -123,6 +130,8 @@ func userFSChild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = childRemove(p)
 	case opLstat:
 		err = childLstat(p, stdout)
+	case opOwner:
+		err = childOwner(p, stdout)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "userfs: %s: %v\n", op, err)
@@ -268,6 +277,19 @@ func childLstat(p string, stdout io.Writer) error {
 		return err
 	}
 	return json.NewEncoder(stdout).Encode(entryOf(path.Base(p), &st))
+}
+
+func childOwner(p string, stdout io.Writer) error {
+	dirfd, name, err := openParent(p)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(dirfd)
+	st, err := lstatAt(dirfd, name)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(stdout).Encode(ownerReport{UID: st.Uid, GID: st.Gid})
 }
 
 func childReadDir(p string, stdout io.Writer) error {

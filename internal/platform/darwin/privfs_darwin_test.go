@@ -319,7 +319,9 @@ func TestPrivFSRefusesRelativePaths(t *testing.T) {
 		_, err4 := p.ReadDir(rel)
 		err5 := p.Remove(rel)
 		_, err6 := p.Lstat(rel)
-		for i, err := range []error{err1, err2, err3, err4, err5, err6} {
+		err7 := p.SymlinkAtomic("t", rel)
+		err8 := p.CreateExclusive(rel, []byte("y"), 0o600)
+		for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8} {
 			if !errors.Is(err, fs.ErrInvalid) {
 				t.Errorf("%q, method %d: %v", rel, i+1, err)
 			}

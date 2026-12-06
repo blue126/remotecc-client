@@ -39,6 +39,18 @@ func (f *UserFS) mem() *memFS {
 // method of the port.
 func (f *UserFS) Symlink(target, path string) error { return f.mem().symlink(target, path) }
 
+// Chown sets the owner of path, which must not pass through a link. Every
+// node is owned by root (0, 0) until then. It is not a method of the port.
+func (f *UserFS) Chown(path string, uid, gid uint32) error { return f.mem().chown(path, uid, gid) }
+
+// Owner implements port.UserFS.
+func (f *UserFS) Owner(path string) (uid, gid uint32, err error) {
+	if f.Err != nil {
+		return 0, 0, f.Err
+	}
+	return f.mem().owner(path)
+}
+
 // ReadFile implements port.UserFS.
 func (f *UserFS) ReadFile(path string) ([]byte, error) {
 	if f.Err != nil {

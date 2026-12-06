@@ -1,0 +1,105 @@
+package cli
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/blue126/remotecc-client/internal/app/install"
+	"github.com/blue126/remotecc-client/internal/core/codes"
+	"github.com/blue126/remotecc-client/internal/port/fake"
+)
+
+// fixtureInstall runs the real install role on a machine where the process
+// is not elevated: it answers NEEDS_ADMIN before it uses any other port.
+func fixtureInstall(req install.Request) install.Result {
+	return install.Run(install.Deps{Version: "1.2.3-fixture", Env: &fake.Env{}}, req)
+}
+
+func TestParseInstall(t *testing.T) {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args []string
+		want install.Request
+	}{
+		{nil, install.Request{}},
+		{[]string{"/a/device-bundle.zip"}, install.Request{BundlePath: "/a/device-bundle.zip"}},
+		{[]string{"rel/device-bundle (1).zip"}, install.Request{BundlePath: filepath.Join(wd, "rel/device-bundle (1).zip")}},
+		{[]string{"--user", "alice"}, install.Request{User: "alice"}},
+		{[]string{"--user=alice", "--allow-dev-build", "/b.zip"}, install.Request{User: "alice", AllowDevBuild: true, BundlePath: "/b.zip"}},
+		{[]string{"/x/../b.zip", "--allow-dev-build", "--allow-dev-build"}, install.Request{AllowDevBuild: true, BundlePath: "/b.zip"}},
+	} {
+		got, detail := parseInstall(tc.args)
+		tc.want.Args = append([]string{}, tc.args...)
+		if detail != "" || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%q: %+v %q, want %+v", tc.args, got, detail, tc.want)
+		}
+	}
+	for _, args := range [][]string{
+		{"--user"},
+		{"--user", ""},
+		{"--user="},
+		{"--user", "a", "--user", "b"},
+		{"--user=a", "--user", "b"},
+		{"-u", "alice"},
+		{"--force"},
+		{"a.zip", "b.zip"},
+		{""},
+	} {
+		if _, detail := parseInstall(args); detail == "" {
+			t.Errorf("%q accepted", args)
+		}
+	}
+}
+
+func TestInstallCommand(t *testing.T) {
+	var got []install.Request
+	deps := Deps{Install: func(req install.Request) install.Result {
+		got = append(got, req)
+		return install.Result{Code: codes.OK, Fields: map[string]any{"stage": install.StagePrepared, "user": "alice", "dev_build": true}, Detail: install.DevBuildWarning}
+	}}
+	stdout, stderr, exit := runCLI(Commands(), deps, "install", "/d/device-bundle.zip", "--user", "alice", "--allow-dev-build")
+	if exit != 0 || len(got) != 1 || got[0].BundlePath != "/d/device-bundle.zip" || got[0].User != "alice" || !got[0].AllowDevBuild {
+		t.Fatalf("exit %d, requests %+v", exit, got)
+	}
+	var line map[string]any
+	if err := json.Unmarshal([]byte(stdout), &line); err != nil || line["code"] != "OK" || line["stage"] != "prepared" || line["dev_build"] != true {
+		t.Errorf("stdout %s", stdout)
+	}
+	if !strings.Contains(stderr, install.DevBuildWarning) {
+		t.Errorf("stderr %q", stderr)
+	}
+
+	// Wrong arguments never reach the role.
+	stdout, stderr, exit = runCLI(Commands(), deps, "install", "--bogus")
+	if exit != codes.InvalidArgument.ExitCode() || len(got) != 1 || !strings.Contains(stdout, "INVALID_ARGUMENT") || !strings.Contains(stderr, "remotecc install") {
+		t.Errorf("exit %d, stdout %s, stderr %q", exit, stdout, stderr)
+	}
+
+	// Without the role.
+	stdout, _, _ = runCLI(Commands(), Deps{}, "install")
+	if !strings.Contains(stdout, "UNSUPPORTED_ENVIRONMENT") {
+		t.Errorf("stdout %s", stdout)
+	}
+}
+
+// R2: NEEDS_ADMIN gives the command to copy, with the arguments as typed,
+// on stdout and on stderr.
+func TestInstallNeedsAdmin(t *testing.T) {
+	stdout, stderr, exit := runCLI(Commands(), fixtureDeps(), "install", "my bundle.zip", "--user=alice")
+	assertContract(t, loadSchema(t), stdout, stderr, exit, codes.NeedsAdmin)
+	const cmd = "sudo remotecc install 'my bundle.zip' --user=alice"
+	want := `{"schema_version":1,"code":"NEEDS_ADMIN","command":"` + cmd + `"}` + "\n"
+	if stdout != want {
+		t.Errorf("stdout %s\nwant   %s", stdout, want)
+	}
+	if !strings.Contains(stderr, cmd) {
+		t.Errorf("stderr %q", stderr)
+	}
+}

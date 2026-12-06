@@ -38,6 +38,18 @@ type PrivFS interface {
 	// Readlink returns the target of the symbolic link at path, as it is
 	// stored: it may be relative to the directory of path.
 	Readlink(path string) (string, error)
+	// SymlinkAtomic makes path a symbolic link to target: it makes the link
+	// under a temporary name in the same directory and renames it over
+	// path, which may be a link already, so that path is at every moment
+	// either the old entry or the new link. No temporary link is left behind
+	// on failure.
+	SymlinkAtomic(target, path string) error
+	// CreateExclusive creates the file at path with O_CREAT|O_EXCL and the
+	// permissions perm, without following a symbolic link, writes data and
+	// flushes it. When path exists, whatever it is, it fails with an error
+	// that matches fs.ErrExist and changes nothing. A failure after the file
+	// was made removes it.
+	CreateExclusive(path string, data []byte, perm fs.FileMode) error
 }
 
 // UserFS is file-system access to employee-owned paths (the employee state
@@ -63,4 +75,8 @@ type UserFS interface {
 	Remove(path string) error
 	// Lstat describes path, which must not be a symbolic link either.
 	Lstat(path string) (fs.FileInfo, error)
+	// Owner returns the numeric user and group IDs that own path, which
+	// must not be a symbolic link either. The child describes path as the
+	// employee and reports them back.
+	Owner(path string) (uid, gid uint32, err error)
 }

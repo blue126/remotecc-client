@@ -172,6 +172,21 @@ func (u *UserFS) Lstat(path string) (fs.FileInfo, error) {
 	return childInfo{e}, nil
 }
 
+// Owner implements port.UserFS: the child describes path as the employee,
+// without following a symbolic link in any component, and reports its user
+// and group ID.
+func (u *UserFS) Owner(path string) (uid, gid uint32, err error) {
+	out, err := u.do(opOwner, path, nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	var o ownerReport
+	if err := json.Unmarshal(out, &o); err != nil {
+		return 0, 0, &fs.PathError{Op: opOwner, Path: path, Err: fmt.Errorf("%w: unreadable output", ErrUserFSChild)}
+	}
+	return o.UID, o.GID, nil
+}
+
 // childInfo is the fs.FileInfo of what the child reported.
 type childInfo struct{ e childEntry }
 

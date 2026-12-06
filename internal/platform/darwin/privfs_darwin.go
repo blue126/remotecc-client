@@ -143,6 +143,12 @@ func (*PrivFS) WriteFileAtomic(path string, data []byte, perm fs.FileMode) error
 	if err := os.Rename(tmp, clean); err != nil {
 		return discard(err, tmp)
 	}
+	return syncDirOf(dir)
+}
+
+// syncDirOf opens dir and flushes it, so that a rename or a new entry in it
+// is on the disk.
+func syncDirOf(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {
 		return err
@@ -152,6 +158,62 @@ func (*PrivFS) WriteFileAtomic(path string, data []byte, perm fs.FileMode) error
 		err = cerr
 	}
 	return err
+}
+
+// SymlinkAtomic implements port.PrivFS. Like the fake, it takes path in its
+// clean form (filepath.Clean). It makes the link as ".<name>.tmp-<random
+// hex>" in the directory of path, renames it over path and flushes the
+// directory. rename(2) replaces a file or a link at path, never what a link
+// there points to, and fails for a directory. When flushing the directory
+// fails, path is the new link already and that error is returned.
+func (*PrivFS) SymlinkAtomic(target, path string) error {
+	if err := abs("symlink", path); err != nil {
+		return err
+	}
+	clean := filepath.Clean(path)
+	if clean == "/" {
+		return &fs.PathError{Op: "symlink", Path: path, Err: syscall.EISDIR}
+	}
+	dir, name := filepath.Dir(clean), filepath.Base(clean)
+	var tmp string
+	var err error
+	for range tmpTries {
+		b := make([]byte, tmpRandom)
+		_, _ = rand.Read(b) // never fails
+		tmp = filepath.Join(dir, "."+name+".tmp-"+hex.EncodeToString(b))
+		if err = os.Symlink(target, tmp); !errors.Is(err, fs.ErrExist) {
+			break
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, clean); err != nil {
+		return discard(err, tmp)
+	}
+	return syncDirOf(dir)
+}
+
+// CreateExclusive implements port.PrivFS. Like the fake, it takes path in
+// its clean form (filepath.Clean). It opens path with
+// O_CREAT|O_EXCL|O_NOFOLLOW, so that anything at path, a symbolic link
+// included, fails with EEXIST; sets its mode to perm&0o777 with fchmod, so
+// that the umask does not narrow it; writes data, flushes it with
+// F_FULLFSYNC and flushes the directory. A failure before the directory is
+// flushed removes the file.
+func (*PrivFS) CreateExclusive(path string, data []byte, perm fs.FileMode) error {
+	if err := abs("create", path); err != nil {
+		return err
+	}
+	clean := filepath.Clean(path)
+	f, err := os.OpenFile(clean, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, perm&0o777)
+	if err != nil {
+		return err
+	}
+	if err := fillTemp(f, data, perm&0o777); err != nil {
+		return discard(err, clean)
+	}
+	return syncDirOf(filepath.Dir(clean))
 }
 
 // createTemp makes a new temporary file for name in dir.

@@ -27,7 +27,9 @@ const secretMarker = "SECRET-MARKER-9f2d7c"
 // port that can hold secret material must hold secretMarker: the leaf
 // certificate and what ssh prints on stderr hold it.
 func fixtureDeps() Deps {
-	return newConnectDeps(fixtureStatus()).deps()
+	d := newConnectDeps(fixtureStatus()).deps()
+	d.Install = fixtureInstall
+	return d
 }
 
 // unsetFixtureDeps are the fields of Deps that fixtureDeps leaves unset, and
@@ -52,6 +54,7 @@ var fixtures = map[string]fixture{
 	"daemon":  {want: codes.InternalError},
 	"status":  {want: codes.OK},
 	"verify":  {want: codes.ConnectionVerified},
+	"install": {want: codes.NeedsAdmin},
 }
 
 // ---- minimal JSON Schema validator ----

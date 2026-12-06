@@ -281,6 +281,44 @@ func (m *memFS) symlink(target, p string) error {
 	return nil
 }
 
+// symlinkAtomic makes p a symbolic link to target, replacing what is at p
+// unless it is a directory. The parent must exist.
+func (m *memFS) symlinkAtomic(target, p string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, err := m.key("symlink", p, false)
+	if err != nil {
+		return err
+	}
+	if parent, ok := m.nodes[path.Dir(c)]; !ok || !parent.mode.IsDir() {
+		return m.pathErr("symlink", p, fs.ErrNotExist)
+	}
+	if n, ok := m.nodes[c]; ok && n.mode.IsDir() {
+		return m.pathErr("symlink", p, fmt.Errorf("is a directory"))
+	}
+	m.nodes[c] = &memNode{mode: fs.ModeSymlink | 0o777, target: target}
+	return nil
+}
+
+// createExclusive makes the file p with data, or fails with fs.ErrExist when
+// anything, a link included, is at p. The parent must exist.
+func (m *memFS) createExclusive(p string, data []byte, perm fs.FileMode) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, err := m.key("create", p, false)
+	if err != nil {
+		return err
+	}
+	if parent, ok := m.nodes[path.Dir(c)]; !ok || !parent.mode.IsDir() {
+		return m.pathErr("create", p, fs.ErrNotExist)
+	}
+	if _, ok := m.nodes[c]; ok {
+		return m.pathErr("create", p, fs.ErrExist)
+	}
+	m.nodes[c] = &memNode{data: append([]byte(nil), data...), mode: perm.Perm()}
+	return nil
+}
+
 // set changes the node p names, without following a final link.
 func (m *memFS) set(op, p string, change func(*memNode)) error {
 	m.mu.Lock()

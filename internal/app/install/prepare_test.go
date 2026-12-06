@@ -1,0 +1,331 @@
+package install
+
+import (
+	"errors"
+	"io/fs"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/blue126/remotecc-client/internal/buildinfo"
+	"github.com/blue126/remotecc-client/internal/core/codes"
+	"github.com/blue126/remotecc-client/internal/core/paths"
+	"github.com/blue126/remotecc-client/internal/port"
+	"github.com/blue126/remotecc-client/internal/port/fake"
+)
+
+// bundleKey is wg.key of ok-base.
+func bundleKey(t *testing.T) []byte {
+	t.Helper()
+	b, err := VerifyBundle(readVector(t, "ok-base"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b.Root.WGKeyFile.Reveal()
+}
+
+// wantPrepared checks the install directory after a successful install of
+// ok-base as version.
+func wantPrepared(t *testing.T, e *testEnv, version string) {
+	t.Helper()
+	bin := root + "/versions/" + version + "/remotecc"
+	if e.read(bin) != program {
+		t.Errorf("%s is not the running program", bin)
+	}
+	if info, err := e.priv.Lstat(bin); err != nil || info.Mode() != 0o755 {
+		t.Errorf("%s: %v, %v", bin, info.Mode(), err)
+	}
+	if target, err := e.priv.Readlink(root + "/current"); err != nil || target != "versions/"+version {
+		t.Errorf("current -> %q, %v", target, err)
+	}
+	if e.read(root+"/wg.key") != string(bundleKey(t)) {
+		t.Error("wg.key is not that of the bundle")
+	}
+	for _, f := range []string{"wg.key", "device.json", "state.json", "antirollback.json"} {
+		info, err := e.priv.Lstat(root + "/" + f)
+		if err != nil || info.Mode() != 0o600 {
+			t.Errorf("%s: %v, %v", f, info, err)
+		}
+	}
+	if strings.Contains(e.read(root+"/device.json"), strings.TrimSpace(string(bundleKey(t)))) {
+		t.Error("device.json holds the private key")
+	}
+	s := e.store()
+	d, err := s.Device()
+	if err != nil || d.DeviceID != deviceID || d.ClientPublicKey != clientKey {
+		t.Errorf("device %+v, %v", d, err)
+	}
+	st, err := s.State()
+	if err != nil || st.Route != "主线路" || !st.AutoCheck || st.Employee.Value != "501" || st.Employee.Kind != port.IdentityUID ||
+		st.EmployeeStateDir != home+"/EmployeeWorkspace/remotecc/"+deviceID {
+		t.Errorf("state %+v, %v", st, err)
+	}
+	a, err := s.AntiRollback()
+	if err != nil || a.IssuedAt[deviceID] != issuedAt || a.HighestRelease != "" {
+		t.Errorf("antirollback %+v, %v", a, err)
+	}
+	if info, err := e.priv.Lstat(root + "/logs"); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("logs: %v, %v", info, err)
+	}
+	// What install made passes its own check.
+	if err := paths.CheckInstall(e.priv, roots); err != nil {
+		t.Errorf("CheckInstall after install: %v", err)
+	}
+	if len(e.ufs.writes) != 0 {
+		t.Errorf("employee files written: %q", e.ufs.writes)
+	}
+	if e.lock.Held() {
+		t.Error("install lock still held")
+	}
+}
+
+// R4 and R1: a clean system, the bundle in the downloads directory.
+func TestPrepare(t *testing.T) {
+	e := newTestEnv(t)
+	zip := downloads + "/device-bundle.zip"
+	// Once read, the file on the disk is replaced: only the bytes read
+	// count.
+	e.ufs.afterRead = func(p string) {
+		if p == zip {
+			_ = e.home.WriteFileAtomic(zip, []byte("replaced"), 0o600)
+		}
+	}
+	res := Run(e.deps, Request{})
+	wantCode(t, res, codes.OK)
+	wantFields(t, res, map[string]any{"stage": "prepared", "user": "alice", "device_id": deviceID, "version": "1.2.3", "bundle": "device-bundle.zip"})
+	if _, ok := res.Fields["dev_build"]; ok || res.Detail != "" {
+		t.Errorf("release build: %v, %q", res.Fields, res.Detail)
+	}
+	if e.ufs.reads[zip] != 1 || e.ufs.reads[downloads+"/device-bundle.sha256"] != 1 {
+		t.Errorf("reads %v", e.ufs.reads)
+	}
+	wantPrepared(t, e, "1.2.3")
+	// Registered, not started: the first start belongs to 1.13.
+	wantCalls(t, e.svc, "Status", "Install")
+	if st, _ := e.svc.Status(); st != port.ServiceStopped {
+		t.Errorf("service %s", st)
+	}
+	if got := e.versions(); !slices.Equal(got, []string{"1.2.3"}) {
+		t.Errorf("versions %q", got)
+	}
+	// Nothing was written outside the install directory.
+	for _, w := range e.priv.Writes()[2:] { // the setup wrote the program
+		if !strings.HasPrefix(w.Path, root) {
+			t.Errorf("wrote %s %s", w.Op, w.Path)
+		}
+	}
+}
+
+// R3: a development build that --allow-dev-build lets through.
+func TestPrepareDevBuild(t *testing.T) {
+	e := newTestEnv(t)
+	e.deps.Version = buildinfo.DevVersion
+	res := Run(e.deps, Request{AllowDevBuild: true})
+	wantCode(t, res, codes.OK)
+	wantFields(t, res, map[string]any{"dev_build": true, "version": buildinfo.DevVersion})
+	if res.Detail != DevBuildWarning {
+		t.Errorf("detail %q", res.Detail)
+	}
+	wantPrepared(t, e, buildinfo.DevVersion)
+
+	// On a release build the flag changes nothing.
+	e = newTestEnv(t)
+	res = Run(e.deps, Request{AllowDevBuild: true})
+	wantCode(t, res, codes.OK)
+	if _, ok := res.Fields["dev_build"]; ok || res.Detail != "" {
+		t.Errorf("release build with the flag: %v, %q", res.Fields, res.Detail)
+	}
+	// A failure keeps the warning before its reason.
+	e = newTestEnv(t)
+	e.deps.Version = buildinfo.DevVersion
+	must(t, e.home.Remove(downloads+"/device-bundle.zip"))
+	res = e.runFailing(Request{AllowDevBuild: true})
+	if !strings.HasPrefix(res.Detail, DevBuildWarning+"\n") || res.Fields["dev_build"] != true {
+		t.Errorf("%v, %q", res.Fields, res.Detail)
+	}
+}
+
+// R7: interrupted after wg.key and before device.json, then run again with
+// the same bundle.
+func TestPrepareResumes(t *testing.T) {
+	e := newTestEnv(t)
+	boom := errors.New("disk full")
+	e.priv.FailWrite(root+"/device.json", boom, false)
+	res := Run(e.deps, Request{})
+	wantCode(t, res, codes.InternalError)
+	if _, err := e.priv.Lstat(root + "/wg.key"); err != nil {
+		t.Fatalf("wg.key was not written before the failure: %v", err)
+	}
+	if _, err := e.priv.Lstat(root + "/device.json"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("device.json: %v", err)
+	}
+	wantCalls(t, e.svc, "Status")
+	if e.lock.Held() {
+		t.Error("lock kept after a failure")
+	}
+
+	e.priv.FailWrite(root+"/device.json", nil, false)
+	res = Run(e.deps, Request{})
+	wantCode(t, res, codes.OK)
+	wantPrepared(t, e, "1.2.3")
+	// wg.key was kept as it was, not written again.
+	n := 0
+	for _, w := range e.priv.Writes() {
+		if w.Path == root+"/wg.key" {
+			n++
+		}
+	}
+	if n != 2 { // CreateExclusive twice, the second refused
+		t.Errorf("%d writes of wg.key", n)
+	}
+}
+
+// wg.key of another device is replaced, atomically.
+func TestPrepareReplacesOtherKey(t *testing.T) {
+	e := newTestEnv(t)
+	must(t, e.priv.MkdirAll(root, 0o755))
+	must(t, e.priv.WriteFileAtomic(root+"/wg.key", []byte("old key\n"), 0o600))
+	wantCode(t, Run(e.deps, Request{}), codes.OK)
+	wantPrepared(t, e, "1.2.3")
+	w := e.priv.Writes()
+	last := ""
+	for _, c := range w {
+		if c.Path == root+"/wg.key" {
+			last = c.Op
+		}
+	}
+	if last != "WriteFileAtomic" {
+		t.Errorf("wg.key last written by %s", last)
+	}
+}
+
+// R7: reinstalling another version stops the running daemon first, starts
+// it after, and keeps two versions.
+func TestReinstall(t *testing.T) {
+	e := newTestEnv(t)
+	e.deps.Version = "1.0.0"
+	wantCode(t, Run(e.deps, Request{}), codes.OK)
+	must(t, e.svc.Start()) // 1.13 starts it
+
+	for i, v := range []string{"1.1.0", "1.2.0"} {
+		e.svc = fake.NewInstalledService(true)
+		e.deps.Service = e.svc
+		e.deps.Version = v
+		res := Run(e.deps, Request{})
+		wantCode(t, res, codes.OK)
+		wantCalls(t, e.svc, "Status", "Stop", "Start")
+		if st, _ := e.svc.Status(); st != port.ServiceRunning {
+			t.Errorf("%s: service %s", v, st)
+		}
+		wantPrepared(t, e, v)
+		want := [][]string{{"1.0.0", "1.1.0"}, {"1.1.0", "1.2.0"}}[i]
+		if got := e.versions(); !slices.Equal(got, want) {
+			t.Errorf("%s: versions %q, want %q", v, got, want)
+		}
+	}
+
+	// A stopped daemon stays stopped.
+	e.svc = fake.NewInstalledService(false)
+	e.deps.Service = e.svc
+	e.deps.Version = "1.3.0"
+	wantCode(t, Run(e.deps, Request{}), codes.OK)
+	wantCalls(t, e.svc, "Status")
+
+	// The same version again keeps versions/ as it is.
+	e.svc = fake.NewInstalledService(false)
+	e.deps.Service = e.svc
+	must(t, e.priv.MkdirAll(root+"/versions/0.9.0", 0o755))
+	wantCode(t, Run(e.deps, Request{}), codes.OK)
+	if got := e.versions(); !slices.Equal(got, []string{"0.9.0", "1.2.0", "1.3.0"}) {
+		t.Errorf("same version: versions %q", got)
+	}
+}
+
+// A failure after the daemon was stopped starts it again.
+func TestPrepareFailureRestartsDaemon(t *testing.T) {
+	e := newTestEnv(t)
+	wantCode(t, Run(e.deps, Request{}), codes.OK)
+	e.svc = fake.NewInstalledService(true)
+	e.deps.Service = e.svc
+	e.deps.Version = "2.0.0"
+	e.priv.FailWrite(root+"/versions/2.0.0/remotecc", errors.New("disk full"), false)
+	res := Run(e.deps, Request{})
+	wantCode(t, res, codes.InternalError)
+	wantCalls(t, e.svc, "Status", "Stop", "Start")
+	if !strings.Contains(res.Detail, "started again") {
+		t.Errorf("detail %q", res.Detail)
+	}
+	if target, _ := e.priv.Readlink(root + "/current"); target != "versions/1.2.3" {
+		t.Errorf("current switched to %q despite the failure", target)
+	}
+}
+
+// Before anything is written, a failure changes nothing.
+func TestPrepareFailsWithoutChange(t *testing.T) {
+	e := newTestEnv(t)
+	e.deps.Executable = "/nowhere/remotecc"
+	e.startMark()
+	wantCode(t, Run(e.deps, Request{}), codes.InternalError)
+	e.noChange("unreadable program")
+
+	// PrepareInstall refuses state files of a newer schema.
+	e = newTestEnv(t)
+	must(t, e.priv.MkdirAll(root, 0o755))
+	must(t, e.priv.WriteFileAtomic(root+"/antirollback.json", []byte(`{"schema_version":1,"highest_release":"","rejected_releases":[],"issued_at":{}}`), 0o600))
+	must(t, e.priv.WriteFileAtomic(root+"/state.json", []byte(`{"schema_version":2}`), 0o600))
+	e.startMark()
+	wantCode(t, Run(e.deps, Request{}), codes.InstallDowngradeRejected)
+	e.noChange("newer schema")
+}
+
+// Install and uninstall exclude each other through the install lock.
+func TestPrepareLockHeld(t *testing.T) {
+	e := newTestEnv(t)
+	release, err := e.lock.Acquire()
+	must(t, err)
+	defer release()
+	res := Run(e.deps, Request{})
+	wantCode(t, res, codes.InternalError)
+	if !strings.Contains(res.Detail, "another install") {
+		t.Errorf("detail %q", res.Detail)
+	}
+	wantCalls(t, e.svc)
+	if _, err := e.priv.Lstat(root + "/wg.key"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("wg.key: %v", err)
+	}
+	release()
+	wantCode(t, Run(e.deps, Request{}), codes.OK)
+}
+
+// The record is checked again under the lock: a release verified meanwhile
+// counts.
+func TestPrepareRechecksVersionUnderLock(t *testing.T) {
+	e := newTestEnv(t)
+	p, res := validate(e.deps, Request{})
+	if res != nil {
+		t.Fatal(res.Detail)
+	}
+	e.highest("5.0.0")
+	wantCode(t, prepare(e.deps, p), codes.InstallDowngradeRejected)
+	wantCalls(t, e.svc)
+}
+
+func TestTrimVersions(t *testing.T) {
+	e := newTestEnv(t)
+	for _, v := range []string{"0.8.0", "0.9.0", "1.0.0"} {
+		must(t, e.priv.MkdirAll(root+"/versions/"+v, 0o755))
+		must(t, e.priv.WriteFileAtomic(root+"/versions/"+v+"/remotecc", []byte("x"), 0o755))
+	}
+	must(t, e.priv.MkdirAll(root+"/versions/0.7.0/nested", 0o755))
+	must(t, e.priv.WriteFileAtomic(root+"/versions/stray", []byte("x"), 0o600))
+	warnings := trimVersions(e.priv, root+"/versions", "1.0.0", "0.9.0")
+	if got := e.versions(); !slices.Equal(got, []string{"0.7.0", "0.9.0", "1.0.0"}) {
+		t.Errorf("versions %q", got)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "0.7.0") {
+		t.Errorf("warnings %q", warnings)
+	}
+	if w := trimVersions(e.priv, root+"/missing", "1.0.0", ""); len(w) != 1 {
+		t.Errorf("missing versions/: %q", w)
+	}
+}
