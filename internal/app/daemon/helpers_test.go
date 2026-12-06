@@ -51,6 +51,7 @@ const (
 type env struct {
 	t     *testing.T
 	ctx   context.Context
+	roots paths.Roots
 	key   fakehub.Key
 	hub   fakehub.Key
 	files paths.StateFileSet
@@ -297,8 +298,14 @@ func testRoots() paths.Roots {
 // newEnv returns an installation whose daemon does not run yet.
 func newEnv(t *testing.T) *env {
 	t.Helper()
+	return newEnvAt(t, testRoots())
+}
+
+// newEnvAt does so with the installation in roots.
+func newEnvAt(t *testing.T, roots paths.Roots) *env {
+	t.Helper()
 	e := &env{
-		t: t, key: fakehub.NewKey(t), hub: fakehub.NewKey(t),
+		t: t, roots: roots, key: fakehub.NewKey(t), hub: fakehub.NewKey(t),
 		lock:  &fake.InstanceLock{},
 		fs:    fake.NewPrivFS(),
 		lis:   &fake.ControlListener{},
@@ -311,15 +318,15 @@ func newEnv(t *testing.T) *env {
 	e.ctx = ctx
 	t.Cleanup(cancel)
 	var err error
-	if e.files, err = paths.StateFiles(testRoots()); err != nil {
+	if e.files, err = paths.StateFiles(e.roots); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.fs.MkdirAll(testRoots().Data, 0o755); err != nil {
+	if err := e.fs.MkdirAll(e.roots.Data, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	e.install(nil)
 	e.deps = Deps{
-		Version: "1.2.3", Roots: testRoots(), Lock: e.lock, FS: e.fs, Control: e.lis,
+		Version: "1.2.3", Roots: e.roots, Lock: e.lock, FS: e.fs, Control: e.lis,
 		Peers: &fake.PeerCred{ByConn: fake.PeerOf}, Clock: e.clock, NetConfig: e.nc, Resolver: e.res,
 		OpenTUN: e.openTUN, Bind: e.bind, Log: e.log.logger(),
 	}
@@ -348,10 +355,10 @@ func (e *env) install(edit func(*bundle.Bundle, *state.State)) {
 		edit(b, &st)
 	}
 	scratch := fake.NewPrivFS()
-	if err := scratch.MkdirAll(testRoots().Data, 0o755); err != nil {
+	if err := scratch.MkdirAll(e.roots.Data, 0o755); err != nil {
 		e.t.Fatal(err)
 	}
-	store, err := state.New(scratch, testRoots())
+	store, err := state.New(scratch, e.roots)
 	if err != nil {
 		e.t.Fatal(err)
 	}

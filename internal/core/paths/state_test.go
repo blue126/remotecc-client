@@ -129,6 +129,7 @@ func TestStateFilesIgnoreTheEnvironment(t *testing.T) {
 		roots         Roots
 		ok            bool
 		files, others StateFileSet
+		lock, log     File
 	}
 	ask := func() answer {
 		var a answer
@@ -136,6 +137,12 @@ func TestStateFilesIgnoreTheEnvironment(t *testing.T) {
 		if a.ok {
 			var err error
 			if a.files, err = StateFiles(a.roots); err != nil {
+				t.Fatal(err)
+			}
+			if a.lock, err = LockFile(a.roots); err != nil {
+				t.Fatal(err)
+			}
+			if a.log, err = DaemonLog(a.roots); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -157,6 +164,57 @@ func TestStateFilesIgnoreTheEnvironment(t *testing.T) {
 					t.Errorf("%+v, want %+v", got, want)
 				}
 			})
+		}
+	}
+}
+
+func TestDaemonLog(t *testing.T) {
+	for _, tc := range []struct {
+		goos  string
+		roots Roots
+		want  string
+	}{
+		{"darwin", Roots{"/p", "/d"}, "/d/logs/daemon.log"},
+		{"darwin", Roots{"/p", "/d/"}, "/d/logs/daemon.log"},
+		{"linux", Roots{"/", "/"}, "/logs/daemon.log"},
+		{"windows", Roots{`C:\Program Files\remotecc`, `D:\ProgramData\remotecc`}, `D:\ProgramData\remotecc\logs\daemon.log`},
+		{"windows", Roots{`C:\p`, `d:/data/`}, `d:/data\logs\daemon.log`},
+		{"windows", Roots{`C:\`, `C:\`}, `C:\logs\daemon.log`},
+		{"windows", Roots{`\\srv\share`, `\\srv\share\d`}, `\\srv\share\d\logs\daemon.log`},
+	} {
+		got, err := daemonLog(tc.goos, tc.roots)
+		if err != nil || got != (File{tc.want, 0o600}) {
+			t.Errorf("%s %+v: %+v, %v", tc.goos, tc.roots, got, err)
+		}
+	}
+	for goos, want := range map[string]string{
+		"darwin": "/Library/Application Support/remotecc/logs/daemon.log",
+		"linux":  "/opt/remotecc/logs/daemon.log",
+	} {
+		roots, _ := defaultRootsOf(goos)
+		if got, err := daemonLog(goos, roots); err != nil || got != (File{want, 0o600}) {
+			t.Errorf("%s default: %+v, %v", goos, got, err)
+		}
+	}
+	if LogDirMode != 0o700 {
+		t.Errorf("LogDirMode %v", LogDirMode)
+	}
+}
+
+func TestDaemonLogRefusesRoots(t *testing.T) {
+	good := map[string]string{"darwin": "/r", "linux": "/r", "windows": `C:\r`}
+	bad := map[string][]string{
+		"darwin":  {"", ".", "r", "./r", "../r", `C:\r`, `\r`, " /r"},
+		"linux":   {"", ".", "r", "./r", "../r", `C:\r`, `\r`, " /r"},
+		"windows": {"", ".", "r", `.\r`, `..\r`, "/r", `\r`, "C:", "C:r", `1:\r`, `\\`, `\\srv`, `\\srv\`, `\\\share`, `\\srv\\share`, `\\.\C:\r`, `\\?\C:\r`},
+	}
+	for goos, list := range bad {
+		for _, root := range list {
+			for _, roots := range []Roots{{Program: good[goos], Data: root}, {Program: root, Data: good[goos]}} {
+				if got, err := daemonLog(goos, roots); !errors.Is(err, ErrRoots) || got != (File{}) {
+					t.Errorf("%s: %+v: %+v, %v", goos, roots, got, err)
+				}
+			}
 		}
 	}
 }

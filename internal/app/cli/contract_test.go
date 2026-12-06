@@ -23,10 +23,18 @@ import (
 const secretMarker = "SECRET-MARKER-9f2d7c"
 
 // fixtureDeps returns Deps backed by fakes. Every field must be set (the
-// test below enforces it), and every fake port that can hold secret
-// material must hold secretMarker. Deps has no such port yet.
+// test below enforces it), except those in unsetFixtureDeps, and every fake
+// port that can hold secret material must hold secretMarker. Deps has no
+// such port yet.
 func fixtureDeps() Deps {
 	return Deps{Version: "1.2.3-fixture"}
+}
+
+// unsetFixtureDeps are the fields of Deps that fixtureDeps leaves unset, and
+// why.
+var unsetFixtureDeps = map[string]string{
+	// The daemon role would run until a signal; unset, it fails at once.
+	"Daemon": "the contract test must not block",
 }
 
 // fixture describes how the contract test runs one subcommand.
@@ -41,6 +49,7 @@ type fixture struct {
 // without an entry fails the contract test.
 var fixtures = map[string]fixture{
 	"version": {want: codes.OK},
+	"daemon":  {want: codes.InternalError},
 }
 
 // ---- minimal JSON Schema validator ----
@@ -253,8 +262,18 @@ func TestEverySubcommandHonoursTheContract(t *testing.T) {
 func TestFixtureDepsSetEveryField(t *testing.T) {
 	v := reflect.ValueOf(fixtureDeps())
 	for i := range v.NumField() {
-		if v.Field(i).IsZero() {
-			t.Errorf("fixtureDeps leaves Deps.%s unset", v.Type().Field(i).Name)
+		name := v.Type().Field(i).Name
+		_, exempt := unsetFixtureDeps[name]
+		switch unset := v.Field(i).IsZero(); {
+		case unset && !exempt:
+			t.Errorf("fixtureDeps leaves Deps.%s unset", name)
+		case !unset && exempt:
+			t.Errorf("fixtureDeps sets Deps.%s, which unsetFixtureDeps lists as unset", name)
+		}
+	}
+	for name := range unsetFixtureDeps {
+		if _, ok := v.Type().FieldByName(name); !ok {
+			t.Errorf("Deps has no field %s", name)
 		}
 	}
 }

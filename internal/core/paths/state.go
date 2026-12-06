@@ -83,6 +83,26 @@ func lockFile(goos string, roots Roots) (File, error) {
 	return dataFile(goos, roots, "daemon.lock"), nil
 }
 
+// DaemonLog returns the log file of the daemon below roots, or ErrRoots. It
+// is logs/daemon.log in the data root; LogDirMode is the mode of logs.
+func DaemonLog(roots Roots) (File, error) { return daemonLog(runtime.GOOS, roots) }
+
+// LogDirMode is the mode the directory of the logs is created with.
+const LogDirMode fs.FileMode = 0o700
+
+func daemonLog(goos string, roots Roots) (File, error) {
+	if !isAbs(goos, roots.Program) || !isAbs(goos, roots.Data) {
+		return File{}, ErrRoots
+	}
+	f := dataFile(goos, roots, "logs")
+	if goos == "windows" {
+		f.Path += `\daemon.log`
+	} else {
+		f.Path = path.Join(f.Path, "daemon.log")
+	}
+	return f, nil
+}
+
 // dataFile is the private file name directly in the data root. The roots
 // have been checked.
 func dataFile(goos string, roots Roots, name string) File {

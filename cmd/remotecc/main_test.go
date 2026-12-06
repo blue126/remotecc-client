@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -15,7 +17,7 @@ import (
 
 // run invokes the CLI exactly as main does, with captured output.
 func run(args []string, stdout, stderr *bytes.Buffer) int {
-	return cli.Main(args, stdout, stderr, cli.Deps{Version: buildinfo.Version})
+	return cli.Main(args, stdout, stderr, newDeps())
 }
 
 // singleJSONLine asserts out is exactly one newline-terminated JSON object
@@ -158,5 +160,27 @@ func TestVersionInjectedByLdflags(t *testing.T) {
 		if !strings.Contains(stderr.String(), "usage: remotecc") {
 			t.Errorf("run %v: stderr lacks usage: %q", tc.args, stderr.String())
 		}
+	}
+
+	// The daemon role refuses at once: tests do not run as root, and other
+	// systems have no adapters.
+	if runtime.GOOS == "darwin" && os.Geteuid() == 0 {
+		t.Skip("would start the daemon as root")
+	}
+	want := "UNSUPPORTED_ENVIRONMENT"
+	if runtime.GOOS == "darwin" {
+		want = "NEEDS_ADMIN"
+	}
+	stdout.Reset()
+	stderr.Reset()
+	cmd = exec.Command(bin, "daemon")
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 3 {
+		t.Errorf("run daemon: %v", err)
+	}
+	if m := singleJSONLine(t, stdout.String()); m["code"] != want {
+		t.Errorf("run daemon: stdout = %q, want %s", stdout.String(), want)
 	}
 }

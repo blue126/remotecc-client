@@ -1,10 +1,15 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
+	"github.com/blue126/remotecc-client/internal/app/daemon"
 	"github.com/blue126/remotecc-client/internal/core/codes"
 )
 
@@ -14,6 +19,9 @@ import (
 type Deps struct {
 	// Version is the semver of this build.
 	Version string
+	// Daemon runs the daemon role until ctx is cancelled, and returns what
+	// daemon.Code takes. nil means the role is not available.
+	Daemon func(ctx context.Context) error
 }
 
 // Result is what a subcommand hands back to Main, which alone writes it out.
@@ -44,7 +52,31 @@ type Command struct {
 func Commands() []Command {
 	return []Command{
 		{Name: "version", Summary: "print the build version", Run: runVersion},
+		{Name: "daemon", Summary: "run the daemon (started by the system service)", Run: runDaemon},
 	}
+}
+
+// stopSignals end the daemon role.
+var stopSignals = []os.Signal{syscall.SIGTERM, os.Interrupt}
+
+// runDaemon runs the daemon role until it fails or a stop signal arrives.
+func runDaemon(deps Deps, args []string) Result {
+	if len(args) > 0 {
+		return Result{Code: codes.InvalidArgument, Detail: "daemon takes no arguments"}
+	}
+	if deps.Daemon == nil {
+		return Result{Code: codes.InternalError, Detail: "the daemon role is not available"}
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), stopSignals...)
+	defer stop()
+	// After the first signal, the next one gets the default handling, which
+	// ends a daemon whose shutdown hangs.
+	context.AfterFunc(ctx, stop)
+	res := Result{Code: daemon.Code(deps.Daemon(ctx))}
+	if res.Code == codes.NeedsAdmin {
+		res.Detail = "the daemon runs as root: sudo remotecc daemon"
+	}
+	return res
 }
 
 func runVersion(deps Deps, args []string) Result {
