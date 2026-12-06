@@ -241,6 +241,8 @@ func checkImport(module, file, imp string) string {
 			return "core/bundle and core/trust must not import " + imp + " (bundles and keys are bytes, never paths)"
 		case internal && under(target, "internal/port") && (under(pkgDir, bundlePkg) || under(pkgDir, trustPkg)):
 			return "core/bundle and core/trust must not import internal/port (its file ports read by path)"
+		case internal && !under(target, "internal/core") && !under(target, "internal/port"):
+			return "core may import only internal/core and internal/port (other internal packages can reach os)"
 		}
 
 	case under(pkgDir, "internal/port"):

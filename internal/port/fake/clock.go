@@ -111,7 +111,14 @@ func (t *Timer) Stop() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if t.fired {
-		return false
+		// Like time.Timer since Go 1.23: a fire time nobody has received yet
+		// is discarded, so no stale value can be read after Stop returns.
+		select {
+		case <-t.ch:
+			return true
+		default:
+			return false
+		}
 	}
 	for i, p := range c.timers {
 		if p == t {

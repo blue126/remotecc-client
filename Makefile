@@ -28,6 +28,10 @@ check-version:
 		echo "error: VERSION is empty; omit it for 0.0.0-dev or set e.g. VERSION=1.2.3" >&2; \
 		exit 1; \
 	fi
+	@if ! printf '%s\n' '$(VERSION)' | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$$'; then \
+		echo "error: VERSION '$(VERSION)' is not a semver such as 1.2.3 (no leading v)" >&2; \
+		exit 1; \
+	fi
 
 build: check-version
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o bin/remotecc$(GOEXE) ./cmd/remotecc

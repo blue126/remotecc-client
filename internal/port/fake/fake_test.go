@@ -57,6 +57,23 @@ func TestClockAdvanceFiresDueTimers(t *testing.T) {
 	}
 }
 
+func TestClockStopDiscardsUnreceivedFire(t *testing.T) {
+	c := NewClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	tm := c.NewTimer(time.Second)
+	c.Advance(time.Second)
+	if !tm.Stop() {
+		t.Fatal("Stop on fired but unreceived timer = false")
+	}
+	select {
+	case got := <-tm.C():
+		t.Fatalf("stale fire time %v readable after Stop", got)
+	default:
+	}
+	if tm.Stop() {
+		t.Error("second Stop = true")
+	}
+}
+
 func TestClockTimersReceiveOwnDeadline(t *testing.T) {
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	c := NewClock(start)

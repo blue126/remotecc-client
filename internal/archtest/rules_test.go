@@ -106,6 +106,7 @@ func TestSyntheticViolationsAreReported(t *testing.T) {
 	bad("internal/core/a/plat.go", "a", "plat", mod+"/internal/platform/darwin", "core must not import internal/platform")
 	bad("internal/core/a/fake.go", "a", ".", mod+"/internal/port/fake", "core must not import internal/port/fake")
 	bad("internal/core/a/bi.go", "a", "", mod+"/internal/buildinfo", "core must not import internal/buildinfo")
+	bad("internal/core/a/arch.go", "a", "", mod+"/internal/archtest", "core may import only internal/core and internal/port")
 	bad("internal/core/a/os_windows.go", "a", "", "os", "core must not import os")
 	bad("internal/core/a/exec_linux.go", "a", "run", "os/exec", "core must not import os/exec")
 	bad("internal/core/a/ioutil.go", "a", "", "io/ioutil", "core must not import io/ioutil")
