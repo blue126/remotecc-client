@@ -133,7 +133,13 @@ func (r *run) step(c Check) bool {
 		return r.daemon()
 	case CheckTunnel:
 		if r.status.Tunnel != control.TunnelStateUp {
-			return r.fail(codes.TunnelDown, "the tunnel is "+string(r.status.Tunnel))
+			// Only known states are named: the value comes from the daemon.
+			state := "not up"
+			switch r.status.Tunnel {
+			case control.TunnelStateDown, control.TunnelStateConnecting:
+				state = string(r.status.Tunnel)
+			}
+			return r.fail(codes.TunnelDown, "the tunnel is "+state)
 		}
 	case CheckHandshake:
 		return r.handshake()
@@ -158,6 +164,13 @@ func (r *run) daemon() bool {
 	}
 	r.status = s
 	r.report.Status = &s
+	// A daemon whose tunnel is not up may not have read device.json yet
+	// (right after it starts) and then names no device: ownership cannot be
+	// judged, and the tunnel check that follows reports TUNNEL_DOWN. A
+	// daemon with the tunnel up always names its device.
+	if s.DeviceID == nil && s.Tunnel != control.TunnelStateUp {
+		return true
+	}
 	if !OwnDevice(s) {
 		return r.fail(codes.DaemonNotRunning, "the daemon does not belong to this device")
 	}

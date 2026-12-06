@@ -166,6 +166,13 @@ func TestMatrix(t *testing.T) {
 		"tunnel connecting": {status: func(s *control.StatusData) { s.Tunnel, s.Route = control.TunnelStateConnecting, nil },
 			want: codes.TunnelDown, states: "ok failed skipped skipped skipped skipped", counts: counts{1, 0, 0}},
 
+		"connecting before the device is read": {status: func(s *control.StatusData) {
+			s.Tunnel, s.Route = control.TunnelStateConnecting, nil
+			s.DeviceID, s.VMHostname, s.TLSCertificateSHA256, s.DesktopURL = nil, nil, nil, nil
+		}, want: codes.TunnelDown, states: "ok failed skipped skipped skipped skipped", counts: counts{1, 0, 0}},
+		"up without a device": {status: func(s *control.StatusData) { s.DeviceID = nil },
+			want: codes.DaemonNotRunning, states: "failed skipped skipped skipped skipped skipped", counts: counts{1, 0, 0}},
+
 		"handshake 181 s ago": {status: func(s *control.StatusData) {
 			s.LastHandshake = ptr(now.Add(-181 * time.Second).Format(time.RFC3339))
 		}, want: codes.NoRecentHandshake, states: "ok ok failed skipped skipped skipped", counts: counts{1, 0, 0}},
