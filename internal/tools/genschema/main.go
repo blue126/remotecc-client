@@ -370,7 +370,7 @@ func bundleDocument(root reflect.Type, table []bundle.Constraint, examples []any
 	return document{
 		source:      "internal/core/bundle",
 		title:       "remotecc device bundle manifest v3",
-		description: "manifest.json of a device bundle. Rules a schema cannot express (strict JSON, signature, cross-field checks) are in bundle-v3.md. Patterns match the whole value; a trailing line feed never matches.",
+		description: "manifest.json of a device bundle. Rules a schema cannot express (strict JSON, signature, cross-field checks) are in bundle-v3.md. Patterns are ECMA-262 regular expressions, as JSON Schema requires, and match the whole value; a trailing line feed never matches. Some libraries do not follow ECMA-262 here (Python's re lets a trailing line feed through $), so also check every pattern-checked string for control characters, as bundle-v3.md says.",
 		fields:      table,
 		closed:      func(reflect.Type) bool { return true },
 		body:        func(r *renderer) (object, error) { return r.structSchema(root) },
