@@ -103,6 +103,30 @@ func daemonLog(goos string, roots Roots) (File, error) {
 	return f, nil
 }
 
+// ServiceLabel is the name the daemon is registered under with the system
+// service manager: the label of the LaunchDaemon on macOS.
+const ServiceLabel = "com.github.blue126.remotecc"
+
+// ErrNoCurrent reports an operating system whose service does not run the
+// program through the current link: on Windows the service points at a
+// version directly (AD-8).
+var ErrNoCurrent = errors.New("paths: the service of this operating system does not run current")
+
+// ServiceExecutable returns the program the service runs: remotecc in the
+// current link of the program root, which an update swaps (AD-8). It returns
+// ErrRoots for roots that are not absolute and ErrNoCurrent on Windows.
+func ServiceExecutable(roots Roots) (string, error) { return serviceExecutable(runtime.GOOS, roots) }
+
+func serviceExecutable(goos string, roots Roots) (string, error) {
+	if !isAbs(goos, roots.Program) || !isAbs(goos, roots.Data) {
+		return "", ErrRoots
+	}
+	if goos == "windows" {
+		return "", ErrNoCurrent
+	}
+	return path.Join(roots.Program, "current", "remotecc"), nil
+}
+
 // dataFile is the private file name directly in the data root. The roots
 // have been checked.
 func dataFile(goos string, roots Roots, name string) File {

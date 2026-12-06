@@ -130,6 +130,7 @@ func TestStateFilesIgnoreTheEnvironment(t *testing.T) {
 		ok            bool
 		files, others StateFileSet
 		lock, log     File
+		exe           string
 	}
 	ask := func() answer {
 		var a answer
@@ -143,6 +144,9 @@ func TestStateFilesIgnoreTheEnvironment(t *testing.T) {
 				t.Fatal(err)
 			}
 			if a.log, err = DaemonLog(a.roots); err != nil {
+				t.Fatal(err)
+			}
+			if a.exe, err = ServiceExecutable(a.roots); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -213,6 +217,60 @@ func TestDaemonLogRefusesRoots(t *testing.T) {
 			for _, roots := range []Roots{{Program: good[goos], Data: root}, {Program: root, Data: good[goos]}} {
 				if got, err := daemonLog(goos, roots); !errors.Is(err, ErrRoots) || got != (File{}) {
 					t.Errorf("%s: %+v: %+v, %v", goos, roots, got, err)
+				}
+			}
+		}
+	}
+}
+
+func TestServiceExecutable(t *testing.T) {
+	for _, tc := range []struct {
+		goos  string
+		roots Roots
+		want  string
+	}{
+		{"darwin", Roots{"/p", "/d"}, "/p/current/remotecc"},
+		{"darwin", Roots{"/p/", "/d"}, "/p/current/remotecc"},
+		{"darwin", Roots{"/Library/Application Support/remotecc", "/Library/Application Support/remotecc"}, "/Library/Application Support/remotecc/current/remotecc"},
+		{"linux", Roots{"/", "/"}, "/current/remotecc"},
+		{"linux", Roots{"/opt/remotecc", "/d"}, "/opt/remotecc/current/remotecc"},
+	} {
+		got, err := serviceExecutable(tc.goos, tc.roots)
+		if err != nil || got != tc.want {
+			t.Errorf("%s %+v: %q, %v", tc.goos, tc.roots, got, err)
+		}
+	}
+	for goos, want := range map[string]string{
+		"darwin": "/Library/Application Support/remotecc/current/remotecc",
+		"linux":  "/opt/remotecc/current/remotecc",
+	} {
+		roots, _ := defaultRootsOf(goos)
+		if got, err := serviceExecutable(goos, roots); err != nil || got != want {
+			t.Errorf("%s default: %q, %v", goos, got, err)
+		}
+	}
+	for _, roots := range []Roots{{`C:\Program Files\remotecc`, `D:\ProgramData\remotecc`}, {`C:\`, `C:\`}} {
+		if got, err := serviceExecutable("windows", roots); !errors.Is(err, ErrNoCurrent) || got != "" {
+			t.Errorf("windows %+v: %q, %v", roots, got, err)
+		}
+	}
+	if ServiceLabel != "com.github.blue126.remotecc" {
+		t.Errorf("ServiceLabel %q", ServiceLabel)
+	}
+}
+
+func TestServiceExecutableRefusesRoots(t *testing.T) {
+	good := map[string]string{"darwin": "/r", "linux": "/r", "windows": `C:\r`}
+	bad := map[string][]string{
+		"darwin":  {"", ".", "r", "./r", "../r", `C:\r`, `\r`, " /r"},
+		"linux":   {"", ".", "r", "./r", "../r", `C:\r`, `\r`, " /r"},
+		"windows": {"", ".", "r", `.\r`, `..\r`, "/r", `\r`, "C:", "C:r", `1:\r`, `\\`, `\\srv`, `\\srv\`, `\\\share`, `\\srv\\share`, `\\.\C:\r`, `\\?\C:\r`},
+	}
+	for goos, list := range bad {
+		for _, root := range list {
+			for _, roots := range []Roots{{Program: good[goos], Data: root}, {Program: root, Data: good[goos]}} {
+				if got, err := serviceExecutable(goos, roots); !errors.Is(err, ErrRoots) || got != "" {
+					t.Errorf("%s: %+v: %q, %v", goos, roots, got, err)
 				}
 			}
 		}
