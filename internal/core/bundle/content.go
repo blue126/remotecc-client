@@ -201,7 +201,14 @@ func validClientKey(data []byte) bool {
 		return false
 	}
 	block, rest := pem.Decode(data)
-	if block == nil || block.Type != pemType || len(block.Headers) != 0 || len(rest) != 0 {
+	if block == nil || block.Type != pemType || len(block.Headers) != 0 || len(rest) != 0 ||
+		len(data) < len(pemBegin)+len(pemEnd) {
+		return false
+	}
+	// pem.Decode does not decode strictly: it accepts set unused bits in the
+	// last base64 quantum, which OpenSSH refuses. Line feeds are ignored.
+	body := data[len(pemBegin) : len(data)-len(pemEnd)]
+	if _, err := base64.StdEncoding.Strict().DecodeString(string(body)); err != nil {
 		return false
 	}
 	// Rebuild the whole structure from what may vary and compare: OpenSSH

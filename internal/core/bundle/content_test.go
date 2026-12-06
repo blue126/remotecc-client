@@ -252,6 +252,18 @@ func TestClientKeyRules(t *testing.T) {
 		{"PKCS8 ed25519", layer, bad, set(pemOf("PRIVATE"+" KEY", pkcs8))},
 		{"PKCS8 in an OpenSSH frame", layer, bad, set(pemOf(openssh, pkcs8))},
 		{"not base64", layer, bad, set([]byte(begin + "!!!!\n" + end))},
+		{"unused bits set", layer, bad, func(d *draft) {
+			// The blob is 242 bytes, so the body ends in one "=" and its
+			// last character carries 2 unused bits, which must be zero.
+			const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+			body := []byte(base64.StdEncoding.EncodeToString(newOpenSSHKey().blob()))
+			if !bytes.HasSuffix(body, []byte("=")) || bytes.HasSuffix(body, []byte("==")) {
+				t.Fatalf("body does not end in one =: %q", body[len(body)-4:])
+			}
+			last := len(body) - 2
+			body[last] = alphabet[strings.IndexByte(alphabet, body[last])|1]
+			d.files[FileClientKey] = []byte(begin + string(body) + "\n" + end)
+		}},
 
 		{"with passphrase", layer, bad, set(sshKeyFile(t, baseSSH, "passphrase"))},
 		{"ECDSA", layer, bad, set(sshKeyFile(t, rsaLike, ""))},
