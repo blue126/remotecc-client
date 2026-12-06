@@ -134,6 +134,7 @@ var trustAPI = []string{
 	`func EmbeddedBundleKeys() BundleKeys`,
 	`func NewBundleKeys(keys ...PublicKey) (BundleKeys, error)`,
 	`func ParsePublicKey(file []byte) (PublicKey, error)`,
+	`func WithExtraBundleKeys(base BundleKeys, lines string) (BundleKeys, error)`,
 	`method (id KeyID) String() string`,
 	`method (k BundleKeys) Verify(message, signature []byte) error`,
 	`method (k PublicKey) ID() KeyID`,
@@ -519,8 +520,15 @@ func TestAPICheckCatchesViolations(t *testing.T) {
 // ---- use of the packages elsewhere ----
 
 // keyMakers are the functions of core/trust that make keys or key sets from
-// data. Only core/trust itself and tests may use them.
-var keyMakers = []string{"ParsePublicKey", "NewBundleKeys"}
+// data. Only core/trust itself, tests and keyMakerUses may use them.
+var keyMakers = []string{"ParsePublicKey", "NewBundleKeys", "WithExtraBundleKeys"}
+
+// keyMakerUses are the production files outside core/trust that may refer to
+// one key maker, exactly once: install adds the keys injected into a
+// development build.
+var keyMakerUses = map[string]string{
+	"internal/app/install/verify.go": "WithExtraBundleKeys",
+}
 
 // trustProblems scans the production files under root for code that makes a
 // key set outside core/trust, or opens a zip by path.
@@ -537,6 +545,7 @@ func trustProblems(root, module string) ([]string, error) {
 			problems = append(problems, fmt.Sprintf("%s:%d: %s", rel, fset.Position(n.Pos()).Line, what))
 		}
 		outside := !under(rel, trustPkg)
+		allowed, uses := keyMakerUses[rel], 0
 		for _, spec := range f.Imports {
 			imp, err := strconv.Unquote(spec.Path.Value)
 			if err != nil {
@@ -561,6 +570,8 @@ func trustProblems(root, module string) ([]string, error) {
 				switch {
 				case imp == "archive/zip" && name == "OpenReader":
 					report(n, "uses zip.OpenReader")
+				case imp == trustImport && outside && name == allowed && uses == 0:
+					uses++
 				case imp == trustImport && outside && slices.Contains(keyMakers, name):
 					report(n, "uses trust."+name)
 				}
@@ -596,16 +607,19 @@ func TestTrustCheckCatchesViolations(t *testing.T) {
 	const imp = "import \"" + mod + "/internal/core/trust\"\n\n"
 	root := t.TempDir()
 	writeFiles(t, root, map[string]string{
-		"go.mod":                        "module " + mod + "\n\ngo 1.27\n",
-		"internal/app/install/call.go":  "package install\n\n" + imp + "func f(b []byte) { k, _ := trust.ParsePublicKey(b); _, _ = trust.NewBundleKeys(k) }\n",
-		"internal/app/install/value.go": "package install\n\n" + imp + "var make = trust.NewBundleKeys\n",
-		"internal/app/install/alias.go": "package install\n\nimport tr \"" + mod + "/internal/core/trust\"\n\nvar make2 = tr.ParsePublicKey\n",
-		"internal/app/install/dot.go":   "package install\n\nimport . \"" + mod + "/internal/core/trust\"\n\nvar make3 = NewBundleKeys\n",
-		"internal/app/install/lit.go":   "package install\n\n" + imp + "var none = trust.BundleKeys{}\nvar key = &trust.PublicKey{}\n",
-		"internal/core/bundle/x.go":     "package bundle\n\n" + imp + "var parse = trust.ParsePublicKey\n",
-		"internal/core/bundle/zip.go":   "package bundle\n\nimport z \"archive/zip\"\n\nvar open = z.OpenReader\n",
-		"internal/core/trust/zip.go":    "package trust\n\nimport . \"archive/zip\"\n\nvar open = OpenReader\n",
-		"internal/app/cli/zip.go":       "package cli\n\nimport \"archive/zip\"\n\nfunc f() { _, _ = zip.OpenReader(\"x\") }\n",
+		"go.mod":                         "module " + mod + "\n\ngo 1.27\n",
+		"internal/app/install/call.go":   "package install\n\n" + imp + "func f(b []byte) { k, _ := trust.ParsePublicKey(b); _, _ = trust.NewBundleKeys(k) }\n",
+		"internal/app/install/value.go":  "package install\n\n" + imp + "var make = trust.NewBundleKeys\n",
+		"internal/app/install/alias.go":  "package install\n\nimport tr \"" + mod + "/internal/core/trust\"\n\nvar make2 = tr.ParsePublicKey\n",
+		"internal/app/install/dot.go":    "package install\n\nimport . \"" + mod + "/internal/core/trust\"\n\nvar make3 = NewBundleKeys\n",
+		"internal/app/install/lit.go":    "package install\n\n" + imp + "var none = trust.BundleKeys{}\nvar key = &trust.PublicKey{}\n",
+		"internal/core/bundle/x.go":      "package bundle\n\n" + imp + "var parse = trust.ParsePublicKey\n",
+		"internal/core/bundle/zip.go":    "package bundle\n\nimport z \"archive/zip\"\n\nvar open = z.OpenReader\n",
+		"internal/core/trust/zip.go":     "package trust\n\nimport . \"archive/zip\"\n\nvar open = OpenReader\n",
+		"internal/app/cli/zip.go":        "package cli\n\nimport \"archive/zip\"\n\nfunc f() { _, _ = zip.OpenReader(\"x\") }\n",
+		"internal/app/install/verify.go": "package install\n\n" + imp + "func h(k trust.BundleKeys) {\n\t_, _ = trust.WithExtraBundleKeys(k, \"\")\n\t_, _ = trust.WithExtraBundleKeys(k, \"\")\n\t_, _ = trust.ParsePublicKey(nil)\n}\n",
+		"internal/app/install/extra.go":  "package install\n\n" + imp + "var extra = trust.WithExtraBundleKeys\n",
+		"internal/app/cli/extra.go":      "package cli\n\n" + imp + "var extra = trust.WithExtraBundleKeys\n",
 		// Allowed.
 		"internal/app/install/ok.go":      "package install\n\n" + imp + "func g(k trust.BundleKeys) trust.BundleKeys { _ = k.Verify(nil, nil); return trust.EmbeddedBundleKeys() }\n",
 		"internal/app/install/ok_test.go": "package install\n\n" + imp + "var forTest = trust.NewBundleKeys\n",
@@ -614,14 +628,18 @@ func TestTrustCheckCatchesViolations(t *testing.T) {
 		"internal/app/cli/other.go":       "package cli\n\nimport \"example.com/other/trust\"\n\nvar make = trust.NewBundleKeys\n",
 	})
 	want := []string{
+		"internal/app/cli/extra.go:5: uses trust.WithExtraBundleKeys",
 		"internal/app/cli/zip.go:5: uses zip.OpenReader",
 		"internal/app/install/alias.go:5: uses trust.ParsePublicKey",
 		"internal/app/install/call.go:5: uses trust.NewBundleKeys",
 		"internal/app/install/call.go:5: uses trust.ParsePublicKey",
 		"internal/app/install/dot.go:3: dot import of " + mod + "/internal/core/trust",
+		"internal/app/install/extra.go:5: uses trust.WithExtraBundleKeys",
 		"internal/app/install/lit.go:5: constructs trust.BundleKeys",
 		"internal/app/install/lit.go:6: constructs trust.PublicKey",
 		"internal/app/install/value.go:5: uses trust.NewBundleKeys",
+		"internal/app/install/verify.go:7: uses trust.WithExtraBundleKeys",
+		"internal/app/install/verify.go:8: uses trust.ParsePublicKey",
 		"internal/core/bundle/x.go:5: uses trust.ParsePublicKey",
 		"internal/core/bundle/zip.go:5: uses zip.OpenReader",
 		"internal/core/trust/zip.go:3: dot import of archive/zip",

@@ -14,3 +14,14 @@ var Version = "0.0.0-dev"
 func IsDev() bool {
 	return Version == DevVersion
 }
+
+// DevBundleKeys holds extra device bundle public keys that a development
+// build trusts besides the built-in ones: the second line of minisign public
+// key files, separated by commas. It is set with
+//
+//	-ldflags "-X github.com/blue126/remotecc-client/internal/buildinfo.DevBundleKeys=RWQ...,RWQ..."
+//
+// (make DEV_BUNDLE_KEYS=...). Builds whose Version is not DevVersion ignore
+// it. It must stay a string literal initializer so the linker can override
+// it.
+var DevBundleKeys = ""

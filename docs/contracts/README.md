@@ -58,6 +58,18 @@ committed one.
 - `bundle-v3.md`: the device bundle v3 contract: outer and inner files,
   manifest fields and the order of validation.
 - `signing.md`: minisign signature format and key sets, with a worked sample.
+- `handoff.md`: the handoff of the contract to the issuer: contract version,
+  roles, acceptance steps, rules for acceptance material, the format for
+  contract issues and the result of the blind rehearsal.
+
+## Acceptance tool
+
+`internal/tools/checkbundle` (`make checkbundle`) checks an issuer's bundle
+with the same function install uses and compares it field by field with the
+issuer's declaration (`expected.json`). A development build trusts extra test
+keys given as `DEV_BUNDLE_KEYS`; release builds ignore them. It prints only
+result codes, layers, field names and whether each field matches. Its README
+describes the declaration format; it is not part of the release binaries.
 
 ## Test vectors
 

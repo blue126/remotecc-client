@@ -1,11 +1,20 @@
 # Unified build entry points. All builds are pure Go (CGO disabled) and use
 # -trimpath. Override VERSION to inject a release semver:
 #   make cross VERSION=1.2.3
+# A development build (VERSION left at 0.0.0-dev) can trust extra device
+# bundle test keys: the second line of minisign public key files, separated
+# by commas. Release builds ignore them, and make refuses to combine them with
+# a release VERSION:
+#   make checkbundle DEV_BUNDLE_KEYS=RWQ...,RWQ...
 
 MODULE  := github.com/blue126/remotecc-client
 VERSION ?= 0.0.0-dev
 GO      ?= go
+DEV_BUNDLE_KEYS ?=
 LDFLAGS := -X $(MODULE)/internal/buildinfo.Version=$(VERSION)
+ifneq ($(strip $(DEV_BUNDLE_KEYS)),)
+LDFLAGS += -X '$(MODULE)/internal/buildinfo.DevBundleKeys=$(strip $(DEV_BUNDLE_KEYS))'
+endif
 GOEXE   := $(shell $(GO) env GOEXE)
 
 TARGETS := darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64
@@ -21,7 +30,7 @@ GENERATED := docs/contracts/result-codes.md docs/contracts/tui-copy.md docs/cont
 FUZZTIME ?= 60s
 FUZZPKG  := ./internal/core/control
 
-.PHONY: build test fuzz cross clean check-version generate check-generated vectors
+.PHONY: build test fuzz cross clean check-version generate check-generated vectors checkbundle
 
 check-version:
 	@if [ -z "$(strip $(VERSION))" ]; then \
@@ -30,6 +39,10 @@ check-version:
 	fi
 	@if ! printf '%s\n' '$(VERSION)' | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$$'; then \
 		echo "error: VERSION '$(VERSION)' is not a semver such as 1.2.3 (no leading v)" >&2; \
+		exit 1; \
+	fi
+	@if [ -n "$(strip $(DEV_BUNDLE_KEYS))" ] && [ "$(VERSION)" != "0.0.0-dev" ]; then \
+		echo "error: DEV_BUNDLE_KEYS is for development builds only; drop it or leave VERSION at 0.0.0-dev" >&2; \
 		exit 1; \
 	fi
 
@@ -74,6 +87,11 @@ check-generated: generate
 # Not part of "generate": the output is random by design.
 vectors:
 	$(GO) run ./internal/tools/genvectors
+
+# The acceptance tool for issuer bundles (docs/contracts/handoff.md). It is
+# not part of the release binaries.
+checkbundle: check-version
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o bin/checkbundle$(GOEXE) ./internal/tools/checkbundle
 
 cross: check-version
 	@mkdir -p dist
