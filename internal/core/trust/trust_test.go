@@ -269,8 +269,14 @@ func TestEmbeddedBundleKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the embedded key set is malformed: %v", err)
 	}
-	if n := len(EmbeddedBundleKeys().keys); n != len(set.keys) || n != 0 {
-		t.Errorf("embedded set has %d keys, want none until a real key is provided", n)
+	embedded := EmbeddedBundleKeys()
+	if n := len(embedded.keys); n != len(set.keys) || n != 1 {
+		t.Fatalf("embedded set has %d keys, want the issuer's one key", n)
+	}
+	for id := range embedded.keys {
+		if id.String() != "A02AEA0A9D7907C6" {
+			t.Errorf("embedded key id = %s, want A02AEA0A9D7907C6", id)
+		}
 	}
 	k := newTestKey(1)
 	for name, set := range map[string]BundleKeys{"embedded": EmbeddedBundleKeys(), "zero": {}, "empty": setOf(t)} {
