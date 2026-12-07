@@ -61,7 +61,7 @@ type mode struct {
 //
 // A plain result shows only its lines and the usage text. The detail, in
 // English, is left out unless asked for; the last line then says where it
-// is: install.log, or --verbose.
+// is, install.log or --verbose, unless the lines already say what it says.
 func humanText(res Result, usageText string, verbose bool) string {
 	var b strings.Builder
 	line := func(s string) {
@@ -97,7 +97,7 @@ func humanText(res Result, usageText string, verbose bool) string {
 		}
 	}
 	switch {
-	case res.Detail == "" || shown:
+	case res.Detail == "" || shown || res.DetailInLines:
 		line(fmt.Sprintf("（结果码 %s）", res.Code))
 	case res.LogPath != "":
 		line(fmt.Sprintf("（结果码 %s，详情见 %s）", res.Code, res.LogPath))

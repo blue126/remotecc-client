@@ -102,7 +102,7 @@ func TestTerminalInstallLines(t *testing.T) {
 		want []string
 	}{
 		{install.Result{Code: codes.NeedsAdmin, Fields: map[string]any{"command": "sudo remotecc install '/a b.zip'"}, Detail: "install needs root"},
-			[]string{"请运行：sudo remotecc install '/a b.zip'"}},
+			[]string{"请运行：sudo remotecc install '/a b.zip'", "（结果码 NEEDS_ADMIN）"}},
 		{install.Result{Code: codes.BundleAmbiguous, Fields: map[string]any{"candidates": []string{"device-bundle.zip", "device-bundle (1).zip"}}, Detail: "2 device bundles"},
 			[]string{"找到的设备包：", "  device-bundle.zip", "  device-bundle (1).zip"}},
 		{install.Result{Code: codes.InstalledVerifyFailed, Fields: map[string]any{"registered_user": "alice", "verify": codes.TLSPinFailed}, Detail: "verify answered TLS_PIN_FAILED"},

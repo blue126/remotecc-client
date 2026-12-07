@@ -60,7 +60,7 @@ func runVerify(deps Deps, args []string) Result {
 		return Result{Code: codes.UnsupportedEnvironment, Detail: "verify is not available on this operating system yet"}
 	}
 	if deps.Env.Elevated() {
-		return Result{Code: codes.NotAuthorized, Detail: rootRefusal("verify"), Lines: []string{lineNotRoot}}
+		return Result{Code: codes.NotAuthorized, Detail: rootRefusal("verify"), Lines: []string{lineNotRoot}, DetailInLines: true}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
 	defer cancel()

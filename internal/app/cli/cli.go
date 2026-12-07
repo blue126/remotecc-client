@@ -66,6 +66,9 @@ type Result struct {
 	// text, in Chinese: the fields a person needs, and what to do about a
 	// detail that a terminal leaves out.
 	Lines []string
+	// DetailInLines says that Lines already tell a person all the detail
+	// does, so a terminal does not point to it.
+	DetailInLines bool
 	// LogPath is the log that holds the detail, if any.
 	LogPath string
 	// Plain results show only their lines (and the usage text) in a
@@ -115,7 +118,7 @@ func runDaemon(deps Deps, args []string) Result {
 	res := Result{Code: daemon.Code(deps.Daemon(ctx))}
 	if res.Code == codes.NeedsAdmin {
 		res.Detail = "the daemon is run by the system service, not by hand; to install or repair it: sudo remotecc install"
-		res.Lines = []string{lineDaemonByHand}
+		res.Lines, res.DetailInLines = []string{lineDaemonByHand}, true
 	}
 	return res
 }
