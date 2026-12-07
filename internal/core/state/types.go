@@ -187,12 +187,7 @@ func validPublicKey(r rule, text string) bool {
 	return ok && r.matches(text) && key != [keySize]byte{}
 }
 
-func validEndpointName(name string) bool {
-	n := utf8.RuneCountInString(name)
-	return utf8.ValidString(name) && n >= 1 && n <= bundle.MaxEndpointNameRunes && !strings.ContainsFunc(name, func(r rune) bool {
-		return unicode.Is(unicode.White_Space, r) || unicode.IsControl(r)
-	})
-}
+func validEndpointName(name string) bool { return bundle.ValidEndpointName(name) }
 
 // validHost reports whether host is an IPv4 address or a DNS name. When the
 // last label is all digits, it has to be an address.

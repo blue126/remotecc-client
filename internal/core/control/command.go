@@ -9,9 +9,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/blue126/remotecc-client/internal/core/bundle"
 )
@@ -189,12 +186,7 @@ func logsArgs(m members) (LogsArgs, bool) {
 }
 
 // validRouteName reports whether a device can have a route of that name.
-func validRouteName(name string) bool {
-	n := utf8.RuneCountInString(name)
-	return n >= 1 && n <= bundle.MaxEndpointNameRunes && !strings.ContainsFunc(name, func(r rune) bool {
-		return unicode.Is(unicode.White_Space, r) || unicode.IsControl(r)
-	})
-}
+func validRouteName(name string) bool { return bundle.ValidEndpointName(name) }
 
 func validCursor(cursor string) bool {
 	if len(cursor) < 1 || len(cursor) > maxCursor {

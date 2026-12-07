@@ -256,9 +256,15 @@ func appendSSHString(b, s []byte) []byte {
 	return append(binary.BigEndian.AppendUint32(b, uint32(len(s))), s...)
 }
 
-func validEndpointName(name string) bool {
+func validEndpointName(name string) bool { return ValidEndpointName(name) }
+
+// ValidEndpointName reports whether name can name a route (an endpoint of the
+// bundle): valid UTF-8, 1 to MaxEndpointNameRunes code points, no white
+// space and no control character. core/state and core/control use it too,
+// so that the bundle, the state files and the control protocol agree.
+func ValidEndpointName(name string) bool {
 	n := utf8.RuneCountInString(name)
-	return n >= 1 && n <= MaxEndpointNameRunes && !strings.ContainsFunc(name, func(r rune) bool {
+	return utf8.ValidString(name) && n >= 1 && n <= MaxEndpointNameRunes && !strings.ContainsFunc(name, func(r rune) bool {
 		return unicode.Is(unicode.White_Space, r) || unicode.Is(unicode.Cc, r)
 	})
 }

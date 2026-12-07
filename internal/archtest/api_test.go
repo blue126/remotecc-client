@@ -108,6 +108,7 @@ var bundleAPI = []string{
 	`func NewSecret(data []byte) Secret`,
 	`func Open(zipData, digest []byte, keys trust.BundleKeys) (*Bundle, error)`,
 	`func TunnelName(deviceID string) string`,
+	`func ValidEndpointName(name string) bool`,
 	`method (e *Error) Error() string`,
 	`method (l Layer) String() string`,
 	`method (s Secret) Format(f fmt.State, verb rune)`,
