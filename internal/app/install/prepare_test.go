@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/blue126/remotecc-client/internal/buildinfo"
 	"github.com/blue126/remotecc-client/internal/core/codes"
@@ -122,6 +123,11 @@ func TestPrepareDevBuild(t *testing.T) {
 	wantFields(t, res, map[string]any{"dev_build": true, "version": buildinfo.DevVersion})
 	if len(res.Notes) == 0 || res.Notes[0] != DevBuildWarning || res.Detail != "" {
 		t.Errorf("notes %q, detail %q", res.Notes, res.Detail)
+	}
+	// install.log is in English: the warning is there in its English form.
+	log, _ := e.priv.ReadFile(installLogPath)
+	if !strings.Contains(string(log), devBuildLog) || strings.ContainsFunc(string(log), func(r rune) bool { return unicode.Is(unicode.Han, r) }) {
+		t.Errorf("install.log:\n%s", log)
 	}
 	wantPrepared(t, e, buildinfo.DevVersion)
 
