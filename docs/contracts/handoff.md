@@ -135,4 +135,4 @@ Answered from what `wsctl` really does. All agree with the contract; no conflict
 
 These need the project owner; the private side has not done them:
 
-- The first client release. On 2026-12-07 the project owner decided that the client is distributed through GitHub Releases of `blue126/remotecc-client` (`remotecc_darwin_<arch>` and `SHA256SUMS`), and the client README now tells the employee's assistant how to install from there. The real-Mac acceptance is done except the login-window check after a reboot; no release is published yet, and no v3 bundle goes to an employee before one is.
+- The first client release. On 2026-12-07 the project owner decided that the client is distributed through GitHub Releases of `blue126/remotecc-client` (`remotecc_darwin_<arch>` and `SHA256SUMS`), and the client README now tells the employee's assistant how to install from there. The real-Mac acceptance is done except the login-window check after a reboot. Release `v0.1.0` (macOS arm64 and amd64) was published on 2026-12-07.
