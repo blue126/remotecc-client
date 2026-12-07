@@ -185,15 +185,17 @@ ifconfig <新 utun>
 
 | 项目 | 日期 | macOS | 提交 | 结果 | 证据位置 |
 | --- | --- | --- | --- | --- | --- |
-| 一、RootService | | | | | |
-| 一、utun 与路由 | | | | | |
-| 一、RootControl | | | | | |
-| 一、RootUserFS | | | | | |
-| 一、RootInstallCheck | | | | | |
-| 一（补）、install 校验零改动 | | | | | |
-| 一（补）、install 准备阶段 | | | | | |
-| 一（续）、install 安装结果与 ssh 配置 | | | | | |
-| 二、1 被杀后重新可连 | | | | | |
-| 二、2 登录前握手 | | | | | |
-| 二、3 lsof | | | | | |
-| 二、4 真实 up | | | | | |
+| 一、RootService | 2026-12-07 | 27.2.1 | 91ba879 | 通过 | 负责人开发机 `.realmac-evidence/`（不入库） root-tests-* |
+| 一、utun 与路由 | 2026-12-07 | 27.2.1 | 91ba879 | 通过（4 项） | 负责人开发机 `.realmac-evidence/`（不入库） root-tests-* |
+| 一、RootControl | 2026-12-07 | 27.2.1 | 6a28797 | 通过：员工可连，另一账号 `EACCES`。首跑失败是测试本身的问题：员工账号有 17 个附加组，超过 `setgroups` 上限 16，6a28797 修正 | 负责人开发机 `.realmac-evidence/`（不入库） root-control-*、reruns-* |
+| 一、RootUserFS | 2026-12-07 | 27.2.1 | 91ba879 | 通过 | 负责人开发机 `.realmac-evidence/`（不入库） root-tests-* |
+| 一、RootInstallCheck | 2026-12-07 | 27.2.1 | 91ba879 | 通过（8 项） | 负责人开发机 `.realmac-evidence/`（不入库） root-tests-* |
+| 一（补）、install 校验零改动 | 2026-12-07 | 27.2.1 | 6a28797 | 通过 7 项（未提权、登记员工不明、开发构建未许可、找不到、不唯一、签名无效、状态目录不安全），快照均不变；安装目录不安全在安装后补做，`INSTALL_PATH_UNSAFE`。未做：被取代（没有同一设备、`issued_at` 更早的包） | 负责人开发机 `.realmac-evidence/`（不入库） install-zero-change-*、reruns-*、install-more-* |
+| 一（补）、install 准备阶段 | 2026-12-07 | 27.2.1 | 6a28797 | 通过：版本目录、`current`、0600 文件、`device.json` 不含 `wg.key`、plist。不符：文件属组是 `admin` 而非 `wheel`（继承自 `/Library/Application Support`，不可写，自检通过）。中断后重跑通过；sudo 下的 PATH 通过。未做：重装另一版本（`VERSION=0.0.1` 的构建现在要求发布签名，得 `BINARY_SIGNATURE_INVALID`，等发布签名就绪）、读入后替换包 | 负责人开发机 `.realmac-evidence/`（不入库） install-real-*、install-more-*、install-fix-* |
+| 一（续）、install 安装结果与 ssh 配置 | 2026-12-07 | 27.2.1 | d4642d4 | 通过：员工文件、`~/.ssh/config` 普通文件与重复安装、三种不安全形态、写入失败、隧道起不来时回滚（Ctrl-C 与 Ctrl-\ 不打断）、verify 失败（`TLS_PIN_FAILED`）、install.log、手动 daemon。发现并修复（d4642d4）：install 只等 `up` 不等握手，首次安装必得 `NO_RECENT_HANDSHAKE`，Hub 不可达时不回滚。未做：verify 以员工身份运行的 `ps` 抽查 | 负责人开发机 `.realmac-evidence/`（不入库） install-real-*、rollback-check-and-verify-*、daemon-handshake.txt |
+| 二、1 被杀后重新可连 | 2026-12-07 | 27.2.1 | 6a28797 | 通过：0.284 s，新 pid，无 `ALREADY_RUNNING`、无 `.stage-*` 残留 | 负责人开发机 `.realmac-evidence/`（不入库） daemon-checks-* |
+| 二、2 登录前握手 |  |  |  | 待做（需关闭自动登录后重启） |  |
+| 二、3 lsof | 2026-12-07 | 27.2.1 | 6a28797 | 通过：只有 UDP，无 TCP、无 LISTEN；本地只有控制端点（lsof 显示其绑定时的 `run/.stage-…/remotecc.sock` 路径，`run/` 下无残留） | 负责人开发机 `.realmac-evidence/`（不入库） daemon-checks-* |
+| 二、4 真实 up | 2026-12-07 | 27.2.1 | 6a28797 | 通过：恰好一个新 utun（设备地址 → 网关），只多一条 /32 主机路由，DNS 不变 | 负责人开发机 `.realmac-evidence/`（不入库） daemon-checks-*、up-evidence/ |
+
+2026-12-07 的验收在负责人的日常 Mac 上做（不是隔离测试机），测试 Hub 是生产 OCI Hub 上新开的测试工作区 `willweifan`（VMID 505），设备包由执行器用生产签名密钥签发；~/.ssh 事先备份，每项改动后立即恢复，回滚测试用 pf 锚点 `com.apple/remotecc-test` 挡住 Hub 端口，测完已清除。
