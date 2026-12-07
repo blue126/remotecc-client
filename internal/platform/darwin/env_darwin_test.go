@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"os/user"
+	"path/filepath"
 	"strconv"
 	"testing"
 
@@ -94,5 +95,75 @@ func TestEnvSystemLookup(t *testing.T) {
 	}
 	if _, err := NewEnv().LookupUser("no-such-account-remotecc-test"); !errors.Is(err, port.ErrUnknownUser) {
 		t.Errorf("unknown: %v", err)
+	}
+}
+
+func TestEnvInteractive(t *testing.T) {
+	orig := isTerminal
+	t.Cleanup(func() { isTerminal = orig })
+	for _, tc := range []struct {
+		in, out, want bool
+	}{{true, true, true}, {true, false, false}, {false, true, false}, {false, false, false}} {
+		isTerminal = func(fd int) bool {
+			switch fd {
+			case 0:
+				return tc.in
+			case 1:
+				return tc.out
+			}
+			t.Errorf("asked about fd %d", fd)
+			return false
+		}
+		if got := NewEnv().Interactive(); got != tc.want {
+			t.Errorf("stdin %v, stdout %v: Interactive = %v", tc.in, tc.out, got)
+		}
+	}
+}
+
+func TestIsTerminalOnAPipe(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	if isTerminal(int(r.Fd())) || isTerminal(int(w.Fd())) {
+		t.Error("a pipe is a terminal")
+	}
+}
+
+func TestEnvFindTool(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "exe")
+	plain := filepath.Join(dir, "plain")
+	link := filepath.Join(dir, "link")
+	sub := filepath.Join(dir, "sub")
+	if err := os.WriteFile(exe, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(plain, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(exe, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e := NewEnv()
+	missing := filepath.Join(dir, "missing")
+	for _, tc := range []struct {
+		cands []string
+		want  string
+	}{
+		{[]string{missing, plain, sub, "exe", exe}, exe},
+		{[]string{link, exe}, link},
+		{[]string{missing, plain, sub}, ""},
+		{nil, ""},
+	} {
+		got, ok := e.FindTool(tc.cands)
+		if got != tc.want || ok != (tc.want != "") {
+			t.Errorf("FindTool(%q) = %q, %v; want %q", tc.cands, got, ok, tc.want)
+		}
 	}
 }

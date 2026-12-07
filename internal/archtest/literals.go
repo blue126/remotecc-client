@@ -31,6 +31,9 @@ var literalAllowlist = map[string]bool{
 	// it (internal/platform/darwin reads it to find the registered
 	// employee).
 	"SUDO_UID": true,
+	// The variable of the ssh agent socket, which mosh keeps when the
+	// employee enters the workspace (internal/app/cli).
+	"SSH_AUTH_SOCK": true,
 }
 
 // LiteralViolation is one place outside internal/core/codes where

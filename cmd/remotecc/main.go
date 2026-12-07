@@ -1,8 +1,8 @@
 // Command remotecc is the single remotecc binary. The first argument selects
 // the role: daemon, install/uninstall, CLI subcommands, or (with no
-// arguments) the TUI. The daemon role, the install role (its validation and
-// preparation) and the CLI subcommands (version, status, verify) exist so
-// far.
+// arguments) entering the workspace. The daemon role, the install role, the
+// CLI subcommands (version, status, verify) and a minimal entry into the
+// workspace (mosh in the foreground, without the TUI) exist so far.
 //
 // One more role is internal: the child of UserFS (userfschild.Role), which
 // root starts as the employee. It is handled before the CLI, so it is not a
@@ -30,12 +30,14 @@ func dispatch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == userfschild.Role {
 		return userfschild.Main(args[1:], stdin, stdout, stderr)
 	}
-	return cli.Main(args, stdout, stderr, newDeps())
+	return cli.Main(args, stdout, stderr, newDeps(stdin))
 }
 
-// newDeps returns what the roles take from the system.
-func newDeps() cli.Deps {
+// newDeps returns what the roles take from the system, with stdin as the
+// input on which entering the workspace waits for Enter.
+func newDeps(stdin io.Reader) cli.Deps {
 	deps := cli.SystemDeps()
+	deps.Stdin = stdin
 	deps.Version = buildinfo.Version
 	deps.Daemon = func(ctx context.Context) error { return daemon.System(ctx, buildinfo.Version) }
 	deps.Install = func(req install.Request) install.Result { return install.System(buildinfo.Version, req) }

@@ -32,6 +32,10 @@ var ErrOutputIncomplete = errors.New("command output is incomplete")
 // environment of the parent.
 var ErrCredInheritEnv = errors.New("command with credentials inherits the environment")
 
+// ErrInteractiveStdin is returned when a Cmd sets both Interactive and
+// Stdin: an interactive child reads the terminal, not given bytes.
+var ErrInteractiveStdin = errors.New("interactive command has its own standard input")
+
 // Cred is the account a child process runs as.
 type Cred struct {
 	// UID and GID are the numeric user and group IDs.
@@ -54,13 +58,20 @@ type Cmd struct {
 	// InheritEnv must be false.
 	Cred *Cred
 	// Stdin is what the child reads on its standard input. When nil it reads
-	// the null device.
+	// the null device. It must be nil when Interactive is set.
 	Stdin []byte
+	// Interactive runs the child in the foreground of the terminal: it
+	// shares the standard input, output and error of the parent and its
+	// process group, its output is neither captured nor limited, and the
+	// parent ignores SIGINT until the child exits, leaving the key to the
+	// child. Result then holds the exit code alone.
+	Interactive bool
 }
 
 // Validate reports whether c can be run: an error wrapping ErrRelativePath
 // when Path is not absolute, else ErrEnvNUL when a variable of Env holds a
-// NUL byte, else ErrCredInheritEnv when Cred and InheritEnv are both set.
+// NUL byte, else ErrCredInheritEnv when Cred and InheritEnv are both set,
+// else ErrInteractiveStdin when Interactive and Stdin are both set.
 func (c Cmd) Validate() error {
 	if !filepath.IsAbs(c.Path) {
 		return fmt.Errorf("%w: %q", ErrRelativePath, c.Path)
@@ -70,6 +81,9 @@ func (c Cmd) Validate() error {
 	}
 	if c.Cred != nil && c.InheritEnv {
 		return ErrCredInheritEnv
+	}
+	if c.Interactive && c.Stdin != nil {
+		return ErrInteractiveStdin
 	}
 	return nil
 }

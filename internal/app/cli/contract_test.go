@@ -29,6 +29,7 @@ const secretMarker = "SECRET-MARKER-9f2d7c"
 func fixtureDeps() Deps {
 	d := newConnectDeps(fixtureStatus()).deps()
 	d.Install = fixtureInstall
+	d.Env, d.Stdin, d.LookupEnv = fixtureEnter()
 	return d
 }
 
@@ -300,7 +301,6 @@ func TestInvalidArguments(t *testing.T) {
 	}{
 		{"extra argument", []string{"version", "extra"}, "version takes no arguments"},
 		{"unknown subcommand", []string{"dial"}, `unknown command "dial"`},
-		{"no arguments", nil, "missing command"},
 		{"help with argument", []string{"help", "version"}, "help takes no arguments"},
 	}
 	for _, tc := range cases {

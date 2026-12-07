@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -184,6 +185,9 @@ func (p *ProcRunner) Run(ctx context.Context, c port.Cmd) (port.Result, error) {
 	if c.InheritEnv {
 		env = append(os.Environ(), c.Env...)
 	}
+	if c.Interactive {
+		return runInteractive(ctx, c, env)
+	}
 
 	var out, errOut stream
 	var pw [2]*os.File
@@ -221,7 +225,7 @@ func (p *ProcRunner) Run(ctx context.Context, c port.Cmd) (port.Result, error) {
 	if inR != nil {
 		cmd.Stdin = inR // else nil: the null device
 	}
-	cmd.SysProcAttr = sysProcAttr(c)
+	cmd.SysProcAttr = sysProcAttr(c, true)
 
 	// groupKill kills the group of the child unless the child may be
 	// reaped already. os/exec sets cmd.Process before it can call Cancel.
@@ -361,11 +365,51 @@ func (p *ProcRunner) Run(ctx context.Context, c port.Cmd) (port.Result, error) {
 	return port.Result{ExitCode: code, Stdout: out.buf, Stderr: errOut.buf}, nil
 }
 
+// runInteractive runs c, which is interactive, in the foreground: the child
+// gets the standard input, output and error of this process as they are and
+// stays in its process group, which the terminal has in the foreground.
+// Nothing of the output is read, so there is no limit. When ctx is done the
+// child is killed with SIGKILL.
+//
+// While the child runs, SIGINT is caught and dropped, so that the key ends
+// the child and not this process. A caught signal goes back to its default
+// handling in the child when it execs, unlike an ignored one, which the
+// child would inherit.
+func runInteractive(ctx context.Context, c port.Cmd, env []string) (port.Result, error) {
+	cmd := exec.CommandContext(ctx, c.Path, c.Args...)
+	cmd.Env = env
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	cmd.SysProcAttr = sysProcAttr(c, false)
+
+	interrupts := make(chan os.Signal, 1)
+	signal.Notify(interrupts, os.Interrupt)
+	defer signal.Stop(interrupts)
+
+	if err := cmd.Start(); err != nil {
+		if ctx.Err() != nil {
+			return port.Result{}, ctx.Err()
+		}
+		return port.Result{}, fmt.Errorf("darwin: cannot start the command: %w", err)
+	}
+	waitErr := cmd.Wait()
+	if ctx.Err() != nil {
+		return port.Result{}, ctx.Err()
+	}
+	var exit *exec.ExitError
+	switch {
+	case errors.As(waitErr, &exit):
+		return port.Result{ExitCode: exit.ExitCode()}, nil // -1 after a signal
+	case waitErr != nil:
+		return port.Result{}, fmt.Errorf("darwin: cannot wait for the command: %w", waitErr)
+	}
+	return port.Result{}, nil
+}
+
 // sysProcAttr returns the attributes of the child of c: a process group of
-// its own and, when c.Cred is set, its user and group ID with no
-// supplementary groups (setgroups with an empty list).
-func sysProcAttr(c port.Cmd) *syscall.SysProcAttr {
-	attr := &syscall.SysProcAttr{Setpgid: true}
+// its own when group is set and, when c.Cred is set, its user and group ID
+// with no supplementary groups (setgroups with an empty list).
+func sysProcAttr(c port.Cmd, group bool) *syscall.SysProcAttr {
+	attr := &syscall.SysProcAttr{Setpgid: group}
 	if c.Cred != nil {
 		attr.Credential = &syscall.Credential{Uid: c.Cred.UID, Gid: c.Cred.GID, Groups: []uint32{}, NoSetGroups: false}
 	}

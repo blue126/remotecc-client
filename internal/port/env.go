@@ -31,4 +31,12 @@ type Env interface {
 	// decimal, is nameOrUID. An account that does not exist is an error that
 	// matches ErrUnknownUser.
 	LookupUser(nameOrUID string) (User, error)
+	// Interactive reports whether both the standard input and the standard
+	// output of the process are terminals.
+	Interactive() bool
+	// FindTool returns the first of candidates, absolute paths in order of
+	// preference, that is an executable regular file, following symbolic
+	// links. It only looks; it runs nothing. The second result is false when
+	// none is.
+	FindTool(candidates []string) (string, bool)
 }

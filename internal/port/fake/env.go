@@ -2,6 +2,7 @@ package fake
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/blue126/remotecc-client/internal/port"
@@ -20,6 +21,23 @@ type Env struct {
 	Users []port.User
 	// LookupErr, when set, is returned by LookupUser.
 	LookupErr error
+	// IsInteractive is the answer of Interactive.
+	IsInteractive bool
+	// Tools are the paths that FindTool finds.
+	Tools []string
+}
+
+// Interactive implements port.Env.
+func (e *Env) Interactive() bool { return e.IsInteractive }
+
+// FindTool implements port.Env: the first candidate listed in Tools.
+func (e *Env) FindTool(candidates []string) (string, bool) {
+	for _, c := range candidates {
+		if slices.Contains(e.Tools, c) {
+			return c, true
+		}
+	}
+	return "", false
 }
 
 // InWSL implements port.Env.

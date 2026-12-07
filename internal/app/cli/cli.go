@@ -34,6 +34,14 @@ type Deps struct {
 	// Install runs the install role for a parsed request. nil means it is
 	// not available.
 	Install func(req install.Request) install.Result
+	// Env, Stdin and LookupEnv are what entering the workspace (no
+	// arguments) needs besides Control and Procs: the terminal check and the
+	// lookup of mosh, the input on which it waits for Enter, and the parent
+	// environment that mosh may get parts of. A nil one means entering is not
+	// available.
+	Env       port.Env
+	Stdin     io.Reader
+	LookupEnv func(key string) (string, bool)
 }
 
 // Result is what a subcommand hands back to Main, which alone writes it out.
@@ -111,6 +119,9 @@ var helpNames = []string{"help", "--help", "-h"}
 // The reason, the usage text and the registry's explanation and next step
 // for the result code go to stderr. The exit code is the registry's exit
 // code for the result code.
+//
+// With no arguments it enters the workspace: the prompt goes to stderr, and
+// the line on stdout follows once the mosh session has ended.
 func Main(args []string, stdout, stderr io.Writer, deps Deps) int {
 	return run(Commands(), args, stdout, stderr, deps)
 }
@@ -125,7 +136,7 @@ func run(cmds []Command, args []string, stdout, stderr io.Writer, deps Deps) (ex
 			exit = codes.InternalError.ExitCode()
 		}
 	}()
-	out := prepare(cmds, args, deps)
+	out := prepare(cmds, args, deps, stderr)
 	if _, err := stdout.Write(out.line); err != nil {
 		// The result never reached the caller, so the exit code must not
 		// claim it. Say what the result was: the subcommand may already
@@ -158,17 +169,18 @@ type prepared struct {
 	human string
 }
 
-// prepare runs the subcommand and renders both output streams in memory.
+// prepare runs the subcommand and renders both output streams in memory;
+// only the prompt of entering the workspace goes to stderr at once.
 // A panic anywhere on the way, in the subcommand, in the JSON encoding of
 // its fields or in the rendering of the stderr text, becomes an
 // INTERNAL_ERROR result. Its value is dropped: it may hold anything.
-func prepare(cmds []Command, args []string, deps Deps) (out prepared) {
+func prepare(cmds []Command, args []string, deps Deps, stderr io.Writer) (out prepared) {
 	defer func() {
 		if recover() != nil {
 			out = render(Result{Code: codes.InternalError, Detail: "panic"}, "")
 		}
 	}()
-	res, showUsage := dispatch(cmds, args, deps)
+	res, showUsage := dispatch(cmds, args, deps, stderr)
 	if _, ok := codes.Lookup(res.Code); !ok {
 		res = Result{Code: codes.InternalError, Detail: "subcommand returned an unregistered result code"}
 		showUsage = false
@@ -200,12 +212,12 @@ func render(res Result, usageText string) prepared {
 	return prepared{code: res.Code, line: line, detail: res.Detail, human: human.String()}
 }
 
-// dispatch selects and runs a subcommand. The second result says whether
+// dispatch selects and runs a subcommand, or with no arguments enters the
+// workspace, writing its prompt to stderr. The second result says whether
 // the usage text belongs on stderr.
-func dispatch(cmds []Command, args []string, deps Deps) (Result, bool) {
+func dispatch(cmds []Command, args []string, deps Deps, stderr io.Writer) (Result, bool) {
 	if len(args) == 0 {
-		// Provisional: with no arguments the binary will start the TUI.
-		return Result{Code: codes.InvalidArgument, Detail: "missing command"}, true
+		return enterWorkspace(deps, stderr), false
 	}
 	name, rest := args[0], args[1:]
 	for _, h := range helpNames {

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strconv"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/blue126/remotecc-client/internal/port"
 )
 
@@ -29,6 +31,10 @@ var (
 	geteuid      = os.Geteuid
 	lookupUser   = user.Lookup
 	lookupUserID = user.LookupId
+	isTerminal   = func(fd int) bool {
+		_, err := unix.IoctlGetTermios(fd, unix.TIOCGETA)
+		return err == nil
+	}
 )
 
 var _ port.Env = (*Env)(nil)
@@ -81,4 +87,23 @@ func (*Env) LookupUser(nameOrUID string) (port.User, error) {
 		return port.User{}, fmt.Errorf("darwin: %q: %w", nameOrUID, ErrUserRecord)
 	}
 	return port.User{Name: u.Username, UID: uint32(uid), GID: uint32(gid), Home: u.HomeDir}, nil
+}
+
+// Interactive implements port.Env: file descriptors 0 and 1 are terminals,
+// as the TIOCGETA ioctl tells.
+func (*Env) Interactive() bool { return isTerminal(0) && isTerminal(1) }
+
+// FindTool implements port.Env with stat, which follows symbolic links: the
+// first absolute candidate that is a regular file with an execute bit.
+func (*Env) FindTool(candidates []string) (string, bool) {
+	for _, c := range candidates {
+		if !filepath.IsAbs(c) {
+			continue
+		}
+		fi, err := os.Stat(c)
+		if err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0 {
+			return c, true
+		}
+	}
+	return "", false
 }

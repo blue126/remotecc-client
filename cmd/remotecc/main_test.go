@@ -18,7 +18,7 @@ import (
 
 // run invokes the CLI exactly as main does, with captured output.
 func run(args []string, stdout, stderr *bytes.Buffer) int {
-	return cli.Main(args, stdout, stderr, newDeps())
+	return cli.Main(args, stdout, stderr, newDeps(strings.NewReader("")))
 }
 
 // singleJSONLine asserts out is exactly one newline-terminated JSON object
@@ -57,7 +57,6 @@ func TestVersionDefault(t *testing.T) {
 func TestInvalidArguments(t *testing.T) {
 	cases := map[string][]string{
 		"unknown command":    {"nope"},
-		"missing command":    nil,
 		"version extra args": {"version", "x"},
 	}
 	for name, args := range cases {
@@ -75,6 +74,36 @@ func TestInvalidArguments(t *testing.T) {
 				t.Errorf("stderr lacks usage: %q", stderr.String())
 			}
 		})
+	}
+}
+
+// noArgsCode is what remotecc without arguments answers when its standard
+// output is not a terminal: entering the workspace needs one, and other
+// systems have no adapters yet.
+func noArgsCode() string {
+	if runtime.GOOS == "darwin" {
+		return "INTERACTIVE_TERMINAL_REQUIRED"
+	}
+	return "UNSUPPORTED_ENVIRONMENT"
+}
+
+// TestNoArgumentsEntersTheWorkspace checks that remotecc without arguments
+// is no longer a usage error: it tries to enter the workspace, which needs a
+// terminal that tests do not have.
+func TestNoArgumentsEntersTheWorkspace(t *testing.T) {
+	if fi, err := os.Stdout.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
+		t.Skip("standard output is a terminal")
+	}
+	var stdout, stderr bytes.Buffer
+	code := run(nil, &stdout, &stderr)
+	if code != 3 {
+		t.Errorf("exit code = %d, want 3", code)
+	}
+	if m := singleJSONLine(t, stdout.String()); m["code"] != noArgsCode() {
+		t.Errorf("stdout = %q", stdout.String())
+	}
+	if strings.Contains(stderr.String(), "usage: remotecc") {
+		t.Errorf("stderr shows the usage text: %q", stderr.String())
 	}
 }
 
@@ -132,13 +161,15 @@ func TestVersionInjectedByLdflags(t *testing.T) {
 	// Paths that end in a non-zero exit code or need no arguments, through
 	// the real binary.
 	for _, tc := range []struct {
-		args     []string
-		wantExit int
-		wantCode string
+		args      []string
+		wantExit  int
+		wantCode  string
+		wantUsage bool
 	}{
-		{[]string{"nope"}, 2, "INVALID_ARGUMENT"},
-		{nil, 2, "INVALID_ARGUMENT"},
-		{[]string{"--help"}, 0, "OK"},
+		{[]string{"nope"}, 2, "INVALID_ARGUMENT", true},
+		// Its standard output is a pipe here, not a terminal.
+		{nil, 3, noArgsCode(), false},
+		{[]string{"--help"}, 0, "OK", true},
 	} {
 		stdout.Reset()
 		stderr.Reset()
@@ -158,8 +189,8 @@ func TestVersionInjectedByLdflags(t *testing.T) {
 		if m := singleJSONLine(t, stdout.String()); m["code"] != tc.wantCode {
 			t.Errorf("run %v: stdout = %q", tc.args, stdout.String())
 		}
-		if !strings.Contains(stderr.String(), "usage: remotecc") {
-			t.Errorf("run %v: stderr lacks usage: %q", tc.args, stderr.String())
+		if strings.Contains(stderr.String(), "usage: remotecc") != tc.wantUsage {
+			t.Errorf("run %v: stderr = %q, want usage %v", tc.args, stderr.String(), tc.wantUsage)
 		}
 	}
 

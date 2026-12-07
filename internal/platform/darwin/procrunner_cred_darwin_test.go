@@ -54,14 +54,18 @@ func TestProcRunnerStdinNotRead(t *testing.T) {
 }
 
 func TestProcRunnerCredAttributes(t *testing.T) {
-	attr := sysProcAttr(port.Cmd{Path: "/bin/true"})
+	attr := sysProcAttr(port.Cmd{Path: "/bin/true"}, true)
 	if !attr.Setpgid || attr.Credential != nil {
 		t.Errorf("without Cred: %+v", attr)
 	}
-	attr = sysProcAttr(port.Cmd{Path: "/bin/true", Cred: &port.Cred{UID: 501, GID: 20}})
+	attr = sysProcAttr(port.Cmd{Path: "/bin/true", Cred: &port.Cred{UID: 501, GID: 20}}, true)
 	want := &syscall.Credential{Uid: 501, Gid: 20, Groups: []uint32{}, NoSetGroups: false}
 	if !attr.Setpgid || !reflect.DeepEqual(attr.Credential, want) {
 		t.Errorf("with Cred: %+v", attr.Credential)
+	}
+	// An interactive child stays in the process group of the terminal.
+	if attr = sysProcAttr(port.Cmd{Path: "/bin/true", Interactive: true}, false); attr.Setpgid || attr.Credential != nil {
+		t.Errorf("interactive: %+v", attr)
 	}
 }
 
