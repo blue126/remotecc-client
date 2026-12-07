@@ -6,52 +6,52 @@
   "type": "object",
   "properties": {
     "schema_version": {
-      "description": "文件格式的主版本，整数，至少 1；缺失或更小即文件损坏。本版本写 1。更高版本的文件仍按本版本认识的字段读取，但只读、不覆盖。",
+      "description": "Major version of the file format, an integer, at least 1; missing or lower means the file is corrupt. This version writes 1. A file of a higher version is still read by the fields this version knows, but only read, never overwritten.",
       "type": "integer",
       "minimum": 1
     },
     "device_id": {
-      "description": "设备标识，同设备包的 device_id。",
+      "description": "Device identifier, as device_id in the device bundle.",
       "type": "string",
       "pattern": "^[a-z][a-z0-9-]{0,27}$"
     },
     "vm_hostname": {
-      "description": "工作区 VM 的主机名，同设备包的 vm_hostname。",
+      "description": "Host name of the workspace VM, as vm_hostname in the device bundle.",
       "type": "string",
       "pattern": "^oci-hub-[a-z][a-z0-9-]{0,19}$"
     },
     "hub_public_key": {
-      "description": "Hub 的 WireGuard 公钥，32 字节的标准 base64，带填充；不得全为零（由客户端检查）。",
+      "description": "WireGuard public key of the Hub: standard base64 of 32 bytes, with padding; must not be all zeros (checked by the client).",
       "type": "string",
       "pattern": "^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$"
     },
     "client_public_key": {
-      "description": "wg.key 的公钥，格式同 hub_public_key，用来判断 wg.key 与本文件是否配套；不得全为零，不得等于 hub_public_key（由客户端检查）。",
+      "description": "Public key of wg.key, in the format of hub_public_key, used to tell whether wg.key and this file belong together; must not be all zeros and must not equal hub_public_key (checked by the client).",
       "type": "string",
       "pattern": "^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$"
     },
     "device_address": {
-      "description": "设备的隧道内地址，IPv4 加 /32；不得等于 gateway 加 /32（由客户端检查）。",
+      "description": "Address of the device inside the tunnel, IPv4 followed by /32; must not equal gateway followed by /32 (checked by the client).",
       "type": "string",
       "pattern": "^(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}/32$"
     },
     "gateway": {
-      "description": "工作区的 IPv4 地址，隧道只路由到这一个地址。",
+      "description": "IPv4 address of the workspace; the tunnel routes to this one address only.",
       "type": "string",
       "pattern": "^(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}$"
     },
     "endpoints": {
-      "description": "Hub 线路，顺序同设备包，第一项为默认；线路名不重复（由客户端检查）。",
+      "description": "Hub routes, in the order of the device bundle; the first is the default. Route names are unique (checked by the client).",
       "type": "array",
       "items": {
         "type": "object",
         "properties": {
           "name": {
-            "description": "线路名，1 到 32 个码点，不含空白与控制字符，各项不重复（按字节比较），可为中文。",
+            "description": "Route name: 1 to 32 code points, no white space or control characters, unique among the items (compared by bytes); may be Chinese.",
             "type": "string"
           },
           "host": {
-            "description": "线路主机：无前导零的点分 IPv4，或小写 DNS 名（至少两个标签、末标签不全为数字）；不带端口、无尾点。",
+            "description": "Route host: dotted IPv4 without leading zeros, or a lower-case DNS name (at least two labels, the last label not all digits); no port, no trailing dot.",
             "type": "string",
             "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$",
             "maxLength": 253
@@ -67,18 +67,18 @@
       "maxItems": 8
     },
     "mtu": {
-      "description": "隧道 MTU。设备包省略时为 1280。",
+      "description": "Tunnel MTU. 1280 when the device bundle omits it.",
       "type": "integer",
       "minimum": 1280,
       "maximum": 1500
     },
     "desktop_url": {
-      "description": "工作区桌面入口，同设备包的 desktop_url。",
+      "description": "Desktop entry of the workspace, as desktop_url in the device bundle.",
       "type": "string",
       "pattern": "^https://(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}:8443/$"
     },
     "tls_certificate_sha256": {
-      "description": "桌面入口叶证书 DER 的 sha256，64 位小写 hex，同设备包；verify 用它比对证书指纹。",
+      "description": "sha256 of the DER of the desktop entry's leaf certificate, 64 lower-case hex digits, as in the device bundle; verify compares the certificate fingerprint with it.",
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
     }

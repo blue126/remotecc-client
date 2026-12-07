@@ -734,7 +734,7 @@ func TestVectorsMatchTheirAnnotations(t *testing.T) { eachTree(t, checkVectors) 
 
 func checkVectors(t *testing.T, d tree) {
 	idx := loadIndex(t, d)
-	if !strings.Contains(idx.Notice, "仅测试") {
+	if !strings.Contains(idx.Notice, "Test only") {
 		t.Errorf("notice = %q", idx.Notice)
 	}
 	seen := map[string]bool{}
@@ -845,7 +845,7 @@ func checkFileList(t *testing.T, d tree) {
 	if !slices.Equal(got, want) {
 		t.Errorf("files = %v\nwant %v", got, want)
 	}
-	if string(d.read(t, "README.md")) != readme || !strings.Contains(readme, "仅测试") {
+	if string(d.read(t, "README.md")) != readme || !strings.Contains(readme, "Test only") {
 		t.Error("README.md is not the generator's, or does not say the vectors are for tests only")
 	}
 }

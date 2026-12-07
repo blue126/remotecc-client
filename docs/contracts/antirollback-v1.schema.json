@@ -6,31 +6,31 @@
   "type": "object",
   "properties": {
     "schema_version": {
-      "description": "文件格式的主版本，整数，至少 1；缺失或更小即文件损坏。本版本写 1。更高版本的文件仍按本版本认识的字段读取，但只读、不覆盖。",
+      "description": "Major version of the file format, an integer, at least 1; missing or lower means the file is corrupt. This version writes 1. A file of a higher version is still read by the fields this version knows, but only read, never overwritten.",
       "type": "integer",
       "minimum": 1
     },
     "highest_release": {
-      "description": "已验证的最高发布版本，没有时为空字符串。",
+      "description": "Highest verified release version; the empty string when there is none.",
       "type": "string"
     },
     "rejected_releases": {
-      "description": "不得安装的发布版本，可为空数组。",
+      "description": "Release versions that must not be installed; may be an empty array.",
       "type": "array",
       "items": {
         "type": "string"
       }
     },
     "issued_at": {
-      "description": "每个设备见过的最高签发时间，用来拒绝更旧的设备包；可为空对象。",
+      "description": "Highest issue time seen for each device, used to refuse older device bundles; may be an empty object.",
       "type": "object",
       "propertyNames": {
-        "description": "设备标识，规则同设备包的 device_id。",
+        "description": "Device identifier, with the rules of device_id in the device bundle.",
         "type": "string",
         "pattern": "^[a-z][a-z0-9-]{0,27}$"
       },
       "additionalProperties": {
-        "description": "签发时间，UTC RFC 3339，精确到秒，无小数秒；须为真实的日期时间，年份不小于 1（由客户端检查）。",
+        "description": "Issue time, UTC RFC 3339, to the second, without fractional seconds; must be a real date and time with a year of at least 1 (checked by the client).",
         "type": "string",
         "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
       }

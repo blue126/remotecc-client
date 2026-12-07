@@ -555,7 +555,7 @@ func controlBody(r *renderer, cmds []control.Command, descs []control.CommandCon
 				return nil, fmt.Errorf("command %s: argument %s is not a string", c.Name, t.Field(i).Name)
 			}
 		}
-		args, err := def(t, "参数："+described[c.Name])
+		args, err := def(t, "Arguments: "+described[c.Name])
 		if err != nil {
 			return nil, fmt.Errorf("command %s: %w", c.Name, err)
 		}

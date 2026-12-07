@@ -1,137 +1,137 @@
-# 设备包契约交接记录
+# Device bundle contract handoff record
 
-本文记录设备包 v3 契约交给签发方（私有侧）的情况、验收步骤与结果。本文中的地址都是文档保留地址；不写员工信息、Hub 地址、凭据或个人账号。
+This document records the handoff of the device bundle v3 contract to the issuer (the private side), the acceptance steps and the results. All addresses in this document are documentation-reserved addresses; it contains no employee information, Hub addresses, credentials or personal accounts.
 
-## 交接内容
+## What is handed over
 
-| 项 | 值 |
+| Item | Value |
 | --- | --- |
-| 契约文档版本 | 1 |
+| Contract document version | 1 |
 | `schema_version` | 3 |
-| 契约文件 | [bundle-v3.md](bundle-v3.md)、[signing.md](signing.md)、[bundle-v3.schema.json](bundle-v3.schema.json)、[result-codes.md](result-codes.md)、测试向量 [testdata/bundle-v3](testdata/bundle-v3/README.md) 与 [testdata/minisign](testdata/minisign/README.md) |
-| 契约文件最后修改的 commit | `158deab`（交接时所在基线 `762bd82`） |
-| 验收工具 | `internal/tools/checkbundle`，说明见其 [README](../../internal/tools/checkbundle/README.md) |
+| Contract files | [bundle-v3.md](bundle-v3.md), [signing.md](signing.md), [bundle-v3.schema.json](bundle-v3.schema.json), [result-codes.md](result-codes.md), test vectors [testdata/bundle-v3](testdata/bundle-v3/README.md) and [testdata/minisign](testdata/minisign/README.md) |
+| Commit that last changed the contract files | `158deab` (baseline at handoff `762bd82`) |
+| Acceptance tool | `internal/tools/checkbundle`, described in its [README](../../internal/tools/checkbundle/README.md) |
 
-契约有任何不兼容的改动，都要提高 `schema_version` 与本文的契约文档版本，并重新验收。
+Any incompatible change to the contract must raise `schema_version` and the contract document version of this document, and be accepted again.
 
-## 联系人
+## Contacts
 
-只写角色，不写个人账号（2026-12-07 决定，待项目负责人确认）。
+Roles only, no personal accounts (decided 2026-12-07, pending confirmation by the project owner).
 
-- 项目负责人：确认契约版本、批准真实设备包公钥进入内置集合。
-- 私有侧维护者：改造签发工具（`wsctl`）以签发 v3，执行下文的验收步骤，记录契约问题。
+- Project owner: confirms the contract version, approves real device bundle public keys entering the built-in set.
+- Private side maintainer: changes the issuing tool (`wsctl`) to issue v3, runs the acceptance steps below, records contract issues.
 
-## 现状与排期
+## Status and schedule
 
-2026-12-07：私有侧签发工具（`wsctl`）已在开发分支上改为签发 v3 并签名，用一次性密钥完成了私有侧验收（见下文“私有侧验收结果”）。改动尚未部署：签名密钥的生成与存放已决定（`wsctl` 在执行器上生成，私钥存 BWS），但密钥尚未生成、公钥尚未写入客户端，见“尚待决定”。员工侧 bootstrap 不改，需要接入的员工用 v3 客户端；执行器上已有的 v2 包由 `wsctl reissue` 重建为 v3。
+2026-12-07: the private side's issuing tool (`wsctl`) issues signed v3 bundles on a development branch, and the private side acceptance passed with a one-time key (see "Private side acceptance result"). The change is not deployed yet. Where the signing key is generated and stored is decided (`wsctl` generates it on the executor, the private key lives in BWS), but the key has not been generated and its public key is not in the client yet; see "Open decisions". The employee-side bootstrap is not upgraded: employees who need to connect use the v3 client, and the v2 bundles already on the executor are rebuilt as v3 by `wsctl reissue`.
 
-此前本仓库只交付客户端一半：契约、测试向量、验收工具，以及一次用独立签发实现做的盲测演练（见下文）。
+Before that, this repository delivered only the client's half: the contract, the test vectors, the acceptance tool, and one blind rehearsal with an independent issuing implementation (see below).
 
-## 验收步骤
+## Acceptance steps
 
-1. 私有侧用**一次性**签名密钥签发一个测试设备包，交付 `device-bundle.zip` 与 `device-bundle.sha256`，并按 checkbundle README 写出 `expected.json`（两把私钥只给 sha256）。
-2. 私有侧提供该签名密钥的 minisign 公钥文件；取其第二行。
-3. 在客户端仓库构建两种工具：
+1. The private side issues a test device bundle with a **throwaway** signing key, delivers `device-bundle.zip` and `device-bundle.sha256`, and writes `expected.json` as described in the checkbundle README (only the sha256 of the two private keys).
+2. The private side provides the minisign public key file of that signing key; take its second line.
+3. Build two variants of the tool in the client repository:
 
    ```sh
-   make checkbundle DEV_BUNDLE_KEYS=<公钥文件第二行>   # 开发构建，信任该测试公钥
-   cp bin/checkbundle <临时目录>/checkbundle-dev
-   make checkbundle VERSION=1.2.3                      # 发布构建，只信任内置公钥
-   cp bin/checkbundle <临时目录>/checkbundle-release
+   make checkbundle DEV_BUNDLE_KEYS=<second line of the public key file>   # development build, trusts this test key
+   cp bin/checkbundle <temporary directory>/checkbundle-dev
+   make checkbundle VERSION=1.2.3                      # release build, trusts only the built-in keys
+   cp bin/checkbundle <temporary directory>/checkbundle-release
    ```
 
-4. 把三个文件放进仓库之外的临时目录，分别运行：
-   - `checkbundle-dev <目录>`：应为 `result: OK`、所有字段“一致”、退出码 0；
-   - `checkbundle-release <目录>`：应为 `result: BUNDLE_SIGNATURE_INVALID`、退出码 1（测试公钥不在内置集合中）。
-5. 把结果按下文格式记入本文；不符时按“契约问题记录”填写。
+4. Put the three files in a temporary directory outside the repository and run each:
+   - `checkbundle-dev <directory>`: should give `result: OK`, every field `一致` (matches), exit code 0;
+   - `checkbundle-release <directory>`: should give `result: BUNDLE_SIGNATURE_INVALID`, exit code 1 (the test key is not in the built-in set).
+5. Record the result in this document in the format below; on a mismatch fill in a "contract issue record".
 
-## 材料禁令
+## Material rules
 
-- 验收材料（设备包、`expected.json`、私有侧公钥）不进仓库，留在临时目录，验收后删除。
-- 不用真实设备包，不用生产签名密钥；测试设备包只用文档保留地址。
-- 仓库中不写员工信息、Hub 地址、凭据、个人账号。
-- 真实设备包公钥只能由项目负责人提供后写入内置集合，不经 `DEV_BUNDLE_KEYS` 注入。
+- Acceptance material (device bundles, `expected.json`, the private side's public key) does not enter the repository; it stays in the temporary directory and is deleted after acceptance.
+- No real device bundles, no production signing keys; test device bundles use documentation-reserved addresses only.
+- No employee information, Hub addresses, credentials or personal accounts in the repository.
+- A real device bundle public key enters the built-in set only when provided by the project owner, never injected through `DEV_BUNDLE_KEYS`.
 
-## 契约问题记录格式
+## Contract issue record format
 
-每条只写字段名（或文件名、层名）与现象，不写任何字段值、密钥或设备包内容：
+Each entry names only the field (or file or layer) and the symptom, never any field value, key or device bundle content:
 
 ```text
-- 日期：YYYY-MM-DD
-  来源：私有侧验收 / 盲测演练
-  位置：<字段名、文件名或层名>
-  现象：<checkbundle 的结果码与层，或哪一方如何理解>
-  处理：<改契约文档（提高版本）/ 改签发方 / 改客户端 / 待定>
+- Date: YYYY-MM-DD
+  Source: private side acceptance / blind rehearsal
+  Location: <field name, file name or layer name>
+  Symptom: <checkbundle's result code and layer, or how each side understands it>
+  Resolution: <change the contract document (raise the version) / change the issuer / change the client / open>
 ```
 
-## 盲测演练结果
+## Blind rehearsal result
 
-2026-12-07，在私有侧尚不支持 v3 的情况下，用一个独立签发实现模拟私有侧：
+On 2026-12-07, while the private side did not yet support v3, an independent issuing implementation stood in for the private side:
 
-- 实现者只读 `bundle-v3.md`、`signing.md`、`bundle-v3.schema.json` 与 checkbundle README，不读客户端代码与测试向量；与计划“只读 bundle-v3.md 与 signing.md”的偏差：schema 是 `bundle-v3.md` 引用的契约文件，README 只用于写 `expected.json`，签发程序本身只依据契约文件；
-- 在仓库之外的临时目录，用 Go 标准库与 Go 的 x/crypto 模块（blake2b、ssh）写签发程序，运行时生成一次性签名密钥（私钥不落盘）与设备密钥，签发一个带两条线路（其一为中文名）与 `mtu` 的设备包；
-- 未使用官方 `minisign`、未下载任何东西。
+- The implementer read only `bundle-v3.md`, `signing.md`, `bundle-v3.schema.json` and the checkbundle README, not the client code or the test vectors. Deviation from the plan "read only bundle-v3.md and signing.md": the schema is a contract file referenced by `bundle-v3.md`, and the README was used only to write `expected.json`; the issuing program itself relied on the contract files only;
+- in a temporary directory outside the repository, the issuing program was written with the Go standard library and Go's x/crypto module (blake2b, ssh); at run time it generated a throwaway signing key (the private key never touched disk) and device keys, and issued a device bundle with two routes (one with a Chinese name) and `mtu`;
+- the official `minisign` was not used, and nothing was downloaded.
 
-结果：
+Results:
 
-| 工具 | 结果 |
+| Tool | Result |
 | --- | --- |
-| 开发构建，注入该公钥 | `OK`，18 个字段全部一致，退出码 0 |
-| 发布构建 | `BUNDLE_SIGNATURE_INVALID`，层 `signature`，退出码 1 |
-| `make cross VERSION=1.2.3 DEV_BUNDLE_KEYS=…` | 报错退出，未构建 |
+| Development build, with that public key injected | `OK`, all 18 fields match, exit code 0 |
+| Release build | `BUNDLE_SIGNATURE_INVALID`, layer `signature`, exit code 1 |
+| `make cross VERSION=1.2.3 DEV_BUNDLE_KEYS=…` | Exits with an error, nothing built |
 
-材料留在临时目录，未进仓库。
+The material stayed in the temporary directory and did not enter the repository.
 
-实现者记下的契约文档不清楚之处（只记位置与现象），留待私有侧验收时一并确认：
+Unclear points in the contract documents noted by the implementer (location and symptom only), to be confirmed together during the private side acceptance:
 
-- 位置：`vm_hostname` 与 `device_id`。现象：文档未说明两者关系；示例像是 `oci-hub-` 加 `device_id`，但 `device_id` 最长 28 字符、`vm_hostname` 后缀最长 20 字符，长 id 无法如此派生。处理：待定（问私有侧现有规则）。
-- 位置：`tls_certificate_sha256`。现象：未说明签发方从哪里取得桌面入口证书。处理：待定（属私有侧流程）。
-- 位置：`client-key`。现象：未说明 OpenSSH 私钥的注释可否为空。处理：待定；客户端只要求文档写明的格式。
-- 位置：`manifest.json.minisig` 的可信注释。现象：内容不受约束，实样用 `timestamp:N sample`，官方 minisign 用制表符分隔的 `timestamp`/`file`/`hashed`；未说明客户端是否读取。处理：可在文档中写明客户端不解释其内容。
-- 位置：`tool_version`。现象：未说明第三方签发工具应填什么，预发布版本是否可以（schema 允许）。处理：待定。
-- 位置：`manifest.json` 排版与 zip 细节（创建者版本、时间戳、数据描述符、zip64）。现象：只能从“允许 JSON 空白”与条目规则推断都可接受。处理：可在文档中写明未列出的即不检查。
-- 位置：`expected.json` 的 `mtu`。现象：未说明省略 `mtu` 的声明能否与显式写 1280 的设备包相符。处理：已在 checkbundle README 写明按生效值比较，两者相符。
-- 位置：两份文档对测试向量与其他契约文件的链接。现象：演练的实现者不可读这些文件，只能用 20 字节的签名实样自查。处理：真实交接时一并交付测试向量。
+- Location: `vm_hostname` and `device_id`. Symptom: the document does not say how they relate; the examples look like `oci-hub-` followed by `device_id`, but `device_id` is up to 28 characters and the suffix of `vm_hostname` up to 20, so long ids cannot be derived that way. Resolution: open (ask the private side for its current rule).
+- Location: `tls_certificate_sha256`. Symptom: it does not say where the issuer gets the desktop entry certificate. Resolution: open (part of the private side's process).
+- Location: `client-key`. Symptom: it does not say whether the comment of the OpenSSH private key may be empty. Resolution: open; the client requires only the format the document states.
+- Location: the trusted comment of `manifest.json.minisig`. Symptom: its content is unconstrained; the sample uses `timestamp:N sample`, the official minisign uses tab-separated `timestamp`/`file`/`hashed`; it does not say whether the client reads it. Resolution: the document can state that the client does not interpret its content.
+- Location: `tool_version`. Symptom: it does not say what a third-party issuing tool should put there, or whether a pre-release version is allowed (the schema allows it). Resolution: open.
+- Location: the layout of `manifest.json` and zip details (creator version, timestamps, data descriptors, zip64). Symptom: that all are acceptable can only be inferred from "JSON white space is allowed" and the entry rules. Resolution: the document can state that whatever is not listed is not checked.
+- Location: `mtu` in `expected.json`. Symptom: it does not say whether a declaration that omits `mtu` matches a device bundle that writes 1280 explicitly. Resolution: the checkbundle README now states that the effective values are compared, so the two match.
+- Location: the links from both documents to the test vectors and the other contract files. Symptom: the rehearsal's implementer was not allowed to read these files and could check itself only against the 20-byte signature sample. Resolution: hand over the test vectors together at the real handoff.
 
-## 私有侧验收结果
+## Private side acceptance result
 
-2026-12-07，私有侧用改造后的 `wsctl` 签发代码（`wsctl/hub-bundle.py` 的 `payload`，签名在 `wsctl/hub-minisign.py`）按上文验收步骤做了一次：
+On 2026-12-07 the private side ran the acceptance steps above with the reworked `wsctl` issuing code (`payload` in `wsctl/hub-bundle.py`, signing in `wsctl/hub-minisign.py`):
 
-- 在仓库之外的临时目录，运行时生成一次性 minisign 签名密钥（私钥只在内存中，公钥文件给验收用）；设备 ssh 密钥用 `ssh-keygen -t ed25519 -N ''`（与 `wsctl` 相同，带默认注释），WireGuard 密钥用 `wg genkey`，Hub 主机密钥、Hub WireGuard 公钥与桌面入口证书也是当场生成的测试材料；地址都是文档保留地址；
-- 设备 ID 与员工 ID 故意取不同的值，`vm_hostname` 按员工 ID、`ssh_alias` 与 `tunnel_name` 按设备 ID 派生；与 `wsctl` 一样只写一条线路、不写 `mtu`；
-- `expected.json` 按 checkbundle README 写出，两把私钥只给 sha256；
-- 契约文件以 `158deab` 为准，验收工具在基线 `3d3ed9b` 上构建。
+- In a temporary directory outside the repository, a one-time minisign signing key was generated at run time (the private key only in memory, the public key file for the acceptance). The device SSH key came from `ssh-keygen -t ed25519 -N ''` (as `wsctl` does, with the default comment), the WireGuard key from `wg genkey`; the Hub host key, the Hub WireGuard public key and the desktop entry certificate were also test material made on the spot. Every address was a documentation address.
+- The device ID and the employee ID were deliberately different: `vm_hostname` derives from the employee ID, `ssh_alias` and `tunnel_name` from the device ID. As `wsctl` does, the bundle had one line and no `mtu`.
+- `expected.json` was written as the checkbundle README says, with only the sha256 of the two private keys.
+- The contract files were those of `158deab`; the acceptance tool was built at `3d3ed9b`.
 
-| 工具 | 结果 |
+| Tool | Result |
 | --- | --- |
-| 开发构建，注入该测试公钥 | `OK`，18 个字段全部一致，退出码 0 |
-| 发布构建（`VERSION=1.2.3`） | `BUNDLE_SIGNATURE_INVALID`，层 `signature`，退出码 1 |
+| Development build, with the test public key injected | `OK`, all 18 fields match, exit code 0 |
+| Release build (`VERSION=1.2.3`) | `BUNDLE_SIGNATURE_INVALID`, layer `signature`, exit code 1 |
 
-`wsctl` 的单元测试另外核对：签名代码对 RFC 8032 测试向量、signing.md 的实样和官方 minisign 对照向量（`ED` 通过、旧式 `Ed` 拒绝）；`wsctl` 自己的结构检查接受全部正向向量，拒绝 schema、zip 与清单版本类的反向向量。
+The `wsctl` unit tests also check the signing code against the RFC 8032 test vectors, the sample in signing.md and the official minisign vectors (`ED` accepted, the legacy `Ed` refused), and that `wsctl`'s own structure checks accept every positive vector and refuse the schema, zip and manifest version negative vectors.
 
-材料留在临时目录，未进仓库，验收后删除。
+The material stayed in the temporary directory, never entered the repository, and was deleted after the acceptance.
 
-### 盲测演练遗留问题的答复
+### Answers to the open items of the blind rehearsal
 
-按 `wsctl` 的真实做法回答；以下都与契约一致，没有发现需要改契约的冲突。
+Answered from what `wsctl` really does. All agree with the contract; no conflict that needs a contract change was found.
 
-- 位置：`vm_hostname` 与 `device_id`。答复：两者不相互派生。`vm_hostname` 是 `oci-hub-` 加员工 ID（员工 ID 规则 `[a-z][a-z0-9-]{0,19}`，每名员工一台 VM）；`device_id` 默认等于员工 ID，开户时可另给（规则同契约，最长 28 字符）；`ssh_alias` 与 `tunnel_name` 由 `device_id` 派生。处理：无需改契约；客户端不应假设 `vm_hostname` 等于 `oci-hub-` 加 `device_id`。
-- 位置：`tls_certificate_sha256`。答复：取自 BWS 中该员工工作区记录的前端证书摘要。证书由 `wsctl` 在开通 VM 浏览器入口时生成一次、之后不轮换，部署到 VM 的 8443 入口；打包时包内的值必须与 BWS 记录一致，否则停止。处理：属私有侧流程，无需改契约。
-- 位置：`tool_version`。答复：`wsctl` 写 `3.0.0`，表示它签发的包格式版本（v2 时期为 `2.0.0`），不是 `wsctl` 代码的版本，不用预发布版本。处理：无需改契约。
-- 位置：`client-key` 的注释。答复：`wsctl` 用 `ssh-keygen` 的默认注释（非空）；验收时客户端接受。处理：无需改契约。
-- 位置：`manifest.json.minisig` 的可信注释。答复：`wsctl` 写官方 minisign 的格式 `timestamp:<N>`、`file:manifest.json`、`hashed`（制表符分隔），`N` 取自 `issued_at`，使同一份清单重签得到相同字节。处理：同盲测建议，可在文档写明客户端不解释其内容。
-- 位置：`manifest.json` 排版与 zip 细节。答复：`wsctl` 的清单是按键排序、非 ASCII 字符原样写出的 UTF-8 JSON；zip 由 Python `zipfile` 生成，Deflate，外部属性只有权限位，时间戳固定为 1980-01-01。验收时客户端接受。
-- 位置：`mtu`。答复：`wsctl` 不写，Hub 的用户侧 WireGuard 接口 MTU 为 1280，与客户端默认一致。
-- 位置：`endpoints` 的端口。答复：Hub 用户侧 WireGuard 接口监听 UDP 51824，与契约一致；`wsctl` 只写一条线路，主机与 v2 的 `wireguard_endpoint` 相同。
+- Location: `vm_hostname` and `device_id`. Answer: neither derives from the other. `vm_hostname` is `oci-hub-` followed by the employee ID (rule `[a-z][a-z0-9-]{0,19}`, one VM per employee); `device_id` defaults to the employee ID and can be given at onboarding (same rule as the contract, up to 28 characters); `ssh_alias` and `tunnel_name` derive from `device_id`. Resolution: no contract change; the client must not assume `vm_hostname` is `oci-hub-` followed by `device_id`.
+- Location: `tls_certificate_sha256`. Answer: taken from the frontend certificate digest in the employee's workspace record in BWS. `wsctl` generates the certificate once, when it sets up the VM browser entry, never rotates it, and deploys it to the VM's 8443 entry; bundling stops if the bundle's value differs from the BWS record. Resolution: part of the private side's process; no contract change.
+- Location: `tool_version`. Answer: `wsctl` writes `3.0.0`, the version of the bundle format it issues (`2.0.0` in the v2 days), not the version of the `wsctl` code, and no pre-release version. Resolution: no contract change.
+- Location: the comment of `client-key`. Answer: `wsctl` keeps `ssh-keygen`'s default comment (not empty); the client accepted it in the acceptance. Resolution: no contract change.
+- Location: the trusted comment of `manifest.json.minisig`. Answer: `wsctl` writes the official minisign form `timestamp:<N>`, `file:manifest.json`, `hashed` (tab separated), with `N` taken from `issued_at`, so signing the same manifest again gives the same bytes. Resolution: as the rehearsal suggested, the document can state that the client does not interpret it.
+- Location: the layout of `manifest.json` and zip details. Answer: `wsctl` writes key-sorted UTF-8 JSON with non-ASCII characters as they are; the zip comes from Python's `zipfile`, Deflate, external attributes holding only permission bits, timestamps fixed at 1980-01-01. The client accepted it in the acceptance.
+- Location: `mtu`. Answer: `wsctl` does not write it; the MTU of the Hub's user-side WireGuard interface is 1280, the client's default.
+- Location: the port of `endpoints`. Answer: the Hub's user-side WireGuard interface listens on UDP 51824, as the contract says; `wsctl` writes one line, whose host is that of the v2 `wireguard_endpoint`.
 
-### 已决定
+### Decided
 
-- 2026-12-07，项目负责人决定：员工侧 bootstrap（`onboarding/`）不改为 v3。已有员工不需要再次 bootstrap；需要接入的员工改用 v3 客户端。
-- 2026-12-07，项目负责人决定：所有设备包共用一把专用签名密钥，不与发布密钥、SSH 或 TLS 密钥共用；由 `wsctl` 在执行器上生成，私钥存 BWS（记录 `OCI_HUB_BUNDLE_SIGNING_V1`）。生成是一次性脚本 `create-bundle-signing-key.py`（不是 wsctl 动作），输出公钥；打包只读不建。
-- 2026-12-07，项目负责人决定：执行器上已有的 v2 包用 v3 重建。`wsctl reissue` 遇到 v2 包时用同一打包请求重建 v3（密钥、地址、pin 不变），批准后替换旧包再发。
+- 2026-12-07, the project owner: the employee-side bootstrap (`onboarding/`) is not upgraded to v3. Existing employees do not bootstrap again; employees who need to connect use the v3 client.
+- 2026-12-07, the project owner: one dedicated signing key signs every device bundle, shared with no release, SSH or TLS key. `wsctl` generates it on the executor and the private key lives in BWS (record `OCI_HUB_BUNDLE_SIGNING_V1`). A one-off script, `create-bundle-signing-key.py` (not a wsctl action), creates it and prints its public key; bundling only reads it.
+- 2026-12-07, the project owner: the v2 bundles already on the executor are rebuilt as v3. When `wsctl reissue` finds a v2 bundle it rebuilds it from the same bundle request (same keys, addresses and pins) and replaces the old bundle only after the approval.
 
-### 尚待决定
+### Open decisions
 
-这些需项目负责人决定，私有侧未做：
+These need the project owner; the private side has not done them:
 
-- 正式公钥写入客户端内置集合：密钥本身已定（见上文“已决定”），尚未生成；部署后在执行器上运行一次 `create-bundle-signing-key.py`，把它输出的公钥写入 `embeddedBundleKeys`。
+- The production public key in the client's built-in set: the key is decided (see "Decided") but not generated. After deployment, run `create-bundle-signing-key.py` once on the executor and put the public key it prints into `embeddedBundleKeys`.

@@ -6,26 +6,26 @@
   "type": "object",
   "properties": {
     "schema_version": {
-      "description": "文件格式的主版本，整数，至少 1；缺失或更小即文件损坏。本版本写 1。更高版本的文件仍按本版本认识的字段读取，但只读、不覆盖。",
+      "description": "Major version of the file format, an integer, at least 1; missing or lower means the file is corrupt. This version writes 1. A file of a higher version is still read by the fields this version knows, but only read, never overwritten.",
       "type": "integer",
       "minimum": 1
     },
     "route": {
-      "description": "所选线路的名称，1 到 32 个码点，不含控制字符，可含空格等空白；不必是当前设备的线路。",
+      "description": "Name of the selected route: 1 to 32 code points, no control characters; may contain the space and other white space. It need not be a route of the current device.",
       "type": "string",
       "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]+$",
       "maxLength": 32
     },
     "auto_check": {
-      "description": "守护进程是否自动检查更新。",
+      "description": "Whether the daemon checks for updates automatically.",
       "type": "boolean"
     },
     "employee": {
-      "description": "登记员工的账号。",
+      "description": "Account of the registered employee.",
       "type": "object",
       "properties": {
         "kind": {
-          "description": "账号 ID 的写法：uid 为 Unix 数字用户 ID，sid 为 Windows 安全标识符。",
+          "description": "Form of the account ID: uid is a numeric Unix user ID, sid a Windows security identifier.",
           "type": "string",
           "enum": [
             "uid",
@@ -33,7 +33,7 @@
           ]
         },
         "value": {
-          "description": "账号 ID，写法由 kind 决定，见 allOf。",
+          "description": "Account ID; its form depends on kind, see allOf.",
           "type": "string"
         }
       },
@@ -44,7 +44,7 @@
       "additionalProperties": true
     },
     "employee_state_dir": {
-      "description": "员工状态目录的绝对路径，install 时算出并记录；不含 NUL，UTF-8 不超过 1024 字节（schema 不表达，由客户端检查）。形状由 employee.kind 决定，见 allOf。",
+      "description": "Absolute path of the employee state directory, computed and recorded by install; no NUL, at most 1024 bytes of UTF-8 (not expressed by the schema; the client checks it). Its shape depends on employee.kind, see allOf.",
       "type": "string"
     }
   },
@@ -82,14 +82,14 @@
           "employee": {
             "properties": {
               "value": {
-                "description": "Unix 用户 ID：无前导零的十进制数，不超过 4294967294（schema 只限位数，数值由客户端检查）。",
+                "description": "Unix user ID: a decimal number without leading zeros, at most 4294967294 (the schema limits only the number of digits; the client checks the value).",
                 "type": "string",
                 "pattern": "^(?:0|[1-9][0-9]{0,9})$"
               }
             }
           },
           "employee_state_dir": {
-            "description": "以 / 开头的绝对路径。",
+            "description": "Absolute path starting with /.",
             "type": "string",
             "pattern": "^/[^\\x00]*$"
           }
@@ -121,14 +121,14 @@
           "employee": {
             "properties": {
               "value": {
-                "description": "SID 的字符串形式 S-1-<标识机构>-<子机构>…，各段为无前导零的十进制数：标识机构不超过 2^48-1，子机构 1 到 15 个、各不超过 2^32-1（schema 只限位数与段数，数值由客户端检查）。",
+                "description": "String form of a SID, S-1-<identifier authority>-<subauthority>…, every part a decimal number without leading zeros: the identifier authority at most 2^48-1, 1 to 15 subauthorities, each at most 2^32-1 (the schema limits only the number of digits and parts; the client checks the values).",
                 "type": "string",
                 "pattern": "^S-1-(?:0|[1-9][0-9]{0,14})(?:-(?:0|[1-9][0-9]{0,9})){1,15}$"
               }
             }
           },
           "employee_state_dir": {
-            "description": "Windows 绝对路径：盘符、冒号与分隔符开头（如 C:\\Users\\e），或 UNC 路径 \\\\服务器\\共享…（服务器不为 . 或 ?，即不接受 \\\\?\\ 与 \\\\.\\ 设备路径）。分隔符为 \\ 或 /。",
+            "description": "Windows absolute path: starting with a drive letter, a colon and a separator (such as C:\\Users\\e), or a UNC path \\\\server\\share… (the server is not . or ?, so \\\\?\\ and \\\\.\\ device paths are refused). The separator is \\ or /.",
             "type": "string",
             "pattern": "^(?:[A-Za-z]:[\\\\/][^\\x00]*|[\\\\/][\\\\/](?:[^\\\\/.?\\x00][^\\\\/\\x00]*|[.?][^\\\\/\\x00]+)[\\\\/][^\\\\/\\x00][^\\x00]*)$"
           }

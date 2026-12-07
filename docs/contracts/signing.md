@@ -1,69 +1,69 @@
-# 签名格式
+# Signature format
 
-设备包用 minisign 的预散列格式（算法标识 `ED`）签名。被签名的是 `manifest.json` 的原始字节，签名放在包内的 `manifest.json.minisig`。`manifest.json` 的 `files_sha256` 又记下其余三个内层文件的摘要，因此签名覆盖整个设备包，见 [bundle-v3.md](bundle-v3.md)。
+The device bundle is signed in minisign's prehashed format (algorithm identifier `ED`). What is signed is the raw bytes of `manifest.json`; the signature is in `manifest.json.minisig` inside the bundle. The `files_sha256` of `manifest.json` records the digests of the other three inner files, so the signature covers the whole device bundle, see [bundle-v3.md](bundle-v3.md).
 
-## 公钥文件
+## Public key file
 
-两行，LF 行尾：
+Two lines, LF line endings:
 
 ```
-untrusted comment: <任意文字>
+untrusted comment: <any text>
 <base64>
 ```
 
-`<base64>` 解码后 42 字节：`Ed`（2 字节）‖ key id（8 字节）‖ Ed25519 公钥（32 字节）。公钥文件里的标识总是 `Ed`，与签名算法无关。base64 都是标准字母表、带填充。只接受规范编码：中间不含空白或换行，末尾不用的比特为 0。公钥文件与签名文件中的 base64 都如此。
+`<base64>` decodes to 42 bytes: `Ed` (2 bytes) ‖ key id (8 bytes) ‖ Ed25519 public key (32 bytes). The identifier in a public key file is always `Ed`, whatever the signature algorithm. All base64 uses the standard alphabet with padding. Only canonical encoding is accepted: no white space or line breaks inside, and unused trailing bits are 0. This holds for the base64 in both public key files and signature files.
 
-## 签名文件
+## Signature file
 
-恰好 4 行，LF 行尾，以 LF 结尾；不接受 CRLF，不接受多余的行。
+Exactly 4 lines, LF line endings, ending with LF; CRLF is not accepted, nor are extra lines.
 
-| 行 | 内容 |
+| Line | Content |
 | --- | --- |
-| 1 | `untrusted comment: ` 加任意文字。不受保护，客户端不使用 |
-| 2 | base64(`ED` ‖ key id ‖ 签名)，解码后 2 + 8 + 64 = 74 字节 |
-| 3 | `trusted comment: ` 加可信注释，受全局签名保护 |
-| 4 | base64(全局签名)，解码后 64 字节 |
+| 1 | `untrusted comment: ` followed by any text. Not protected; the client does not use it |
+| 2 | base64(`ED` ‖ key id ‖ signature), 2 + 8 + 64 = 74 bytes decoded |
+| 3 | `trusted comment: ` followed by the trusted comment, protected by the global signature |
+| 4 | base64(global signature), 64 bytes decoded |
 
-- 签名 = Ed25519(私钥, BLAKE2b-512(`manifest.json` 原始字节))，BLAKE2b 输出 64 字节、无 key。
-- 全局签名 = Ed25519(私钥, 第 2 行解码后末尾的 64 字节签名 ‖ 可信注释)。可信注释取第 3 行去掉精确前缀 `trusted comment: ` 之后、行尾 LF 之前的原始字节，不做 trim。输入不再做 BLAKE2b，也不含算法标识和 key id。
+- signature = Ed25519(private key, BLAKE2b-512(raw bytes of `manifest.json`)), BLAKE2b with 64 bytes of output and no key.
+- global signature = Ed25519(private key, the 64-byte signature at the end of decoded line 2 ‖ trusted comment). The trusted comment is the raw bytes of line 3 after the exact prefix `trusted comment: ` and before the line's LF, not trimmed. This input is not hashed with BLAKE2b again and contains neither the algorithm identifier nor the key id.
 
-只接受 `ED`。旧式 `Ed`（对原文直接签名）即使密码学上有效也拒绝。新版 minisign 默认生成 `ED`；老版本需加 `-H`。
+Only `ED` is accepted. The legacy `Ed` (signing the message directly) is refused even when cryptographically valid. Recent minisign versions produce `ED` by default; older versions need `-H`.
 
 ## key id
 
-key id 在文件中是 8 个小端字节，文档与工具以大写 hex 显示为一个数。显示为 `0123456789ABCDEF` 的 key id 在文件中的字节是 `EF CD AB 89 67 45 23 01`。
+In the files a key id is 8 little-endian bytes; documents and tools display it as one number in upper-case hex. The key id displayed as `0123456789ABCDEF` has the bytes `EF CD AB 89 67 45 23 01` in the file.
 
-客户端用第 2 行里的 key id 选公钥，不看任何不可信注释中写的 key id。
+The client picks the public key by the key id in line 2 and ignores any key id written in an untrusted comment.
 
-## 公钥集合
+## Key sets
 
-客户端内置两个互不相交的公钥集合：
+The client has two disjoint built-in key sets:
 
-- 设备包公钥集合：只用来验证设备包；
-- 发布公钥集合：只用来验证发布清单。
+- the device bundle key set: verifies device bundles only;
+- the release key set: verifies release manifests only.
 
-key id 不在设备包公钥集合中、或由另一把密钥签名，都是 `BUNDLE_SIGNATURE_INVALID`；发布密钥签的设备包也一样。
+A key id that is not in the device bundle key set, or a signature by another key, is `BUNDLE_SIGNATURE_INVALID`; so is a device bundle signed by a release key.
 
-## 验证步骤
+## Verification steps
 
-1. 按上面的格式解析签名文件，格式不符即失败。
-2. 第 2 行的算法标识必须是 `ED`。
-3. 用 key id 在设备包公钥集合中取公钥，取不到即失败。
-4. 用该公钥验证签名，输入为 BLAKE2b-512(`manifest.json` 原始字节)。
-5. 用同一公钥验证全局签名。
+1. Parse the signature file by the format above; a mismatch fails.
+2. The algorithm identifier in line 2 must be `ED`.
+3. Take the public key by key id from the device bundle key set; if there is none, fail.
+4. Verify the signature with that public key; the input is BLAKE2b-512(raw bytes of `manifest.json`).
+5. Verify the global signature with the same public key.
 
-任一步失败都是 `BUNDLE_SIGNATURE_INVALID`。
+A failure at any step is `BUNDLE_SIGNATURE_INVALID`.
 
-## 实样
+## Worked sample
 
-消息是下面这一行，共 20 字节，没有结尾换行：
+The message is the line below, 20 bytes, without a trailing newline:
 
 <!-- sample:message -->
 ```text
 {"schema_version":3}
 ```
 
-公钥文件（key id 显示为 `0123456789ABCDEF`）：
+The public key file (key id displayed as `0123456789ABCDEF`):
 
 <!-- sample:public-key -->
 ```text
@@ -71,7 +71,7 @@ untrusted comment: minisign public key 0123456789ABCDEF
 RWTvzauJZ0UjAU0h2pB+NqGsZLwDyE11JugnbJst9Gl6rC6V4BRfCIWW
 ```
 
-签名文件的四行：
+The four lines of the signature file:
 
 <!-- sample:signature -->
 ```text
@@ -81,13 +81,13 @@ trusted comment: timestamp:1795161600 sample
 feFDCIPpVb1zce6+22+olSbvIpzjvOmj9NWeHA10QqPf0FB6/6+Jz1eF6JCUYqh8xTJirdu5PZZJcrnc5dmgCg==
 ```
 
-全局签名的输入（hex）：前 64 字节是第 2 行末尾的签名，其后是可信注释 `timestamp:1795161600 sample`：
+The input of the global signature (hex): the first 64 bytes are the signature at the end of line 2, followed by the trusted comment `timestamp:1795161600 sample`:
 
 <!-- sample:global-input -->
 ```text
 0bf15000df68cbd179735f1e91b1b1a711b3a13b5392f5c7431fbb9ff2245aa171169b2ac9045f5119da75714d8063be940bc62906c31c021f2a7c19a5f82b0d74696d657374616d703a313739353136313630302073616d706c65
 ```
 
-实样的密钥是一次性的，私钥已丢弃；`go test ./internal/tools/genvectors` 会重新验证它。更多实样见 [testdata/bundle-v3](testdata/bundle-v3/README.md)，其中每个正向向量都记录了自己的全局签名输入。
+The sample's key was used once and its private key discarded; `go test ./internal/tools/genvectors` verifies the sample again. More samples are in [testdata/bundle-v3](testdata/bundle-v3/README.md), where every positive vector records its own global signature input.
 
-官方 `minisign` 生成的对照向量（公钥、消息、两个应通过的 `ED` 签名与一个应拒绝的旧式 `Ed` 签名）在 [testdata/minisign](testdata/minisign/README.md)；`go test ./internal/core/trust` 用客户端的验签代码核对它们。
+Reference vectors produced by the official `minisign` (public key, message, two `ED` signatures that must pass and one legacy `Ed` signature that must be refused) are in [testdata/minisign](testdata/minisign/README.md); `go test ./internal/core/trust` checks them with the client's verification code.

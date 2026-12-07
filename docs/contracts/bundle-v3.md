@@ -1,102 +1,102 @@
-# 设备包 v3 契约
+# Device bundle v3 contract
 
-本文是签发方（私有侧）与 remotecc 客户端之间的设备包契约，照此签发即可被客户端接受。字段的机器可读定义是 [bundle-v3.schema.json](bundle-v3.schema.json)，由 `internal/core/bundle` 的 Go 类型与约束表生成；签名格式见 [signing.md](signing.md)；测试向量在 [testdata/bundle-v3](testdata/bundle-v3/README.md)。本文中的地址都是文档保留地址。
+This is the device bundle contract between the issuer (the private side) and the remotecc client; a bundle issued according to it is accepted by the client. The machine-readable definition of the fields is [bundle-v3.schema.json](bundle-v3.schema.json), generated from the Go types and constraint table of `internal/core/bundle`; the signature format is in [signing.md](signing.md); the test vectors are in [testdata/bundle-v3](testdata/bundle-v3/README.md). All addresses in this document are documentation-reserved addresses.
 
-## 外层
+## Outer layer
 
-交付两个文件：
+Two files are delivered:
 
-- `device-bundle.zip`：设备包，原始字节不超过 160 KiB（163840 字节）。
-- `device-bundle.sha256`：恰好 65 字节，即 `device-bundle.zip` 的 sha256（64 位小写 hex）加一个 LF。不带文件名、不用 CRLF、不用大写。
+- `device-bundle.zip`: the device bundle, at most 160 KiB (163840 bytes) of raw bytes.
+- `device-bundle.sha256`: exactly 65 bytes, the sha256 of `device-bundle.zip` (64 lower-case hex digits) followed by one LF. No file name, no CRLF, no upper case.
 
-## 内层文件
+## Inner files
 
-zip 内恰好 5 个条目，以下每个名字（精确 ASCII）各一次：
+The zip holds exactly 5 entries, each of the following names (exact ASCII) once:
 
-| 文件 | 内容 |
+| File | Content |
 | --- | --- |
-| `manifest.json` | 清单，见下文 |
-| `manifest.json.minisig` | `manifest.json` 原始字节的签名，见 [signing.md](signing.md) |
-| `client-key` | 设备的 ssh 私钥：无口令的 OpenSSH 格式 ed25519 私钥，LF 行尾；文件以 OpenSSH 私钥的 BEGIN 行开头，以对应的 END 行加恰好一个 LF 结尾，前后没有其他内容 |
-| `known_hosts` | 恰好一行 `<ssh_gateway> ssh-ed25519 <base64>` 加 LF |
-| `wg.key` | 设备的 WireGuard 私钥：32 字节 X25519 私钥的标准 base64（44 字符，带填充）加 LF，与 `wg genkey` 的输出相同。签发方必须写入已 clamp 的私钥（首字节 `& 248`，末字节 `& 127 \| 64`）；接收方不检查 clamp |
+| `manifest.json` | The manifest, see below |
+| `manifest.json.minisig` | The signature of the raw bytes of `manifest.json`, see [signing.md](signing.md) |
+| `client-key` | The device's ssh private key: an ed25519 private key in OpenSSH format without a passphrase, LF line endings; the file starts with the BEGIN line of an OpenSSH private key and ends with the matching END line plus exactly one LF, with nothing else before or after |
+| `known_hosts` | Exactly one line `<ssh_gateway> ssh-ed25519 <base64>` plus LF |
+| `wg.key` | The device's WireGuard private key: the standard base64 (44 characters, with padding) of a 32-byte X25519 private key plus LF, the same as the output of `wg genkey`. The issuer must write a clamped private key (first byte `& 248`, last byte `& 127 \| 64`); the receiver does not check the clamping |
 
-`known_hosts` 的三段之间各一个空格，没有注释，不允许第二行。`<base64>` 是 SSH 公钥 wire blob 的标准 base64：4 字节大端长度 11 加 `ssh-ed25519`，再 4 字节大端长度 32 加 32 字节公钥，共 51 字节。
+The three parts of `known_hosts` are separated by one space each; there is no comment and no second line is allowed. `<base64>` is the standard base64 of the SSH public key wire blob: a 4-byte big-endian length 11 followed by `ssh-ed25519`, then a 4-byte big-endian length 32 followed by the 32-byte public key, 51 bytes in all.
 
-大小按解压后的字节计：单个文件不超过 64 KiB（65536 字节），5 个文件总计不超过 128 KiB（131072 字节）；等于上限合法。
+Sizes count uncompressed bytes: a single file at most 64 KiB (65536 bytes), the 5 files together at most 128 KiB (131072 bytes); exactly the limit is valid.
 
-zip 条目规则：
+Rules for zip entries:
 
-- 压缩方法只能是 Store（0）或 Deflate（8），不加密，名字不含路径分隔符。
-- 都是普通文件。创建者为 Unix 或 macOS（version made by 的高字节为 3 或 19）时，看外部属性高 16 位中的文件类型位：为 0（只有权限位，Python `zipfile.writestr` 的常见布局）或为普通文件（八进制 `0100000`）均接受，符号链接、目录及其他类型拒绝。其他创建者只拒绝带 MS-DOS 目录属性（`0x10`）的条目。
-- 每个条目都能完整解压到末尾且 CRC 正确。
+- The compression method is Store (0) or Deflate (8) only, no encryption, and names contain no path separator.
+- All are regular files. When the creator is Unix or macOS (the high byte of version made by is 3 or 19), the file type bits in the high 16 bits of the external attributes decide: 0 (permission bits only, the common layout of Python `zipfile.writestr`) and regular file (octal `0100000`) are both accepted; symbolic links, directories and other types are refused. For other creators only entries with the MS-DOS directory attribute (`0x10`) are refused.
+- Every entry decompresses completely to its end with a correct CRC.
 
 ## manifest.json
 
-单个 UTF-8 编码的 JSON 对象，没有 BOM；对象前后允许 JSON 空白（空格、制表符、CR、LF）。键名区分大小写；根对象、`endpoints` 的每一项、`files_sha256` 三层都不允许未列出的字段；除 `mtu` 外全部必填；任何字段都不能是 `null`（不需要 `mtu` 时省略它）。任意层级不得有重复键（按转义还原后的键名比较），字符串中不得有未配对的 Unicode 代理项（含 `\uD800` 这类转义）。整数字段必须写成整数文本，`1280.0`、`128e1` 都不合法。
+A single UTF-8 encoded JSON object, without a BOM; JSON white space (space, tab, CR, LF) is allowed before and after the object. Key names are case-sensitive; the root object, each item of `endpoints` and `files_sha256` (all three levels) allow no unlisted fields; everything except `mtu` is required; no field may be `null` (omit `mtu` when it is not needed). No level may have duplicate keys (compared by the key names with escapes undone), and strings must not contain unpaired Unicode surrogates (including escapes such as `\uD800`). Integer fields must be written as integer text; `1280.0` and `128e1` are both invalid.
 
-| 字段 | 类型 | 规则 |
+| Field | Type | Rule |
 | --- | --- | --- |
-| `schema_version` | 整数 | 固定为 3 |
-| `tool_version` | 字符串 | 签发工具版本，SemVer 2.0.0，无 `v` 前缀 |
-| `profile` | 字符串 | 固定为 `oci-hub` |
-| `device_id` | 字符串 | `^[a-z][a-z0-9-]{0,27}$` |
-| `vm_hostname` | 字符串 | `^oci-hub-[a-z][a-z0-9-]{0,19}$` |
-| `ssh_user` | 字符串 | 固定为 `employee` |
-| `ssh_alias` | 字符串 | 等于 `oci-hub-` 加 `device_id` |
-| `ssh_gateway` | 字符串 | 工作区的 IPv4 地址，各段无前导零 |
-| `access_mode` | 字符串 | 固定为 `mosh` |
-| `mosh_ports` | 字符串 | 固定为 `60000:61000` |
-| `wireguard_address` | 字符串 | 设备地址：IPv4 加 `/32`；不等于 `ssh_gateway`，不是回环、链路本地、组播或未指定地址 |
-| `tunnel_name` | 字符串 | 由 `device_id` 派生，见下文 |
-| `wireguard_public_key` | 字符串 | Hub 的 WireGuard 公钥，32 字节的标准 base64，带填充 |
-| `client_wireguard_public_key` | 字符串 | 设备的 WireGuard 公钥，格式同上；必须是 `wg.key` 推出的公钥 |
-| `desktop_url` | 字符串 | 等于 `https://` 加 `ssh_gateway` 加 `:8443/` |
-| `tls_certificate_sha256` | 字符串 | 桌面入口叶证书 DER 的 sha256，64 位小写 hex |
-| `endpoints` | 数组 | 1 到 8 项，第一项为默认线路 |
-| `issued_at` | 字符串 | 签发时间 `YYYY-MM-DDTHH:MM:SSZ`，UTC，无小数秒，须为真实存在的日期时间；年份 0001 到 9999，秒 00 到 59（不接受闰秒） |
-| `files_sha256` | 对象 | 其余三个内层文件的 sha256，见下文 |
-| `mtu` | 整数，可选 | 1280 到 1500；省略时客户端用 1280 |
+| `schema_version` | integer | Fixed at 3 |
+| `tool_version` | string | Version of the issuing tool, SemVer 2.0.0, without a `v` prefix |
+| `profile` | string | Fixed at `oci-hub` |
+| `device_id` | string | `^[a-z][a-z0-9-]{0,27}$` |
+| `vm_hostname` | string | `^oci-hub-[a-z][a-z0-9-]{0,19}$` |
+| `ssh_user` | string | Fixed at `employee` |
+| `ssh_alias` | string | Equals `oci-hub-` followed by `device_id` |
+| `ssh_gateway` | string | IPv4 address of the workspace, no leading zeros in any part |
+| `access_mode` | string | Fixed at `mosh` |
+| `mosh_ports` | string | Fixed at `60000:61000` |
+| `wireguard_address` | string | Device address: IPv4 followed by `/32`; not equal to `ssh_gateway`, not a loopback, link-local, multicast or unspecified address |
+| `tunnel_name` | string | Derived from `device_id`, see below |
+| `wireguard_public_key` | string | WireGuard public key of the Hub, standard base64 of 32 bytes, with padding |
+| `client_wireguard_public_key` | string | WireGuard public key of the device, same format; must be the public key derived from `wg.key` |
+| `desktop_url` | string | Equals `https://` followed by `ssh_gateway` followed by `:8443/` |
+| `tls_certificate_sha256` | string | sha256 of the DER of the desktop entry's leaf certificate, 64 lower-case hex digits |
+| `endpoints` | array | 1 to 8 items; the first is the default route |
+| `issued_at` | string | Issue time `YYYY-MM-DDTHH:MM:SSZ`, UTC, no fractional seconds, must be a date and time that really exists; year 0001 to 9999, seconds 00 to 59 (leap seconds are not accepted) |
+| `files_sha256` | object | sha256 of the other three inner files, see below |
+| `mtu` | integer, optional | 1280 to 1500; when omitted the client uses 1280 |
 
-与 v2 的差别：`schema_version` 为 3；移除 `wireguard_endpoint`；新增 `endpoints`、`issued_at`、`files_sha256` 与可选的 `mtu`；其余字段不变。
+Differences from v2: `schema_version` is 3; `wireguard_endpoint` is removed; `endpoints`, `issued_at`, `files_sha256` and the optional `mtu` are added; the other fields are unchanged.
 
-schema 中的 pattern 都要匹配整个值。在 Python 中用 `re.fullmatch` 检查：`re.match` 的 `$` 会放过结尾的换行。
+Every pattern in the schema must match the whole value. In Python check with `re.fullmatch`: the `$` of `re.match` lets a trailing newline through.
 
 ### endpoints
 
-每一项恰好两个字段：
+Each item has exactly two fields:
 
-- `name`：线路名，可为中文。1 到 32 个 Unicode 码点，不含空白字符（Unicode White_Space）与控制字符（类别 Cc）；不做归一化，各项不得重复，重复按还原转义后的 UTF-8 字节判定。
-- `host`：无前导零的点分 IPv4，或小写 DNS 名。DNS 名至少两个标签，标签由 `[a-z0-9-]` 组成、1 到 63 字符、不以 `-` 开头或结尾，末标签不全为数字，总长不超过 253，无尾点。不带端口：WireGuard 端口固定为 UDP 51824。
+- `name`: the route name, which may be Chinese. 1 to 32 Unicode code points, no white space characters (Unicode White_Space) and no control characters (category Cc); no normalization; items must not repeat, repetition being judged by the UTF-8 bytes with escapes undone.
+- `host`: a dotted IPv4 address without leading zeros, or a lower-case DNS name. A DNS name has at least two labels; labels consist of `[a-z0-9-]`, are 1 to 63 characters long and do not start or end with `-`; the last label is not all digits; the total length is at most 253; no trailing dot. No port: the WireGuard port is fixed at UDP 51824.
 
 ### files_sha256
 
-恰好三个键 `client-key`、`known_hosts`、`wg.key`，值是对应内层文件原始字节（解压后，含结尾 LF）的 sha256，64 位小写 hex。`manifest.json` 有签名，因此签名也覆盖这三个文件。
+Exactly three keys `client-key`, `known_hosts`, `wg.key`; each value is the sha256 of the raw bytes of the corresponding inner file (uncompressed, including the trailing LF), 64 lower-case hex digits. `manifest.json` is signed, so the signature covers these three files too.
 
 ### tunnel_name
 
-`tunnel_name` 等于 `wh-` 加 SHA-256(`oci-hub:` ‖ `device_id`) 小写 hex 的前 8 个字符，输入为 ASCII 字节，没有换行。例如 `device_id` 为 `demo` 时是 `wh-a4ec15df`。
+`tunnel_name` equals `wh-` followed by the first 8 characters of the lower-case hex of SHA-256(`oci-hub:` ‖ `device_id`); the input is ASCII bytes without a newline. For example, for the `device_id` `demo` it is `wh-a4ec15df`.
 
-## schema_version 规则
+## schema_version rules
 
-客户端只接受 3。缺失或不是整数按清单无效处理；是整数但不为 3（包括 2 和更高的版本）按版本不支持处理。任何不兼容的改动都要提高这个数字。
+The client accepts only 3. Missing or not an integer is handled as an invalid manifest; an integer other than 3 (including 2 and higher versions) is handled as an unsupported version. Every incompatible change must raise this number.
 
-## 校验分层
+## Validation layers
 
-客户端按下面的顺序校验，首个失败的层决定结果码，后面的层不再执行；失败时系统不做任何改动。结果码的含义见 [result-codes.md](result-codes.md)。
+The client validates in the order below; the first layer that fails decides the result code, and the later layers are not run; on failure the system is not changed in any way. The meanings of the result codes are in [result-codes.md](result-codes.md).
 
-1. 外层摘要：`device-bundle.sha256` 格式正确且与 zip 一致，zip 不超过 160 KiB。否则 `BUNDLE_INVALID`。
-2. zip 结构：逐个原始条目检查名字、个数、类型、压缩方法，再把每个条目读到末尾。读取必须有上限：按实际解压出的字节计，单个条目超过 64 KiB 或累计超过 128 KiB 时立即停止，不得先完整解压再检查大小，也不得只信 zip 头中声明的大小。否则 `BUNDLE_INVALID`。
-3. 签名：解析签名文件，按 key id 在设备包公钥集合中找到公钥，验证主签名与全局签名。否则 `BUNDLE_SIGNATURE_INVALID`。签名未通过时不解析 JSON。
-4. 原始 JSON 与版本：先检查原始字节（语法、单一对象、重复键、代理项），不通过为 `MANIFEST_INVALID`；再看 `schema_version`，缺失或不是整数为 `MANIFEST_INVALID`，是整数但不为 3 为 `MANIFEST_UNSUPPORTED`。
-5. schema：类型、必填、封闭、常量、pattern、范围。否则 `MANIFEST_INVALID`。只用现成的 JSON Schema 库不够，还要补两项检查，同属本层：
-   - 整数字段的数字原文须为整数文本；标准校验器会把 `1280.0` 当作整数放过；
-   - 有 pattern 的字符串不得含控制字符；有的库（如 Python）的 `$` 会放过结尾的 LF。
-6. 文件内容与语义：
-   - 先比对 `files_sha256` 的三个值，任一不符为 `BUNDLE_INVALID`，先于任何派生检查；
-   - 再检查 `known_hosts` 的格式与主机（须等于 `ssh_gateway`）、`wg.key` 与 `client-key` 能否解析，不通过为 `BUNDLE_INVALID`；
-   - 最后检查 schema 表达不了的规则，不通过为 `MANIFEST_INVALID`：`issued_at` 是真实日期、`name` 的码点数与字符及不重复、`host` 的其余规则、派生值（`ssh_alias`、`tunnel_name`、`desktop_url`）、设备地址的限制、`wg.key` 推出的公钥等于 `client_wireguard_public_key`。
+1. Outer digest: `device-bundle.sha256` is well-formed and matches the zip, and the zip is at most 160 KiB. Otherwise `BUNDLE_INVALID`.
+2. Zip structure: check the name, count, type and compression method of each raw entry, then read every entry to its end. Reading must be bounded: counting the bytes actually decompressed, stop at once when a single entry exceeds 64 KiB or the running total exceeds 128 KiB; do not decompress completely before checking the size, and do not trust only the sizes declared in the zip headers. Otherwise `BUNDLE_INVALID`.
+3. Signature: parse the signature file, find the public key by key id in the device bundle key set, verify the signature and the global signature. Otherwise `BUNDLE_SIGNATURE_INVALID`. The JSON is not parsed when the signature fails.
+4. Raw JSON and version: first check the raw bytes (syntax, a single object, duplicate keys, surrogates); failure is `MANIFEST_INVALID`. Then look at `schema_version`: missing or not an integer is `MANIFEST_INVALID`, an integer other than 3 is `MANIFEST_UNSUPPORTED`.
+5. Schema: types, required, closed, constants, patterns, ranges. Otherwise `MANIFEST_INVALID`. An off-the-shelf JSON Schema library alone is not enough; two more checks belong to this layer:
+   - the number text of an integer field must be integer text; standard validators let `1280.0` through as an integer;
+   - a string with a pattern must not contain control characters; in some libraries (such as Python's) `$` lets a trailing LF through.
+6. File contents and semantics:
+   - first compare the three values of `files_sha256`; any mismatch is `BUNDLE_INVALID`, before any derived check;
+   - then check the format and host of `known_hosts` (which must equal `ssh_gateway`) and whether `wg.key` and `client-key` parse; failure is `BUNDLE_INVALID`;
+   - last check the rules a schema cannot express; failure is `MANIFEST_INVALID`: `issued_at` is a real date, the code point count, characters and uniqueness of `name`, the remaining rules of `host`, the derived values (`ssh_alias`, `tunnel_name`, `desktop_url`), the restrictions on the device address, and that the public key derived from `wg.key` equals `client_wireguard_public_key`.
 
-## 测试向量
+## Test vectors
 
-`testdata/bundle-v3/` 中每个向量是一个完整设备包；`vectors.json` 写明预期结果码与首个失败的层。接收方按上述分层实现后，每个向量都应得到标注的结果码。向量由 `make vectors` 整组生成，其中的密钥仅用于测试。
+Each vector in `testdata/bundle-v3/` is a complete device bundle; `vectors.json` states its expected result code and first failing layer. A receiver that implements the layers above should get the annotated result code for every vector. The vectors are generated as a whole set by `make vectors`; their keys are for tests only.
