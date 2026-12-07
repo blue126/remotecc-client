@@ -138,7 +138,7 @@ func TestProgramLocation(t *testing.T) {
 			e.deps.Version = buildinfo.DevVersion
 			res = Run(e.deps, Request{AllowDevBuild: true})
 			wantCode(t, res, codes.Installed)
-			if !strings.Contains(strings.Join(res.Notes, "\n"), "无法确认它未被替换") {
+			if !strings.Contains(strings.Join(res.Notes, "\n"), "cannot be checked before it is copied") {
 				t.Errorf("no warning: %q", res.Notes)
 			}
 		})

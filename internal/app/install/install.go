@@ -18,15 +18,7 @@ import (
 
 // DevBuildWarning is the note of an install of a development build that
 // --allow-dev-build let through.
-const DevBuildWarning = "警告：这是开发构建，不得用于正式试点"
-
-// devBuildLog is DevBuildWarning for install.log, which is in English.
-const devBuildLog = "warning: development build, not for the pilot"
-
-// warning is a note for the employee with its English form for install.log.
-type warning struct {
-	note, log string
-}
+const DevBuildWarning = "Warning: this is a development build, not for the pilot."
 
 // Request is what the install command was given.
 type Request struct {
@@ -48,9 +40,8 @@ type Result struct {
 	Code codes.Code
 	// Fields are non-secret fields of the JSON line.
 	Fields map[string]any
-	// Notes are sentences in Chinese for the employee, such as warnings and
-	// reminders. A terminal shows them; they never hold technical detail and
-	// never reach install.log, which is in English.
+	// Notes are sentences for the employee, such as warnings and reminders.
+	// A terminal shows them; they never hold technical detail.
 	Notes []string
 	// Detail is the technical reason, in English. A terminal shows it only
 	// with --verbose; it is recorded in install.log.
@@ -102,9 +93,9 @@ type plan struct {
 	devBuild bool
 	// fields are those of every result from here on.
 	fields map[string]any
-	// warnings are the notes of every result from here on. install.log gets
-	// their English form only: every log is in English.
-	warnings []warning
+	// warnings are the notes of every result from here on, in English like
+	// every other output; install.log records them too.
+	warnings []string
 	// technical are lines in English that every result from here on adds
 	// to its detail.
 	technical []string
@@ -125,7 +116,7 @@ func Run(deps Deps, req Request) Result {
 	p.log = newInstallLog(deps.Clock)
 	p.log.add("install %s for %s, device %s", deps.Version, p.user.Name, p.bundle.DeviceID)
 	for _, w := range p.warnings {
-		p.log.add("%s", w.log)
+		p.log.add("%s", w)
 	}
 	out := prepare(deps, p, func(prior port.ServiceStatus) Result { return finish(deps, p, prior) })
 	p.log.add("result %s", out.Code)
@@ -167,11 +158,7 @@ func (p *plan) fail(code codes.Code, detail string) *Result {
 
 // notes returns the notes of the warnings, followed by more.
 func (p *plan) notes(more ...string) []string {
-	out := make([]string, 0, len(p.warnings)+len(more))
-	for _, w := range p.warnings {
-		out = append(out, w.note)
-	}
-	return append(out, more...)
+	return append(append([]string(nil), p.warnings...), more...)
 }
 
 // detail puts the technical lines after d.
@@ -205,7 +192,7 @@ func validate(deps Deps, req Request) (*plan, *Result) {
 		}
 		p.devBuild = true
 		p.fields["dev_build"] = true
-		p.warnings = append(p.warnings, warning{DevBuildWarning, devBuildLog})
+		p.warnings = append(p.warnings, DevBuildWarning)
 	}
 	// 3b. The program can be copied as it is (see unsafeProgram).
 	if res := checkProgram(deps, p); res != nil {

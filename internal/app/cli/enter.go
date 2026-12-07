@@ -58,7 +58,7 @@ func enterWorkspace(deps Deps, prompt io.Writer) Result {
 		return Result{Code: codes.DaemonNotRunning, Detail: "remotecc is not installed on this device: the daemon knows no employee state directory or workspace; run sudo remotecc install",
 			Lines: []string{lineNotInstalled}, DetailInLines: true}
 	}
-	fmt.Fprintf(prompt, "按回车键进入工作区 %s（mosh）。\n", target)
+	fmt.Fprintf(prompt, "Press Enter to enter the workspace %s (mosh).\n", target)
 	if !waitForEnter(deps.Stdin) {
 		return Result{Code: codes.InteractiveTerminalRequired, Detail: "standard input ended before Enter; nothing was started"}
 	}

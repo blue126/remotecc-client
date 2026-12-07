@@ -61,10 +61,7 @@ func checkProgram(deps Deps, p *plan) *Result {
 		return nil
 	}
 	if p.devBuild {
-		p.warnings = append(p.warnings, warning{
-			note: "警告：这个开发构建从其他账号可以改动的位置运行，复制前无法确认它未被替换。",
-			log:  "warning: this development build runs from a place other accounts can change (" + why + "); it cannot be checked before it is copied",
-		})
+		p.warnings = append(p.warnings, "Warning: this development build runs from a place other accounts can change ("+why+"); it cannot be checked before it is copied.")
 		return nil
 	}
 	return p.fail(codes.BinarySignatureInvalid, "install cannot yet check its own signature (Story 4.6), so it runs only from a place that root alone can change: "+why+"; copy remotecc to a root-owned directory such as /usr/local/libexec and run it from there")

@@ -2,7 +2,7 @@
 
 # Result codes
 
-When stdout is not a terminal, or with `--json`, every CLI subcommand writes exactly one JSON line to stdout; its `code` is one of the result codes below, and the explanation and next step go to stderr only. In a terminal stdout gets text for people instead: the label and explanation, the next step, and the result code at the end in parentheses; the technical detail only with `--verbose`. The process exit code is the exit code of the category the result code belongs to, in both cases. The JSON structure is in [cli-output.schema.json](cli-output.schema.json); the current `schema_version` is 1. Adding result codes is a compatible change and does not change `schema_version`.
+When stdout is not a terminal, or with `--json`, every CLI subcommand writes exactly one JSON line to stdout; its `code` is one of the result codes below, and the explanation and next step go to stderr only. In a terminal stdout gets text for people instead: the label and explanation, the next step, and the result code at the end in parentheses; the technical detail only with `--verbose`. All CLI output is in English (see CLI copy below). The process exit code is the exit code of the category the result code belongs to, in both cases. The JSON structure is in [cli-output.schema.json](cli-output.schema.json); the current `schema_version` is 1. Adding result codes is a compatible change and does not change `schema_version`.
 
 ## Exit code categories
 
@@ -75,3 +75,61 @@ The result codes of one category share one exit code; only exit code 0 means suc
 | `UPDATE_FETCH_FAILED` | 无法从发布源下载更新，当前版本不受影响。 | 检查网络后重新检查更新；反复出现时告知管理员。 | 8 |
 | `UPDATE_TRIAL_FAILED` | 新版本试运行没有通过，没有切换，仍在使用当前版本。 | 无需操作，这个版本不会再被尝试；需要时把结果码告知管理员。 | 8 |
 | `UPDATE_ROLLED_BACK` | 新版本启动后自检没有通过，已自动换回上一版本。 | 无需操作，连接会自动恢复；这个版本不会再自动安装。 | 8 |
+
+## CLI copy
+
+The command line shows only English: in a terminal the label, meaning and next step below, otherwise the meaning and next step on stderr. The Chinese texts above are for the TUI and the website.
+
+| Result code | Label | Meaning | Next step |
+| --- | --- | --- | --- |
+| `OK` | Done | The command completed. | Nothing to do. |
+| `INSTALLED` | Installed | remotecc is installed and the connection is verified. | Run remotecc to enter the workspace. |
+| `CONNECTION_VERIFIED` | Connection OK | The daemon, tunnel, handshake, certificate fingerprint and ssh checks all passed. | Nothing to do; run remotecc to enter the workspace. |
+| `ROUTE_CHANGED` | Route changed | The selected route is active (also when it already was); open sessions are not affected. | Nothing to do. |
+| `INTERNAL_ERROR` | Internal error | The client hit an unexpected internal error; the command did not complete. | Run it once more; if it still fails, give this result code and the client version to your administrator. |
+| `INVALID_ARGUMENT` | Invalid argument | The command line was not understood: wrong subcommand or arguments. | Run remotecc help for the usage, fix the command and try again. |
+| `COMMAND_REJECTED` | Command rejected | The daemon rejected the command: it is not allowed, its arguments are invalid, or the feature is not available yet. | Check the command and its arguments and try again; a route name must be one of the current device bundle. |
+| `NEEDS_ADMIN` | Administrator rights needed | This command needs administrator rights and was run without them; nothing was changed. | Run the same command again with administrator rights; the output shows the command to copy. |
+| `NOT_AUTHORIZED` | Not authorized | This account is not the registered employee of this device; the daemon refused the connection. | Run it as the account that remotecc was installed for. |
+| `REGISTERED_USER_UNKNOWN` | Registered employee unknown | The account to register as the employee cannot be determined (for example when run after logging in as root); nothing was changed. | Run the install with sudo from the employee's own account, or name the employee with --user \<account\>. |
+| `UNSUPPORTED_ENVIRONMENT` | Unsupported environment | This environment is not supported (for example inside WSL); nothing was changed. | Try again in a supported environment; inside WSL, install on the Windows host instead. |
+| `SMART_APP_CONTROL_ENABLED` | Smart App Control is on | Windows Smart App Control is on and would block remotecc; nothing was changed. | Turn Smart App Control off as the output describes, then run the install again. |
+| `INSTALL_PATH_UNSAFE` | Install directory unsafe | The install directory or one of its parents can be changed by a non-administrator account; nothing was changed. | Make the directory named in the output writable by administrators only and try again; if you cannot, contact your administrator. |
+| `STATE_PATH_UNSAFE` | State directory unsafe | The employee state directory or one of its parents is a symbolic link or not owned by the registered employee; no file was written. | Make that path a plain directory owned by the registered employee again, then run the install again. |
+| `INTERACTIVE_TERMINAL_REQUIRED` | Interactive terminal needed | This needs an interactive terminal and there is none; nothing was started. | Run remotecc directly in your own terminal window. |
+| `DEV_BUILD_REFUSED` | Development build refused | This program is a development build (version 0.0.0-dev), which is not installed by default; nothing was changed. | Install a released version instead; to install a development build anyway, add --allow-dev-build. |
+| `BINARY_SIGNATURE_INVALID` | Program signature invalid | This remotecc program did not pass the release signature check; nothing was changed. | Delete this program, get it again as the README describes, then run the install. |
+| `INSTALL_DOWNGRADE_REJECTED` | Downgrade refused | This program is older than the newest version this computer has already verified; nothing was changed. | Get the latest remotecc as the README describes, then run the install again. |
+| `BUNDLE_NOT_FOUND` | Device bundle not found | No device bundle was found in the default download location. | Download the device bundle from your personal page first, or give its path to install. |
+| `BUNDLE_AMBIGUOUS` | More than one device bundle | Several device bundles are in the default download location, and it is unclear which one to use. | Pick one of the candidates listed in the output and run install again with its path. |
+| `BUNDLE_INVALID` | Device bundle invalid | The files, sizes or file types of the device bundle are not as required; nothing was changed. | Download the device bundle again and retry; if it still fails, ask your administrator to issue a new one. |
+| `BUNDLE_SIGNATURE_INVALID` | Device bundle signature invalid | The device bundle did not pass the signature check and may be damaged or altered; nothing was changed. | Do not use this device bundle; download it again from your personal page, and contact your administrator if it still fails. |
+| `BUNDLE_SUPERSEDED` | Device bundle superseded | This device bundle was issued before one this computer has already seen; a newer bundle replaces it. | Use the latest device bundle; if you do not have it, ask your administrator to issue one. |
+| `MANIFEST_INVALID` | Device bundle manifest invalid | The manifest of the device bundle failed the format or consistency checks; nothing was changed. | Ask your administrator to issue a new device bundle. |
+| `MANIFEST_UNSUPPORTED` | Device bundle version unsupported | This client does not support the manifest format of the device bundle (v3 is needed). | Ask your administrator for a v3 device bundle. |
+| `TUNNEL_CONFLICT` | Unknown existing tunnel | This computer already has a tunnel that cannot be confirmed as this device's; nothing was changed. | Give the output to your administrator to identify and deal with that tunnel, then try again. |
+| `ROUTE_CONFLICT` | Route conflict | The workspace or device address is taken by another network interface; remotecc does not change it. | Disconnect the other VPN or tunnel that uses the address and try again; the connection recovers once the conflict is gone. |
+| `ALREADY_RUNNING` | Already running | A daemon is already running on this device; this one exited. | Nothing to do; do not start a second daemon by hand. |
+| `CONTROL_BUSY` | Daemon busy | The daemon has reached its limit of control connections; this one was closed. | Close extra remotecc windows and try again later. |
+| `UPDATE_BUSY` | Update not possible now | An update is in progress, or there is no update to apply; the request was not carried out. | Try again later; with no pending update, check for updates first. |
+| `INSTALL_ROLLED_BACK` | Install rolled back | Switching to the new tunnel failed; the install was undone and the connection is as it was before. | The previous connection still works; run the install again, and if it fails again give the output to your administrator. |
+| `INSTALLED_VERIFY_FAILED` | Installed, verification failed | remotecc is installed, but the connection check failed; the output also shows the result code of verify. | Follow the next step of that verify result code, then run the install again. |
+| `SSH_CONFIG_UNSAFE` | ssh config left alone | \~/.ssh/config is a symbolic link, hard link or special file; remotecc left \~/.ssh alone and finished the other install steps. | Replace \~/.ssh/config with a plain file, then run the install again. |
+| `SSH_CONFIG_WRITE_FAILED` | ssh config not written | Writing \~/.ssh/config failed and the original was kept; the other install steps finished. | Check the permissions of \~/.ssh and the free disk space, then run the install again. |
+| `DAEMON_NOT_RUNNING` | Daemon not running | The remotecc daemon on this computer cannot be reached, or it does not belong to this device. | Turn remotecc on again in the system's background items or service settings; if that does not help, run the install again. |
+| `TUNNEL_DOWN` | Tunnel down | The daemon is running, but the tunnel is not up. | Check that this computer's network works, then run remotecc to reconnect. |
+| `NO_RECENT_HANDSHAKE` | No recent handshake | The tunnel is up, but no handshake succeeded in the last 180 seconds. | Check that this computer can reach the internet, then try another route or network; if it persists, contact your administrator. |
+| `TLS_PIN_FAILED` | Certificate fingerprint mismatch | The certificate fingerprint of the remote desktop address differs from the device bundle's; the connection may be intercepted. | Do not open that address or continue in the browser; contact your administrator. |
+| `SSH_HOST_KEY_MISMATCH` | Host key mismatch | The ssh host key of the workspace differs from the device bundle's. | Do not connect and do not accept a new host key by hand; contact your administrator. |
+| `SSH_CONNECTION_FAILED` | ssh connection failed | The tunnel works, but ssh could not connect to the workspace. | Try again later; if it still fails, ask your administrator whether the workspace is running. |
+| `WORKSPACE_ID_MISMATCH` | Wrong workspace | The host name of the workspace reached differs from the device bundle's. | Do not work in this workspace; contact your administrator. |
+| `PROTOCOL_MISMATCH` | Protocol version mismatch | The command line program and the daemon speak incompatible control protocol versions, usually because their versions differ. | Run the install again so that both have the same version, then retry. |
+| `ROUTE_APPLY_FAILED` | Route change failed | Changing the route failed; the previous route is still in use. | Try again later, or choose another route. |
+| `UPDATE_SIGNATURE_INVALID` | Update signature invalid | The release manifest of the update failed the signature check and was discarded; the current version is not affected. | Nothing to do; the next update check retries. Tell your administrator if it keeps happening. |
+| `UPDATE_HASH_MISMATCH` | Update file check failed | The downloaded update does not match the hash in the release manifest and was discarded; the current version is not affected. | Nothing to do; the next update check retries. Tell your administrator if it keeps happening. |
+| `UPDATE_MANIFEST_EXPIRED` | Update manifest expired | The release manifest of the update has expired and was discarded; the current version is not affected. | Check this computer's date and time, then check for updates again. |
+| `UPDATE_DOWNGRADE_REJECTED` | Update downgrade refused | The version in the release manifest is older than the current one or the newest this computer has seen; it was refused, and the current version is not affected. | Nothing to do; tell your administrator if it keeps happening. |
+| `UPDATE_TOO_LARGE` | Update too large | The update file exceeds the size limit; the download stopped, and the current version is not affected. | Nothing to do; tell your administrator if it keeps happening. |
+| `UPDATE_FETCH_FAILED` | Update download failed | The update could not be downloaded from the release source; the current version is not affected. | Check the network and check for updates again; tell your administrator if it keeps happening. |
+| `UPDATE_TRIAL_FAILED` | Update trial failed | The new version failed its trial run and was not switched to; the current version stays in use. | Nothing to do; this version will not be tried again. Give the result code to your administrator if needed. |
+| `UPDATE_ROLLED_BACK` | Update rolled back | The new version failed its self-check after starting and the previous version was restored. | Nothing to do; the connection recovers by itself, and this version will not be installed automatically again. |

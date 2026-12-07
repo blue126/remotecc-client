@@ -208,7 +208,7 @@ func contractProblems(schema map[string]any, stdout, stderr string, exit int, wa
 	if exit != entry.Exit {
 		bad("exit code = %d, want %d for %s", exit, entry.Exit, code)
 	}
-	for name, text := range map[string]string{"explanation": entry.Meaning, "next step": entry.NextStep} {
+	for name, text := range map[string]string{"explanation": entry.CLI.Meaning, "next step": entry.CLI.NextStep} {
 		if !strings.Contains(stderr, text) {
 			bad("stderr lacks the %s of %s: %q", name, code, stderr)
 		}
@@ -381,7 +381,7 @@ func TestStdoutWriteFailure(t *testing.T) {
 		}
 		got := stderr.String()
 		if !strings.Contains(got, "result was "+string(tc.code)+" but could not be written to stdout") ||
-			!strings.Contains(got, entry.Meaning) || !strings.Contains(got, entry.NextStep) {
+			!strings.Contains(got, entry.CLI.Meaning) || !strings.Contains(got, entry.CLI.NextStep) {
 			t.Errorf("%v: stderr does not explain the failure: %q", args, got)
 		}
 		if !strings.Contains(got, tc.detail) {
@@ -612,7 +612,7 @@ func TestFieldsFollowTheEnvelopeInKeyOrder(t *testing.T) {
 func TestContractCheckCatchesViolations(t *testing.T) {
 	schema := loadSchema(t)
 	ok, _ := codes.Lookup(codes.OK)
-	goodErr := ok.Meaning + "\n" + ok.NextStep + "\n"
+	goodErr := ok.CLI.Meaning + "\n" + ok.CLI.NextStep + "\n"
 	cases := map[string]struct {
 		stdout, stderr string
 		exit           int
@@ -627,7 +627,7 @@ func TestContractCheckCatchesViolations(t *testing.T) {
 		"wrong exit code":      {`{"schema_version":1,"code":"OK"}` + "\n", goodErr, 2},
 		"silent stderr":        {`{"schema_version":1,"code":"OK"}` + "\n", "", 0},
 		"explanation on stdout": {
-			`{"schema_version":1,"code":"OK","text":"` + ok.Meaning + `"}` + "\n", goodErr, 0,
+			`{"schema_version":1,"code":"OK","text":"` + ok.CLI.Meaning + `"}` + "\n", goodErr, 0,
 		},
 	}
 	for name, tc := range cases {

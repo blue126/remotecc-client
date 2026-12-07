@@ -126,7 +126,7 @@ func TestPrepareDevBuild(t *testing.T) {
 	}
 	// install.log is in English: the warning is there in its English form.
 	log, _ := e.priv.ReadFile(installLogPath)
-	if !strings.Contains(string(log), devBuildLog) || strings.ContainsFunc(string(log), func(r rune) bool { return unicode.Is(unicode.Han, r) }) {
+	if !strings.Contains(string(log), DevBuildWarning) || strings.ContainsFunc(string(log), func(r rune) bool { return unicode.Is(unicode.Han, r) }) {
 		t.Errorf("install.log:\n%s", log)
 	}
 	wantPrepared(t, e, buildinfo.DevVersion)

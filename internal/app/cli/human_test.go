@@ -54,13 +54,13 @@ func TestTerminalInstalled(t *testing.T) {
 	}
 	e, _ := codes.Lookup(codes.Installed)
 	want := strings.Join([]string{
-		"✓ 已安装：" + e.Meaning,
-		"登记员工：alice",
-		"工作区：rcc-e1",
-		"远程桌面：https://desktop.example/",
+		"✓ Installed: " + e.CLI.Meaning,
+		"Employee: alice",
+		"Workspace: rcc-e1",
+		"Remote desktop: https://desktop.example/",
 		install.LoginItemsReminder,
-		"下一步：" + e.NextStep,
-		"（结果码 INSTALLED）",
+		"Next step: " + e.CLI.NextStep,
+		"(result code INSTALLED)",
 	}, "\n") + "\n"
 	if stdout != want {
 		t.Errorf("stdout:\n%s\nwant:\n%s", stdout, want)
@@ -80,20 +80,20 @@ func TestTerminalFailureHidesTheDetail(t *testing.T) {
 	if exit != codes.InstallRolledBack.ExitCode() || stderr != "" {
 		t.Fatalf("exit %d, stderr %q", exit, stderr)
 	}
-	wantLines(t, stdout, install.DevBuildWarning, "（结果码 INSTALL_ROLLED_BACK，详情见 /var/log/install.log）")
-	if !strings.HasPrefix(stdout, "✗ 安装已回滚：") || strings.Contains(stdout, "tunnel did not") || strings.Contains(stdout, "{") {
+	wantLines(t, stdout, install.DevBuildWarning, "(result code INSTALL_ROLLED_BACK; details in /var/log/install.log)")
+	if !strings.HasPrefix(stdout, "✗ Install rolled back: ") || strings.Contains(stdout, "tunnel did not") || strings.Contains(stdout, "{") {
 		t.Errorf("stdout:\n%s", stdout)
 	}
 
 	// --verbose shows it, and needs no pointer to the log.
 	stdout, _, _ = runCLI(Commands(), deps, "install", "--verbose")
-	wantLines(t, stdout, "详情：", "  "+failed.Detail, "（结果码 INSTALL_ROLLED_BACK）")
+	wantLines(t, stdout, "Detail:", "  "+failed.Detail, "(result code INSTALL_ROLLED_BACK)")
 
 	// Without a log, the last line points to --verbose.
 	failed.LogPath = ""
 	deps = terminal(Deps{Install: stubInstall(failed, nil)})
 	stdout, _, _ = runCLI(Commands(), deps, "install")
-	wantLines(t, stdout, "（结果码 INSTALL_ROLLED_BACK；加 --verbose 查看详情）")
+	wantLines(t, stdout, "(result code INSTALL_ROLLED_BACK; add --verbose for details)")
 }
 
 func TestTerminalInstallLines(t *testing.T) {
@@ -102,11 +102,11 @@ func TestTerminalInstallLines(t *testing.T) {
 		want []string
 	}{
 		{install.Result{Code: codes.NeedsAdmin, Fields: map[string]any{"command": "sudo remotecc install '/a b.zip'"}, Detail: "install needs root"},
-			[]string{"请运行：sudo remotecc install '/a b.zip'", "（结果码 NEEDS_ADMIN）"}},
+			[]string{"Run: sudo remotecc install '/a b.zip'", "(result code NEEDS_ADMIN)"}},
 		{install.Result{Code: codes.BundleAmbiguous, Fields: map[string]any{"candidates": []string{"device-bundle.zip", "device-bundle (1).zip"}}, Detail: "2 device bundles"},
-			[]string{"找到的设备包：", "  device-bundle.zip", "  device-bundle (1).zip"}},
+			[]string{"Device bundles found:", "  device-bundle.zip", "  device-bundle (1).zip"}},
 		{install.Result{Code: codes.InstalledVerifyFailed, Fields: map[string]any{"registered_user": "alice", "verify": codes.TLSPinFailed}, Detail: "verify answered TLS_PIN_FAILED"},
-			[]string{"登记员工：alice", "连接验证：证书指纹不符（TLS_PIN_FAILED）：远程桌面地址的证书指纹与设备包中的不一致，连接可能被劫持。", "处理办法：不要打开该地址，不要在浏览器里继续访问；联系管理员。"}},
+			[]string{"Employee: alice", "Connection check: Certificate fingerprint mismatch (TLS_PIN_FAILED): The certificate fingerprint of the remote desktop address differs from the device bundle's; the connection may be intercepted.", "What to do: Do not open that address or continue in the browser; contact your administrator."}},
 	} {
 		stdout, _, _ := runCLI(Commands(), terminal(Deps{Install: stubInstall(tc.res, nil)}), "install")
 		wantLines(t, stdout, tc.want...)
@@ -118,7 +118,7 @@ func TestTerminalShowsUsageErrors(t *testing.T) {
 	if exit != codes.InvalidArgument.ExitCode() || stderr != "" {
 		t.Fatalf("exit %d, stderr %q", exit, stderr)
 	}
-	wantLines(t, stdout, "  unknown option --force", "  "+installUsage, "（结果码 INVALID_ARGUMENT）")
+	wantLines(t, stdout, "  unknown option --force", "  "+installUsage, "(result code INVALID_ARGUMENT)")
 }
 
 func TestJSONOptionInATerminal(t *testing.T) {
@@ -159,16 +159,16 @@ func TestTerminalVersionAndHelp(t *testing.T) {
 func TestTerminalStatusAndVerify(t *testing.T) {
 	deps := terminal(fixtureDeps())
 	stdout, _, exit := runCLI(Commands(), deps, "status")
-	if exit != 0 || strings.Contains(stdout, "结果码") {
+	if exit != 0 || strings.Contains(stdout, "result code") {
 		t.Errorf("status: exit %d\n%s", exit, stdout)
 	}
-	wantLines(t, stdout, "隧道：已连接", "线路：主线路", "自动检查：开启", "工作区："+fxVM, "版本：客户端 1.2.3-fixture，守护进程 1.2.3")
+	wantLines(t, stdout, "Tunnel: up", "Route: 主线路", "Auto check: on", "Workspace: "+fxVM, "Version: client 1.2.3-fixture, daemon 1.2.3")
 
 	stdout, _, exit = runCLI(Commands(), deps, "verify")
 	if exit != 0 {
 		t.Errorf("verify: exit %d\n%s", exit, stdout)
 	}
-	wantLines(t, stdout, "检查：守护进程 ✓ · 隧道 ✓ · 握手 ✓ · 证书指纹 ✓ · ssh ✓ · 工作区 ✓", "工作区："+fxVM, "（结果码 CONNECTION_VERIFIED）")
+	wantLines(t, stdout, "Checks: daemon ✓ · tunnel ✓ · handshake ✓ · certificate ✓ · ssh ✓ · workspace ✓", "Workspace: "+fxVM, "(result code CONNECTION_VERIFIED)")
 }
 
 func TestTerminalStdoutWriteFailure(t *testing.T) {

@@ -7,7 +7,7 @@ it and must not be edited by hand.
 This directory is written in English, an exception to the client's rule
 "docs in Chinese, code comments in English"; the user-facing copy it shows
 (the result code texts in `result-codes.md` and the TUI copy in
-`tui-copy.md`) stays Chinese.
+`tui-copy.md`) stays Chinese, except the CLI, which shows only English.
 
 ## Generated
 
@@ -16,14 +16,15 @@ Rendered by `make generate` (`go generate ./...`).
 From the result code registry in `internal/core/codes`:
 
 - `result-codes.md`: every result code with its meaning, next step and exit
-  code, plus the exit code categories. The README refers to this table.
+  code, plus the exit code categories, and the English copy the CLI shows.
+  The README refers to this table.
 - `tui-copy.md`: the short label and next step the TUI shows for each result
   code. The TUI reads them from the registry at run time; the table is for
   reference only.
 - `cli-output.schema.json`: JSON Schema (draft 2020-12) of the single JSON
   line every CLI subcommand writes to stdout when stdout is not a terminal,
   or with `--json` (since the terminal output of 2026-12; scripts and
-  assistants see no change). In a terminal stdout gets Chinese text for
+  assistants see no change). In a terminal stdout gets English text for
   people instead, ending with the result code in parentheses; `--verbose`
   adds the technical detail. The envelope is fixed; a
   subcommand adds its own non-secret fields after it. `status` adds the

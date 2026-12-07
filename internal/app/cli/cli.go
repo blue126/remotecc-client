@@ -55,16 +55,15 @@ type Result struct {
 	// Fields are extra non-secret fields for the JSON line on stdout. They
 	// must not reuse an envelope field name.
 	Fields map[string]any
-	// Detail is an optional technical reason, in English. It never reaches
-	// the JSON line; a terminal shows it only with --verbose.
+	// Detail is an optional technical reason. It never reaches the JSON
+	// line; a terminal shows it only with --verbose.
 	Detail string
-	// Notes are sentences in Chinese for people, such as warnings and
-	// reminders. A terminal shows them; without one they go to stderr
-	// before the detail.
+	// Notes are sentences for people, such as warnings and reminders. A
+	// terminal shows them; without one they go to stderr before the detail.
 	Notes []string
 	// Lines are what a terminal shows of the result besides the registry's
-	// text, in Chinese: the fields a person needs, and what to do about a
-	// detail that a terminal leaves out.
+	// text: the fields a person needs, and what to do about a detail that a
+	// terminal leaves out.
 	Lines []string
 	// DetailInLines says that Lines already tell a person all the detail
 	// does, so a terminal does not point to it.
@@ -275,14 +274,14 @@ func invoke(c Command, deps Deps, args []string) (res Result) {
 	return c.Run(deps, args)
 }
 
-// explanation returns the registry's explanation and next step for code as
-// stderr text.
+// explanation returns the registry's English explanation and next step for
+// code as stderr text.
 func explanation(code codes.Code) string {
 	e, ok := codes.Lookup(code)
 	if !ok {
 		return ""
 	}
-	return fmt.Sprintf("%s：%s\n下一步：%s\n", e.Code, e.Meaning, e.NextStep)
+	return fmt.Sprintf("%s: %s\nNext step: %s\n", e.Code, e.CLI.Meaning, e.CLI.NextStep)
 }
 
 // usage renders the usage text from the command table.

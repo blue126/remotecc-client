@@ -43,7 +43,7 @@ const verifyArg = "verify"
 const verifyPATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 
 // LoginItemsReminder is the note of a successful install.
-const LoginItemsReminder = "请不要在“系统设置 → 通用 → 登录项与扩展”的后台项目中关闭 remotecc：关闭后隧道不再自动启动"
+const LoginItemsReminder = "Do not turn remotecc off under System Settings > General > Login Items & Extensions: the tunnel would no longer start by itself."
 
 // finish runs after prepare, under the install lock, with the state of the
 // service before this run:

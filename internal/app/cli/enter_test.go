@@ -131,7 +131,7 @@ func TestEnterRunsMosh(t *testing.T) {
 		}
 	}
 	// The prompt was on stderr before mosh started, and never on stdout.
-	if !strings.Contains(e.stderrAtRun, "alice-vm") || !strings.Contains(e.stderrAtRun, "回车") {
+	if !strings.Contains(e.stderrAtRun, "alice-vm") || !strings.Contains(e.stderrAtRun, "Press Enter") {
 		t.Errorf("stderr when mosh started = %q", e.stderrAtRun)
 	}
 	if strings.Contains(stdout, "alice-vm") || strings.Contains(stderr, "usage: remotecc") {
@@ -270,7 +270,7 @@ func TestEnterNotInstalled(t *testing.T) {
 			if !strings.Contains(stderr, tc.detail) {
 				t.Errorf("stderr lacks %q: %q", tc.detail, stderr)
 			}
-			if strings.Contains(stderr, "回车") {
+			if strings.Contains(stderr, "Press Enter") {
 				t.Errorf("prompted: %q", stderr)
 			}
 		})

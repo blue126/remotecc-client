@@ -46,7 +46,7 @@ go test -c -o darwin.test ./internal/platform/darwin
 
 在测试 Mac 上，以员工账号登录，用 `make build DEV_BUNDLE_KEYS=<测试密钥>` 的开发构建与 `docs/contracts/testdata/bundle-v3/ok-base` 的设备包。1.12 的 install 到准备阶段为止：返回 `OK`、`"stage":"prepared"`，不写员工文件、不启动守护进程。1.13 起 install 在准备之后继续（见下一节）：下表中“返回 `OK`、`"stage":"prepared"`”“守护进程未启动”“员工主目录下没有新文件”三处核对改按下一节的结果判断，其余准备阶段的核对照做。
 
-**输出的两种形式。** stdout 是终端时，remotecc 只输出给人看的中文：结论（标签与说明）、需要的字段、提醒、下一步，末尾括号里是结果码；英文细节只在加 `--verbose` 时显示，install 另记在 `logs/install.log`，末行指出路径。stdout 不是终端（重定向、管道、助手调用）或加了 `--json` 时，stdout 是一行 JSON，stderr 是提醒、英文细节与结果码说明。下文“JSON 的……”的核对，在终端里加 `--json` 运行，或把 stdout 重定向到文件；“终端里……”的核对不加 `--json`。
+**输出的两种形式。** remotecc 的命令行输出全部是英文。stdout 是终端时，它只输出给人看的文字：结论（标签与说明）、需要的字段、提醒、下一步（`Next step:`），末尾括号里是结果码（`(result code …)`）；技术细节只在加 `--verbose` 时显示，install 另记在 `logs/install.log`，末行指出路径。stdout 不是终端（重定向、管道、助手调用）或加了 `--json` 时，stdout 是一行 JSON，stderr 是提醒、技术细节与结果码说明。下文“JSON 的……”的核对，在终端里加 `--json` 运行，或把 stdout 重定向到文件；“终端里……”的核对不加 `--json`。
 
 **校验阶段零改动。** 每项前后各取一次快照并比较，须完全相同：
 
@@ -62,10 +62,10 @@ snap > /tmp/before; <运行该项的命令>; snap > /tmp/after; diff /tmp/before
 
 | 项 | 做法 | 核对 |
 | --- | --- | --- |
-| 未提权 | `bin/remotecc install --allow-dev-build "<带空格的路径>/device-bundle.zip"` | `NEEDS_ADMIN`；JSON 的 `command` 与终端里的“请运行：”一行给出 `sudo remotecc install --allow-dev-build '<路径>'`，参数原样保留、路径引号正确（命令按已装好的 `remotecc` 写；测试机上 `remotecc` 不在 PATH 时，把开头换成 `bin/remotecc` 再运行） |
+| 未提权 | `bin/remotecc install --allow-dev-build "<带空格的路径>/device-bundle.zip"` | `NEEDS_ADMIN`；JSON 的 `command` 与终端里的 `Run:` 一行给出 `sudo remotecc install --allow-dev-build '<路径>'`，参数原样保留、路径引号正确（命令按已装好的 `remotecc` 写；测试机上 `remotecc` 不在 PATH 时，把开头换成 `bin/remotecc` 再运行） |
 | 登记员工不明 | `sudo env -u SUDO_UID -u SUDO_USER "$PWD/bin/remotecc" install --allow-dev-build`（`sudo -i` 不行：它会把 `SUDO_UID` 带进 shell） | `REGISTERED_USER_UNKNOWN`；加 `--user <员工>` 后通过此项 |
 | 开发构建未许可 | `sudo bin/remotecc install` | `DEV_BUILD_REFUSED` |
-| 找不到 / 不唯一 | `~/Downloads` 中无包；再放 `device-bundle.zip` 与 `device-bundle (1).zip` | `BUNDLE_NOT_FOUND`；`BUNDLE_AMBIGUOUS`，JSON 的 `candidates` 与终端里“找到的设备包：”下列出两个文件名 |
+| 找不到 / 不唯一 | `~/Downloads` 中无包；再放 `device-bundle.zip` 与 `device-bundle (1).zip` | `BUNDLE_NOT_FOUND`；`BUNDLE_AMBIGUOUS`，JSON 的 `candidates` 与终端里 `Device bundles found:` 下列出两个文件名 |
 | 包被拒 | 用 `signature-manifest-changed` 向量 | `BUNDLE_SIGNATURE_INVALID` |
 | 被取代 | 先完成一次准备，再用 `issued_at` 更早的同一 `device_id` 的包（待发布签名就绪后做：要有同一设备、签发更早且客户端信任的包） | `BUNDLE_SUPERSEDED` |
 | 安装目录不安全 | `sudo chmod g+w "/Library/Application Support/remotecc"` 后运行，之后改回 | `INSTALL_PATH_UNSAFE`，指出该目录 |
@@ -75,7 +75,7 @@ snap > /tmp/before; <运行该项的命令>; snap > /tmp/after; diff /tmp/before
 
 | 核对 | 方法 |
 | --- | --- |
-| 返回 `OK`、`"stage":"prepared"`、`"dev_build":true`，输出有“这是开发构建，不得用于正式试点”（终端里在结论之后，`--json` 时在 stderr） | 输出 |
+| 返回 `OK`、`"stage":"prepared"`、`"dev_build":true`，输出有 `Warning: this is a development build, not for the pilot.`（终端里在结论之后，`--json` 时在 stderr） | 输出 |
 | `versions/0.0.0-dev/remotecc` 0755、属主 root（属组继承 `/Library/Application Support`，通常是 `admin`；组不可写即可），内容与 `bin/remotecc` 相同；`current` 是指向 `versions/0.0.0-dev` 的符号链接 | `sudo ls -la`、`sudo cmp` |
 | `wg.key`、`device.json`、`state.json`、`antirollback.json` 均 0600 root；`device.json` 不含 `wg.key` 内容；`state.json` 的员工状态目录为 `~/EmployeeWorkspace/remotecc/<device_id>` | `sudo ls -la`、`sudo grep -c "$(sudo cat wg.key)" device.json` 为 0 |
 | plist 存在，`ProgramArguments` 为 `/Library/Application Support/remotecc/current/remotecc` 与 `daemon`，不含 `bin/` 的路径；守护进程未启动 | `plutil -p`、`sudo launchctl list com.github.blue126.remotecc` 报找不到 |
@@ -92,7 +92,7 @@ snap > /tmp/before; <运行该项的命令>; snap > /tmp/after; diff /tmp/before
 
 | 项 | 做法 | 核对 |
 | --- | --- | --- |
-| 全新安装成功 | 干净系统上 `sudo bin/remotecc install --allow-dev-build` | `INSTALLED`；JSON 含 `registered_user`（员工账号）、`device_id`、`vm_hostname`、`desktop_url`、`version`、`"verify":"CONNECTION_VERIFIED"`；终端里（不加 `--json`）依次是“✓ 已安装：客户端已安装，连接验证通过。”、登记员工、工作区、远程桌面、“登录项与扩展”提醒、“下一步：运行 remotecc 进入工作区。”和“（结果码 INSTALLED）”，没有 JSON、英文细节，也不重复同一句话；`sudo launchctl list com.github.blue126.remotecc` 有 pid |
+| 全新安装成功 | 干净系统上 `sudo bin/remotecc install --allow-dev-build` | `INSTALLED`；JSON 含 `registered_user`（员工账号）、`device_id`、`vm_hostname`、`desktop_url`、`version`、`"verify":"CONNECTION_VERIFIED"`；终端里（不加 `--json`）依次是 `✓ Installed: remotecc is installed and the connection is verified.`、`Employee:`、`Workspace:`、`Remote desktop:`、Login Items & Extensions 提醒、`Next step: Run remotecc to enter the workspace.` 和 `(result code INSTALLED)`，没有 JSON、技术细节，也不重复同一句话；`sudo launchctl list com.github.blue126.remotecc` 有 pid |
 | 员工文件 | `ls -la ~/EmployeeWorkspace/remotecc/<device_id>` | 目录 `drwx------`，`client-key`、`known_hosts`、`ssh_config` 均 `-rw-------`，属主都是员工（不是 root）；`ssh_config` 与 `client/internal/core/sshconfig/testdata/ssh_config.golden` 只差 `Host` 行与路径 |
 | verify 以员工身份运行 | install 运行时另开终端 `ps -o user,command -ax \| grep '[r]emotecc verify'`（时机难控，尽力而为） | 用户列为员工账号 |
 | `~/.ssh/config` 普通文件 | 先 `printf 'Host x\n  User y\n' > ~/.ssh/config; chmod 644 ~/.ssh/config`，再装 | 首三行为 `# BEGIN remotecc (managed, do not edit)`、`Include "<状态目录>/ssh_config"`、`# END remotecc`，其后逐字节是原内容（`tail -n +4 ~/.ssh/config \| cmp - <原文件副本>`）；`stat -f %Lp ~/.ssh/config` 仍为 644；`ssh -G oci-hub-<员工ID>` 显示 `hostname <网关>` |
@@ -100,9 +100,9 @@ snap > /tmp/before; <运行该项的命令>; snap > /tmp/after; diff /tmp/before
 | `~/.ssh/config` 不安全 | 分别做：换成符号链接；`ln ~/.ssh/config ~/.ssh/config.hard`；`rm ~/.ssh/config; mkfifo ~/.ssh/config`；各装一次，之后恢复 | `SSH_CONFIG_UNSAFE`；`ls -laT ~/.ssh` 前后完全相同（含修改时间）；守护进程照常运行、隧道 up |
 | `~/.ssh/config` 写入失败 | `sudo chflags uchg ~/.ssh` 后装（禁止在目录中改名），之后 `sudo chflags nouchg ~/.ssh` | `SSH_CONFIG_WRITE_FAILED`；`shasum ~/.ssh/config` 前后相同；守护进程照常运行 |
 | 隧道起不来时回滚 | 干净系统上让测试 Hub 不可达（例如断开 Hub 的 WireGuard 端口）后装 | 约 120 s 后 `INSTALL_ROLLED_BACK`；plist 已删除、`sudo launchctl list com.github.blue126.remotecc` 报找不到；`ifconfig -l` 与 `netstat -rn -f inet` 与安装前相同 |
-| verify 失败 | 隧道能起来但让 verify 失败（例如测试 Hub 的桌面证书换成另一张） | `INSTALLED_VERIFY_FAILED`，JSON 的 `verify` 为 verify 的码（如 `TLS_PIN_FAILED`），终端里有“连接验证：证书指纹不符（TLS_PIN_FAILED）：……”与“处理办法：……”，末行指向 install.log；服务仍在运行；恢复后重跑 install 得 `INSTALLED` |
+| verify 失败 | 隧道能起来但让 verify 失败（例如测试 Hub 的桌面证书换成另一张） | `INSTALLED_VERIFY_FAILED`，JSON 的 `verify` 为 verify 的码（如 `TLS_PIN_FAILED`），终端里有 `Connection check: Certificate fingerprint mismatch (TLS_PIN_FAILED): …` 与 `What to do: …`，末行指向 install.log；服务仍在运行；恢复后重跑 install 得 `INSTALLED` |
 | install.log | `sudo ls -la "$ROOT/logs/install.log"`；`sudo grep -c "$(sed -n 2p ~/EmployeeWorkspace/remotecc/<device_id>/client-key)" "$ROOT/logs/install.log"` | `-rw-------` root；每次运行一段，末行 `result <码>`；grep 计数为 0（不含私钥） |
-| 手动运行 daemon | 员工身份运行 `bin/remotecc daemon` | `NEEDS_ADMIN`，终端里有一行中文指向 `sudo remotecc install`（守护进程由系统服务运行） |
+| 手动运行 daemon | 员工身份运行 `bin/remotecc daemon` | `NEEDS_ADMIN`，终端里有一行英文指向 `sudo remotecc install`（守护进程由系统服务运行） |
 
 完成本节后，第二节各项即可执行。
 

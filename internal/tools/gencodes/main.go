@@ -86,6 +86,7 @@ func renderResultCodes() []byte {
 	b.WriteString("# Result codes\n\n")
 	b.WriteString("When stdout is not a terminal, or with `--json`, every CLI subcommand writes exactly one JSON line to stdout; its `code` is one of the result codes below, and the explanation and next step go to stderr only. ")
 	b.WriteString("In a terminal stdout gets text for people instead: the label and explanation, the next step, and the result code at the end in parentheses; the technical detail only with `--verbose`. ")
+	b.WriteString("All CLI output is in English (see CLI copy below). ")
 	b.WriteString("The process exit code is the exit code of the category the result code belongs to, in both cases. ")
 	b.WriteString("The JSON structure is in [cli-output.schema.json](cli-output.schema.json); ")
 	fmt.Fprintf(&b, "the current `schema_version` is %d. Adding result codes is a compatible change and does not change `schema_version`.\n\n", codes.SchemaVersion)
@@ -104,6 +105,14 @@ func renderResultCodes() []byte {
 		rows = append(rows, []string{codeCell(e.Code), cell(e.Meaning), cell(e.NextStep), strconv.Itoa(e.Exit)})
 	}
 	table(&b, []string{"Result code", "Meaning", "Next step", "Exit code"}, rows)
+
+	b.WriteString("\n## CLI copy\n\n")
+	b.WriteString("The command line shows only English: in a terminal the label, meaning and next step below, otherwise the meaning and next step on stderr. The Chinese texts above are for the TUI and the website.\n\n")
+	rows = nil
+	for _, e := range codes.All() {
+		rows = append(rows, []string{codeCell(e.Code), cell(e.CLI.Label), cell(e.CLI.Meaning), cell(e.CLI.NextStep)})
+	}
+	table(&b, []string{"Result code", "Label", "Meaning", "Next step"}, rows)
 	return b.Bytes()
 }
 

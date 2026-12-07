@@ -86,6 +86,14 @@ func TestEntryTextIsPresentAndClean(t *testing.T) {
 		check(string(e.Code), "Label", e.Label)
 		check(string(e.Code), "Meaning", e.Meaning)
 		check(string(e.Code), "NextStep", e.NextStep)
+		check(string(e.Code), "CLI.Label", e.CLI.Label)
+		check(string(e.Code), "CLI.Meaning", e.CLI.Meaning)
+		check(string(e.Code), "CLI.NextStep", e.CLI.NextStep)
+		for _, s := range []string{e.CLI.Label, e.CLI.Meaning, e.CLI.NextStep} {
+			if strings.ContainsFunc(s, func(r rune) bool { return r > unicode.MaxASCII }) {
+				t.Errorf("%s: the CLI text is not plain English: %q", e.Code, s)
+			}
+		}
 	}
 	for _, c := range Categories() {
 		owner := "category " + strconv.Itoa(c.Exit)
