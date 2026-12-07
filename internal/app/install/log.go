@@ -41,22 +41,23 @@ func (l *installLog) add(format string, args ...any) {
 
 // write appends the lines to logs/install.log through PrivFS, with the mode
 // of paths.InstallLog, when the logs directory exists: a run that has not
-// changed the install directory leaves no log. It returns a warning when
-// the log cannot be written; the install stands without it.
-func (l *installLog) write(privFS port.PrivFS, roots paths.Roots) string {
+// changed the install directory leaves no log. It returns the path of the
+// log once written, or a warning when the log cannot be written; the install
+// stands without it.
+func (l *installLog) write(privFS port.PrivFS, roots paths.Roots) (written, warning string) {
 	if l == nil || len(l.lines) == 0 {
-		return ""
+		return "", ""
 	}
 	f, err := paths.InstallLog(roots)
 	if err != nil {
-		return "cannot write install.log: " + err.Error()
+		return "", "cannot write install.log: " + err.Error()
 	}
 	if info, err := privFS.Lstat(path.Dir(f.Path)); err != nil || !info.IsDir() {
-		return ""
+		return "", ""
 	}
 	old, err := privFS.ReadFile(f.Path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return "cannot read install.log: " + err.Error()
+		return "", "cannot read install.log: " + err.Error()
 	}
 	data := append(old, []byte(strings.Join(l.lines, "\n")+"\n")...)
 	if len(data) > maxInstallLog {
@@ -66,7 +67,7 @@ func (l *installLog) write(privFS port.PrivFS, roots paths.Roots) string {
 		}
 	}
 	if err := privFS.WriteFileAtomic(f.Path, data, f.Mode); err != nil {
-		return "cannot write install.log: " + err.Error()
+		return "", "cannot write install.log: " + err.Error()
 	}
-	return ""
+	return f.Path, ""
 }

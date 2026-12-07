@@ -21,7 +21,11 @@ From the result code registry in `internal/core/codes`:
   code. The TUI reads them from the registry at run time; the table is for
   reference only.
 - `cli-output.schema.json`: JSON Schema (draft 2020-12) of the single JSON
-  line every CLI subcommand writes to stdout. The envelope is fixed; a
+  line every CLI subcommand writes to stdout when stdout is not a terminal,
+  or with `--json` (since the terminal output of 2026-12; scripts and
+  assistants see no change). In a terminal stdout gets Chinese text for
+  people instead, ending with the result code in parentheses; `--verbose`
+  adds the technical detail. The envelope is fixed; a
   subcommand adds its own non-secret fields after it. `status` adds the
   daemon's `daemon_version`, `device_id`, `tunnel`, `route`,
   `last_handshake`, `auto_check`, `vm_hostname` and `desktop_url`; `verify`

@@ -40,8 +40,15 @@ type Result struct {
 	Code codes.Code
 	// Fields are non-secret fields of the JSON line.
 	Fields map[string]any
-	// Detail is the human-readable reason for stderr.
+	// Notes are sentences in Chinese for the employee, such as warnings and
+	// reminders. A terminal shows them; they never hold technical detail.
+	Notes []string
+	// Detail is the technical reason, in English. A terminal shows it only
+	// with --verbose; it is recorded in install.log.
 	Detail string
+	// LogPath is the install.log this run was recorded in, or "" when it
+	// was not recorded.
+	LogPath string
 }
 
 // Deps are the ports of install.
@@ -86,8 +93,11 @@ type plan struct {
 	devBuild bool
 	// fields are those of every result from here on.
 	fields map[string]any
-	// warnings go to stderr before any detail.
+	// warnings are the notes, in Chinese, of every result from here on.
 	warnings []string
+	// technical are lines in English that every result from here on adds
+	// to its detail.
+	technical []string
 	// log gathers the lines of install.log.
 	log *installLog
 }
@@ -106,12 +116,17 @@ func Run(deps Deps, req Request) Result {
 	p.log.add("install %s for %s, device %s", deps.Version, p.user.Name, p.bundle.DeviceID)
 	out := prepare(deps, p, func(prior port.ServiceStatus) Result { return finish(deps, p, prior) })
 	p.log.add("result %s", out.Code)
+	for _, n := range out.Notes {
+		p.log.add("note: %s", n)
+	}
 	if out.Detail != "" {
 		p.log.add("detail: %s", out.Detail)
 	}
-	if w := p.log.write(deps.PrivFS, deps.Roots); w != "" {
+	logPath, w := p.log.write(deps.PrivFS, deps.Roots)
+	if w != "" {
 		out.Detail = joinLines(out.Detail, w)
 	}
+	out.LogPath = logPath
 	return out
 }
 
@@ -134,18 +149,20 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// fail returns a result with the fields and warnings gathered so far.
+// fail returns a result with the fields, warnings and technical lines
+// gathered so far.
 func (p *plan) fail(code codes.Code, detail string) *Result {
-	return &Result{Code: code, Fields: p.fields, Detail: p.detail(detail)}
+	return &Result{Code: code, Fields: p.fields, Notes: p.notes(), Detail: p.detail(detail)}
 }
 
-// detail puts the warnings before d.
+// notes returns a copy of the warnings, followed by more.
+func (p *plan) notes(more ...string) []string {
+	return append(append([]string(nil), p.warnings...), more...)
+}
+
+// detail puts the technical lines after d.
 func (p *plan) detail(d string) string {
-	lines := append([]string(nil), p.warnings...)
-	if d != "" {
-		lines = append(lines, d)
-	}
-	return strings.Join(lines, "\n")
+	return joinLines(append([]string{d}, p.technical...)...)
 }
 
 // validate runs the checks of install in their order and returns the first

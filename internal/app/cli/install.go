@@ -21,7 +21,8 @@ func runInstall(deps Deps, args []string) Result {
 		return Result{Code: codes.UnsupportedEnvironment, Detail: "install is not available on this operating system yet"}
 	}
 	res := deps.Install(req)
-	return Result{Code: res.Code, Fields: res.Fields, Detail: res.Detail}
+	return Result{Code: res.Code, Fields: res.Fields, Detail: res.Detail, Notes: res.Notes,
+		LogPath: res.LogPath, Lines: installLines(res.Code, res.Fields)}
 }
 
 // parseInstall turns the arguments of install into a request, or returns

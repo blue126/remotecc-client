@@ -42,6 +42,10 @@ type Deps struct {
 	Env       port.Env
 	Stdin     io.Reader
 	LookupEnv func(key string) (string, bool)
+	// StdoutIsTerminal says whether standard output is a terminal. Then a
+	// person reads it, and the result is written for people unless --json
+	// is given.
+	StdoutIsTerminal bool
 }
 
 // Result is what a subcommand hands back to Main, which alone writes it out.
@@ -51,9 +55,22 @@ type Result struct {
 	// Fields are extra non-secret fields for the JSON line on stdout. They
 	// must not reuse an envelope field name.
 	Fields map[string]any
-	// Detail is an optional human-readable reason for stderr. It never
-	// reaches stdout.
+	// Detail is an optional technical reason, in English. It never reaches
+	// the JSON line; a terminal shows it only with --verbose.
 	Detail string
+	// Notes are sentences in Chinese for people, such as warnings and
+	// reminders. A terminal shows them; without one they go to stderr
+	// before the detail.
+	Notes []string
+	// Lines are what a terminal shows of the result besides the registry's
+	// text, in Chinese: the fields a person needs, and what to do about a
+	// detail that a terminal leaves out.
+	Lines []string
+	// LogPath is the log that holds the detail, if any.
+	LogPath string
+	// Plain results show only their lines (and the usage text) in a
+	// terminal, without label, next step and result code.
+	Plain bool
 }
 
 // Command is one CLI subcommand.
@@ -98,6 +115,7 @@ func runDaemon(deps Deps, args []string) Result {
 	res := Result{Code: daemon.Code(deps.Daemon(ctx))}
 	if res.Code == codes.NeedsAdmin {
 		res.Detail = "the daemon is run by the system service, not by hand; to install or repair it: sudo remotecc install"
+		res.Lines = []string{lineDaemonByHand}
 	}
 	return res
 }
@@ -106,7 +124,7 @@ func runVersion(deps Deps, args []string) Result {
 	if len(args) > 0 {
 		return Result{Code: codes.InvalidArgument, Detail: "version takes no arguments"}
 	}
-	return Result{Code: codes.OK, Fields: map[string]any{"version": deps.Version}}
+	return Result{Code: codes.OK, Fields: map[string]any{"version": deps.Version}, Plain: true, Lines: []string{"remotecc " + deps.Version}}
 }
 
 // helpNames are the spellings that ask for the usage text.
@@ -115,13 +133,16 @@ var helpNames = []string{"help", "--help", "-h"}
 // Main runs the CLI role for args (without the program name) and returns
 // the process exit code.
 //
-// It is the only writer of stdout, which receives exactly one JSON line.
-// The reason, the usage text and the registry's explanation and next step
-// for the result code go to stderr. The exit code is the registry's exit
-// code for the result code.
+// It is the only writer of stdout. When stdout is not a terminal, or with
+// --json, stdout receives exactly one JSON line, and the notes, the reason,
+// the usage text and the registry's explanation and next step for the result
+// code go to stderr. In a terminal stdout receives the text for people of
+// humanText instead, and stderr nothing; --verbose adds the reason to it.
+// --json and --verbose may stand anywhere and are removed from the
+// arguments. The exit code is the registry's exit code for the result code.
 //
 // With no arguments it enters the workspace: the prompt goes to stderr, and
-// the line on stdout follows once the mosh session has ended.
+// the output follows once the mosh session has ended.
 func Main(args []string, stdout, stderr io.Writer, deps Deps) int {
 	return run(Commands(), args, stdout, stderr, deps)
 }
@@ -136,8 +157,10 @@ func run(cmds []Command, args []string, stdout, stderr io.Writer, deps Deps) (ex
 			exit = codes.InternalError.ExitCode()
 		}
 	}()
-	out := prepare(cmds, args, deps, stderr)
-	if _, err := stdout.Write(out.line); err != nil {
+	args, opts := splitOptions(args)
+	m := mode{human: deps.StdoutIsTerminal && !opts.json, verbose: opts.verbose}
+	out := prepare(cmds, args, deps, stderr, m)
+	if _, err := stdout.Write(out.stdout); err != nil {
 		// The result never reached the caller, so the exit code must not
 		// claim it. Say what the result was: the subcommand may already
 		// have done its work.
@@ -152,7 +175,7 @@ func run(cmds []Command, args []string, stdout, stderr io.Writer, deps Deps) (ex
 	// the stderr text cannot be written, as a stderr write error is ignored.
 	func() {
 		defer func() { _ = recover() }()
-		io.WriteString(stderr, out.human)
+		io.WriteString(stderr, out.stderr)
 	}()
 	return out.code.ExitCode()
 }
@@ -161,12 +184,12 @@ func run(cmds []Command, args []string, stdout, stderr io.Writer, deps Deps) (ex
 type prepared struct {
 	// code is the result code after normalization.
 	code codes.Code
-	// line is the JSON line for stdout.
-	line []byte
+	// stdout is the JSON line, or the text for people in a terminal.
+	stdout []byte
 	// detail is the subcommand's reason, without decoration.
 	detail string
-	// human is the complete stderr text for a successful stdout write.
-	human string
+	// stderr is the complete stderr text for a successful stdout write.
+	stderr string
 }
 
 // prepare runs the subcommand and renders both output streams in memory;
@@ -174,10 +197,10 @@ type prepared struct {
 // A panic anywhere on the way, in the subcommand, in the JSON encoding of
 // its fields or in the rendering of the stderr text, becomes an
 // INTERNAL_ERROR result. Its value is dropped: it may hold anything.
-func prepare(cmds []Command, args []string, deps Deps, stderr io.Writer) (out prepared) {
+func prepare(cmds []Command, args []string, deps Deps, stderr io.Writer, m mode) (out prepared) {
 	defer func() {
 		if recover() != nil {
-			out = render(Result{Code: codes.InternalError, Detail: "panic"}, "")
+			out = render(Result{Code: codes.InternalError, Detail: "panic"}, "", m)
 		}
 	}()
 	res, showUsage := dispatch(cmds, args, deps, stderr)
@@ -189,12 +212,15 @@ func prepare(cmds []Command, args []string, deps Deps, stderr io.Writer) (out pr
 	if showUsage {
 		usageText = usage(cmds)
 	}
-	return render(res, usageText)
+	return render(res, usageText, m)
 }
 
 // render turns res into a prepared run. A result that cannot be encoded is
 // replaced by INTERNAL_ERROR and the fixed text of encodeLine.
-func render(res Result, usageText string) prepared {
+//
+// The line is encoded in a terminal too, so that both modes replace the same
+// results.
+func render(res Result, usageText string, m mode) prepared {
 	line, err := encodeLine(res)
 	if err != nil {
 		res = Result{Code: codes.InternalError, Detail: "subcommand result rejected: " + err.Error()}
@@ -203,13 +229,10 @@ func render(res Result, usageText string) prepared {
 		// fail to encode.
 		line, _ = encodeLine(res)
 	}
-	var human strings.Builder
-	if res.Detail != "" {
-		fmt.Fprintf(&human, "remotecc: %s\n", res.Detail)
+	if m.human {
+		return prepared{code: res.Code, stdout: []byte(humanText(res, usageText, m.verbose)), detail: res.Detail}
 	}
-	human.WriteString(usageText)
-	human.WriteString(explanation(res.Code))
-	return prepared{code: res.Code, line: line, detail: res.Detail, human: human.String()}
+	return prepared{code: res.Code, stdout: line, detail: res.Detail, stderr: scriptText(res, usageText)}
 }
 
 // dispatch selects and runs a subcommand, or with no arguments enters the
@@ -227,7 +250,7 @@ func dispatch(cmds []Command, args []string, deps Deps, stderr io.Writer) (Resul
 		if len(rest) > 0 {
 			return Result{Code: codes.InvalidArgument, Detail: name + " takes no arguments"}, true
 		}
-		return Result{Code: codes.OK}, true
+		return Result{Code: codes.OK, Plain: true}, true
 	}
 	for _, c := range cmds {
 		if c.Name == name {

@@ -174,7 +174,7 @@ func prepare(deps Deps, p *plan, then func(prior port.ServiceStatus) Result) Res
 		}
 	}
 	keep := previousToKeep(deps.PrivFS, l.versions, deps.Version, previous)
-	p.warnings = append(p.warnings, trimVersions(deps.PrivFS, l.versions, deps.Version, keep)...)
+	p.technical = append(p.technical, trimVersions(deps.PrivFS, l.versions, deps.Version, keep)...)
 	if running {
 		if err := deps.Service.Start(); err != nil {
 			return fail(codes.InternalError, "the install directory is prepared, but the daemon could not be started again: "+err.Error())

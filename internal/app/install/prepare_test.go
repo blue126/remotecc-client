@@ -90,8 +90,8 @@ func TestPrepare(t *testing.T) {
 	res := Run(e.deps, Request{})
 	wantCode(t, res, codes.Installed)
 	wantFields(t, res, map[string]any{"user": "alice", "device_id": deviceID, "version": "1.2.3", "bundle": "device-bundle.zip"})
-	if _, ok := res.Fields["dev_build"]; ok || strings.Contains(res.Detail, DevBuildWarning) {
-		t.Errorf("release build: %v, %q", res.Fields, res.Detail)
+	if _, ok := res.Fields["dev_build"]; ok || slices.Contains(res.Notes, DevBuildWarning) {
+		t.Errorf("release build: %v, %q", res.Fields, res.Notes)
 	}
 	if e.ufs.reads[zip] != 1 || e.ufs.reads[downloads+"/device-bundle.sha256"] != 1 {
 		t.Errorf("reads %v", e.ufs.reads)
@@ -120,8 +120,8 @@ func TestPrepareDevBuild(t *testing.T) {
 	res := Run(e.deps, Request{AllowDevBuild: true})
 	wantCode(t, res, codes.Installed)
 	wantFields(t, res, map[string]any{"dev_build": true, "version": buildinfo.DevVersion})
-	if !strings.HasPrefix(res.Detail, DevBuildWarning+"\n") {
-		t.Errorf("detail %q", res.Detail)
+	if len(res.Notes) == 0 || res.Notes[0] != DevBuildWarning || res.Detail != "" {
+		t.Errorf("notes %q, detail %q", res.Notes, res.Detail)
 	}
 	wantPrepared(t, e, buildinfo.DevVersion)
 
@@ -129,16 +129,16 @@ func TestPrepareDevBuild(t *testing.T) {
 	e = newTestEnv(t)
 	res = Run(e.deps, Request{AllowDevBuild: true})
 	wantCode(t, res, codes.Installed)
-	if _, ok := res.Fields["dev_build"]; ok || strings.Contains(res.Detail, DevBuildWarning) {
-		t.Errorf("release build with the flag: %v, %q", res.Fields, res.Detail)
+	if _, ok := res.Fields["dev_build"]; ok || slices.Contains(res.Notes, DevBuildWarning) {
+		t.Errorf("release build with the flag: %v, %q", res.Fields, res.Notes)
 	}
-	// A failure keeps the warning before its reason.
+	// A failure keeps the warning, apart from its reason.
 	e = newTestEnv(t)
 	e.deps.Version = buildinfo.DevVersion
 	must(t, e.home.Remove(downloads+"/device-bundle.zip"))
 	res = e.runFailing(Request{AllowDevBuild: true})
-	if !strings.HasPrefix(res.Detail, DevBuildWarning+"\n") || res.Fields["dev_build"] != true {
-		t.Errorf("%v, %q", res.Fields, res.Detail)
+	if !slices.Equal(res.Notes, []string{DevBuildWarning}) || strings.Contains(res.Detail, DevBuildWarning) || res.Detail == "" || res.Fields["dev_build"] != true {
+		t.Errorf("%v, %q, %q", res.Fields, res.Notes, res.Detail)
 	}
 }
 

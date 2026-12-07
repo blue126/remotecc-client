@@ -42,7 +42,7 @@ const verifyArg = "verify"
 // verifyPATH is the PATH of remotecc verify: system directories only.
 const verifyPATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 
-// LoginItemsReminder is the reminder on stderr of a successful install.
+// LoginItemsReminder is the note of a successful install.
 const LoginItemsReminder = "请不要在“系统设置 → 通用 → 登录项与扩展”的后台项目中关闭 remotecc：关闭后隧道不再自动启动"
 
 // finish runs after prepare, under the install lock, with the state of the
@@ -117,7 +117,7 @@ func finish(deps Deps, p *plan, prior port.ServiceStatus) Result {
 		return *p.fail(sshCode, sshDetail)
 	}
 	return Result{Code: codes.Installed, Fields: p.fields,
-		Detail: p.detail(fmt.Sprintf("remotecc 已为登记员工 %s 安装，连接验证通过\n%s", p.user.Name, LoginItemsReminder))}
+		Notes: p.notes(LoginItemsReminder), Detail: p.detail("")}
 }
 
 // setResultFields adds the fields of an installed result.

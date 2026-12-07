@@ -84,8 +84,9 @@ func renderResultCodes() []byte {
 	var b bytes.Buffer
 	b.WriteString("<!-- " + generatedBy + " -->\n\n")
 	b.WriteString("# Result codes\n\n")
-	b.WriteString("Every CLI subcommand writes exactly one JSON line to stdout; its `code` is one of the result codes below. ")
-	b.WriteString("The process exit code is the exit code of the category the result code belongs to. The human-readable explanation and next step go to stderr only. ")
+	b.WriteString("When stdout is not a terminal, or with `--json`, every CLI subcommand writes exactly one JSON line to stdout; its `code` is one of the result codes below, and the explanation and next step go to stderr only. ")
+	b.WriteString("In a terminal stdout gets text for people instead: the label and explanation, the next step, and the result code at the end in parentheses; the technical detail only with `--verbose`. ")
+	b.WriteString("The process exit code is the exit code of the category the result code belongs to, in both cases. ")
 	b.WriteString("The JSON structure is in [cli-output.schema.json](cli-output.schema.json); ")
 	fmt.Fprintf(&b, "the current `schema_version` is %d. Adding result codes is a compatible change and does not change `schema_version`.\n\n", codes.SchemaVersion)
 
@@ -166,7 +167,7 @@ func renderSchema() ([]byte, error) {
 		Schema:      "https://json-schema.org/draft/2020-12/schema",
 		Comment:     generatedBy,
 		Title:       "remotecc CLI output line",
-		Description: "The single JSON line every remotecc CLI subcommand writes to stdout. Subcommands add their own non-secret fields. A new result code is a compatible change and does not bump schema_version.",
+		Description: "The single JSON line every remotecc CLI subcommand writes to stdout when stdout is not a terminal, or with --json; a terminal gets text for people instead. Subcommands add their own non-secret fields. A new result code is a compatible change and does not bump schema_version.",
 		Type:        "object",
 		Properties: schemaProps{
 			SchemaVersion: schemaConst{

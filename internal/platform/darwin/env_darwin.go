@@ -93,6 +93,9 @@ func (*Env) LookupUser(nameOrUID string) (port.User, error) {
 // as the TIOCGETA ioctl tells.
 func (*Env) Interactive() bool { return isTerminal(0) && isTerminal(1) }
 
+// IsTerminal reports whether the file descriptor fd is a terminal.
+func IsTerminal(fd int) bool { return isTerminal(fd) }
+
 // FindTool implements port.Env with stat, which follows symbolic links: the
 // first absolute candidate that is a regular file with an execute bit.
 func (*Env) FindTool(candidates []string) (string, bool) {

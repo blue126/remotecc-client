@@ -34,7 +34,7 @@ func runStatus(deps Deps, args []string) Result {
 	fields["route"] = s.Route
 	fields["last_handshake"] = s.LastHandshake
 	fields["auto_check"] = s.AutoCheck
-	return Result{Code: codes.OK, Fields: fields}
+	return Result{Code: codes.OK, Fields: fields, Plain: true, Lines: statusLines(deps.Version, s)}
 }
 
 // statusFields are the fields of the daemon that both commands show. None is
@@ -60,7 +60,7 @@ func runVerify(deps Deps, args []string) Result {
 		return Result{Code: codes.UnsupportedEnvironment, Detail: "verify is not available on this operating system yet"}
 	}
 	if deps.Env.Elevated() {
-		return Result{Code: codes.NotAuthorized, Detail: rootRefusal("verify")}
+		return Result{Code: codes.NotAuthorized, Detail: rootRefusal("verify"), Lines: []string{lineNotRoot}}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
 	defer cancel()
@@ -70,7 +70,7 @@ func runVerify(deps Deps, args []string) Result {
 		fields = statusFields(deps.Version, *r.Status)
 	}
 	fields["checks"] = r.Results
-	return Result{Code: r.Code, Fields: fields, Detail: r.Detail}
+	return Result{Code: r.Code, Fields: fields, Detail: r.Detail, Lines: verifyLines(r.Results, fields)}
 }
 
 // systemClock is the port.Clock of package time.

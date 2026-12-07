@@ -38,6 +38,9 @@ func fixtureDeps() Deps {
 var unsetFixtureDeps = map[string]string{
 	// The daemon role would run until a signal; unset, it fails at once.
 	"Daemon": "the contract test must not block",
+	// The contract is the JSON line written when stdout is not a terminal;
+	// human_test.go covers the terminal.
+	"StdoutIsTerminal": "the contract covers the JSON line",
 }
 
 // fixture describes how the contract test runs one subcommand.

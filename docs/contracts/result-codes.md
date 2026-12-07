@@ -2,7 +2,7 @@
 
 # Result codes
 
-Every CLI subcommand writes exactly one JSON line to stdout; its `code` is one of the result codes below. The process exit code is the exit code of the category the result code belongs to. The human-readable explanation and next step go to stderr only. The JSON structure is in [cli-output.schema.json](cli-output.schema.json); the current `schema_version` is 1. Adding result codes is a compatible change and does not change `schema_version`.
+When stdout is not a terminal, or with `--json`, every CLI subcommand writes exactly one JSON line to stdout; its `code` is one of the result codes below, and the explanation and next step go to stderr only. In a terminal stdout gets text for people instead: the label and explanation, the next step, and the result code at the end in parentheses; the technical detail only with `--verbose`. The process exit code is the exit code of the category the result code belongs to, in both cases. The JSON structure is in [cli-output.schema.json](cli-output.schema.json); the current `schema_version` is 1. Adding result codes is a compatible change and does not change `schema_version`.
 
 ## Exit code categories
 
@@ -12,7 +12,7 @@ The result codes of one category share one exit code; only exit code 0 means suc
 | --- | --- | --- |
 | 0 | 成功 | 命令已完成，可以继续下一步。 |
 | 1 | 内部错误 | 未预料的内部错误、程序崩溃，或结果无法写出。 |
-| 2 | 用法或命令被拒 | 命令行或控制命令不被接受，系统未做改动。退出码 2 而 stdout 没有 JSON 行时，是程序崩溃（Go 运行时也用 2），不是用法错误。 |
+| 2 | 用法或命令被拒 | 命令行或控制命令不被接受，系统未做改动。退出码 2 而 stdout 不是终端、却没有 JSON 行时，是程序崩溃（Go 运行时也用 2），不是用法错误。 |
 | 3 | 环境与权限 | 运行环境、账号权限、路径安全或程序自身不满足前提条件。 |
 | 4 | 设备包 | 设备包找不到、不唯一，或校验、验签未通过。 |
 | 5 | 冲突与忙 | 与已有的隧道、路由或实例冲突，或守护进程正忙。 |

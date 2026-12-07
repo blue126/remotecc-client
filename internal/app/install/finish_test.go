@@ -42,7 +42,7 @@ func wantNoSecrets(t *testing.T, e *testEnv, res Result) {
 	must(t, err)
 	log, _ := e.priv.ReadFile(installLogPath)
 	zipData, _ := readVector(t, "ok-base")
-	for where, text := range map[string]string{"fields": string(fields), "detail": res.Detail, "install.log": string(log)} {
+	for where, text := range map[string]string{"fields": string(fields), "notes": strings.Join(res.Notes, "\n"), "detail": res.Detail, "install.log": string(log)} {
 		for name, secret := range bundleSecrets(t) {
 			for _, line := range strings.Split(string(secret), "\n") {
 				if len(line) >= 16 && strings.Contains(text, line) {
@@ -81,8 +81,11 @@ func TestInstalled(t *testing.T) {
 	res := Run(e.deps, Request{})
 	wantCode(t, res, codes.Installed)
 	wantInstalledFields(t, res, codes.ConnectionVerified)
-	if !strings.Contains(res.Detail, "alice") || !strings.Contains(res.Detail, "登录项与扩展") {
-		t.Errorf("detail %q", res.Detail)
+	if !slices.Equal(res.Notes, []string{LoginItemsReminder}) || res.Detail != "" {
+		t.Errorf("notes %q, detail %q", res.Notes, res.Detail)
+	}
+	if res.LogPath != installLogPath {
+		t.Errorf("log path %q", res.LogPath)
 	}
 	wantCalls(t, e.svc, "Status", "Install", "Start")
 

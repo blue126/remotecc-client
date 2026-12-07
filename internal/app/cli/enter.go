@@ -37,14 +37,15 @@ func enterWorkspace(deps Deps, prompt io.Writer) Result {
 		return Result{Code: codes.UnsupportedEnvironment, Detail: "entering the workspace is not available on this operating system yet"}
 	}
 	if deps.Env.Elevated() {
-		return Result{Code: codes.NotAuthorized, Detail: rootRefusal("remotecc without a command")}
+		return Result{Code: codes.NotAuthorized, Detail: rootRefusal("remotecc without a command"), Lines: []string{lineNotRoot}}
 	}
 	if !deps.Env.Interactive() {
 		return Result{Code: codes.InteractiveTerminalRequired, Detail: "remotecc without a command enters the workspace, which needs a terminal on standard input and output"}
 	}
 	mosh, ok := deps.Env.FindTool(moshCandidates)
 	if !ok {
-		return Result{Code: codes.UnsupportedEnvironment, Detail: "mosh is not installed: none of " + strings.Join(moshCandidates, ", ") + " exists"}
+		return Result{Code: codes.UnsupportedEnvironment, Detail: "mosh is not installed: none of " + strings.Join(moshCandidates, ", ") + " exists",
+			Lines: []string{lineNoMosh}}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
 	s, err := control.QueryStatus(ctx, deps.Control)
@@ -54,7 +55,8 @@ func enterWorkspace(deps Deps, prompt io.Writer) Result {
 	}
 	target, sshConfig, ok := workspaceOf(s)
 	if !ok {
-		return Result{Code: codes.DaemonNotRunning, Detail: "remotecc is not installed on this device: the daemon knows no employee state directory or workspace; run sudo remotecc install"}
+		return Result{Code: codes.DaemonNotRunning, Detail: "remotecc is not installed on this device: the daemon knows no employee state directory or workspace; run sudo remotecc install",
+			Lines: []string{lineNotInstalled}}
 	}
 	fmt.Fprintf(prompt, "按回车键进入工作区 %s（mosh）。\n", target)
 	if !waitForEnter(deps.Stdin) {
@@ -69,7 +71,7 @@ func enterWorkspace(deps Deps, prompt io.Writer) Result {
 	if err != nil {
 		return Result{Code: codes.InternalError, Detail: "cannot run mosh"}
 	}
-	return Result{Code: codes.OK, Fields: map[string]any{"exit_code": res.ExitCode}}
+	return Result{Code: codes.OK, Fields: map[string]any{"exit_code": res.ExitCode}, Plain: true}
 }
 
 // moshQuote quotes s for the --ssh value of mosh, which mosh splits with

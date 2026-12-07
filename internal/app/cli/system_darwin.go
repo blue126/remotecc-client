@@ -17,5 +17,7 @@ func SystemDeps() Deps {
 		Procs:     darwin.NewProcRunner(),
 		Env:       darwin.NewEnv(),
 		LookupEnv: os.LookupEnv,
+
+		StdoutIsTerminal: darwin.IsTerminal(1),
 	}
 }
