@@ -29,8 +29,8 @@ const (
 	BlockEnd   = "# END remotecc"
 )
 
-// vmSuffix follows the employee ID in the second name of the host.
-const vmSuffix = "-vm"
+// VMSuffix follows the employee ID in the second name of the host.
+const VMSuffix = "-vm"
 
 // Device renders the ssh_config of the device: one Host entry for
 // "oci-hub-<employee ID>" and "<employee ID>-vm", where the employee ID is
@@ -51,7 +51,7 @@ func Device(e bundle.EmployeePart, files paths.EmployeeFileSet) ([]byte, error) 
 		return nil, err
 	}
 	var b bytes.Buffer
-	fmt.Fprintf(&b, "Host %s%s %s%s\n", bundle.SSHAliasPrefix, id, id, vmSuffix)
+	fmt.Fprintf(&b, "Host %s%s %s%s\n", bundle.SSHAliasPrefix, id, id, VMSuffix)
 	for _, kv := range [][2]string{
 		{"HostName", e.Gateway.String()},
 		{"User", e.SSHUser},

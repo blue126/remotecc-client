@@ -10,6 +10,7 @@ import (
 	"github.com/blue126/remotecc-client/internal/core/codes"
 	"github.com/blue126/remotecc-client/internal/core/control"
 	"github.com/blue126/remotecc-client/internal/core/paths"
+	"github.com/blue126/remotecc-client/internal/core/sshconfig"
 	"github.com/blue126/remotecc-client/internal/core/verify"
 	"github.com/blue126/remotecc-client/internal/port"
 )
@@ -25,10 +26,6 @@ var moshKeptEnv = []string{"HOME", "USER", "LOGNAME", "PATH", "TERM", "TMPDIR", 
 
 // moshLang is the locale of mosh, which needs a UTF-8 one.
 const moshLang = "LANG=C.UTF-8"
-
-// workspaceSuffix follows the employee ID in the name of the workspace in the
-// ssh_config of the device.
-const workspaceSuffix = "-vm"
 
 // enterWorkspace is remotecc without arguments: in an interactive terminal it
 // asks the daemon for the workspace, waits for Enter on deps.Stdin after a
@@ -62,7 +59,7 @@ func enterWorkspace(deps Deps, prompt io.Writer) Result {
 	}
 	res, err := deps.Procs.Run(context.Background(), port.Cmd{
 		Path:        mosh,
-		Args:        []string{"--ssh=" + verify.SSHPath + " -F " + sshConfig, target},
+		Args:        []string{"--ssh=" + verify.SSHPath + " -F " + sshConfig, "--", target},
 		Env:         moshEnv(deps.LookupEnv),
 		Interactive: true,
 	})
@@ -87,7 +84,7 @@ func workspaceOf(s control.StatusData) (target, sshConfig string, ok bool) {
 	if err != nil {
 		return "", "", false
 	}
-	return id + workspaceSuffix, files.SSHConfig, true
+	return id + sshconfig.VMSuffix, files.SSHConfig, true // the second Host name in the device ssh_config
 }
 
 // moshEnv is the whole environment of mosh: the variables of moshKeptEnv

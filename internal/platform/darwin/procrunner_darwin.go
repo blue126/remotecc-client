@@ -371,7 +371,7 @@ func (p *ProcRunner) Run(ctx context.Context, c port.Cmd) (port.Result, error) {
 // Nothing of the output is read, so there is no limit. When ctx is done the
 // child is killed with SIGKILL.
 //
-// While the child runs, SIGINT is caught and dropped, so that the key ends
+// While the child runs, SIGINT and SIGQUIT are caught and dropped, so that the keys end
 // the child and not this process. A caught signal goes back to its default
 // handling in the child when it execs, unlike an ignored one, which the
 // child would inherit.
@@ -382,7 +382,7 @@ func runInteractive(ctx context.Context, c port.Cmd, env []string) (port.Result,
 	cmd.SysProcAttr = sysProcAttr(c, false)
 
 	interrupts := make(chan os.Signal, 1)
-	signal.Notify(interrupts, os.Interrupt)
+	signal.Notify(interrupts, os.Interrupt, syscall.SIGQUIT) // the keys that signal the foreground group
 	defer signal.Stop(interrupts)
 
 	if err := cmd.Start(); err != nil {

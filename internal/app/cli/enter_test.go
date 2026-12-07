@@ -116,7 +116,7 @@ func TestEnterRunsMosh(t *testing.T) {
 	}
 	want := port.Cmd{
 		Path:        "/opt/homebrew/bin/mosh",
-		Args:        []string{"--ssh=/usr/bin/ssh -F " + files.SSHConfig, "alice-vm"},
+		Args:        []string{"--ssh=/usr/bin/ssh -F " + files.SSHConfig, "--", "alice-vm"},
 		Env:         fxMoshEnv,
 		Interactive: true,
 	}

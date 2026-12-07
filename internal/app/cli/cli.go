@@ -267,7 +267,7 @@ func usage(cmds []Command) string {
 		width = max(width, len(c.Name))
 	}
 	var b strings.Builder
-	b.WriteString("usage: remotecc <command>\n\ncommands:\n")
+	b.WriteString("usage: remotecc [<command>]\n\nWithout a command, remotecc enters the workspace (mosh, in a terminal).\n\ncommands:\n")
 	for _, c := range cmds {
 		fmt.Fprintf(&b, "  %-*s  %s\n", width, c.Name, c.Summary)
 	}
