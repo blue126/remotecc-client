@@ -37,6 +37,16 @@ var stateImporters = []string{
 	"internal/app/daemon", "internal/app/install", "internal/core/update", "internal/tools/genschema", "test/e2e",
 }
 
+// appImporters lists, for each app package, the packages besides cmd and
+// itself that may import it (AD-1): the CLI dispatches to the daemon and
+// install roles, and checkbundle reuses the check install runs. Any other
+// import of an app package, from another app package or a tool, is a
+// violation.
+var appImporters = map[string][]string{
+	"internal/app/daemon":  {"internal/app/cli"},
+	"internal/app/install": {"internal/app/cli", "internal/tools/checkbundle"},
+}
+
 // The user-space network stack, which must not ship in the binary.
 const (
 	netstackPkg  = "golang.zx2c4.com/wireguard/tun/netstack"
@@ -308,6 +318,8 @@ func checkImport(module, file, imp string) string {
 		return "only app/daemon, app/install, core/update, genschema and test/e2e may import core/state (others go through the control channel)"
 	case isNetstack(imp) && !under(pkgDir, "test/e2e"):
 		return "only tests and test/e2e may import the user-space network stack (it must not ship in the binary)"
+	case internal && under(target, "internal/app") && !under(pkgDir, "cmd") && !allowedAppImport(pkgDir, target):
+		return "only cmd and the importers AD-1 names may import " + target
 	case isExec(imp) && !isProcRunnerFile(file):
 		return "only internal/platform/<os>/procrunner_<os>.go may import " + imp + " (processes go through ProcRunner)"
 	case under(imp, "github.com/kardianos/service") && file != "internal/platform/darwin/service_darwin.go":
@@ -354,4 +366,19 @@ func platformRoot(pkgDir string) string {
 func isStdlib(imp string) bool {
 	first, _, _ := strings.Cut(imp, "/")
 	return !strings.Contains(first, ".")
+}
+
+// allowedAppImport reports whether the package in dir may import the app
+// package target: its own package or a subpackage of it, or an importer
+// appImporters names.
+func allowedAppImport(dir, target string) bool {
+	parts := strings.SplitN(target, "/", 4)
+	if len(parts) < 3 {
+		return false
+	}
+	app := strings.Join(parts[:3], "/") // internal/app/<role>
+	if under(dir, app) {
+		return true
+	}
+	return slices.ContainsFunc(appImporters[app], func(d string) bool { return under(dir, d) })
 }
