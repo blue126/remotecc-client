@@ -80,7 +80,8 @@ snap > /tmp/before; <运行该项的命令>; snap > /tmp/after; diff /tmp/before
 | 员工主目录下没有新文件；`~/.ssh/config` 未变 | `ls -laR ~/EmployeeWorkspace`、`shasum ~/.ssh/config` 前后比较 |
 | 读入后替换包不影响结果 | 另开终端在 install 运行时把 `~/Downloads/device-bundle.zip` 换成任意内容，结果与写入的 `device.json` 不变（时机难控，尽力而为） |
 | 重装另一版本时先停后启 | 守护进程运行时以 `make build VERSION=0.0.1` 的构建再装一次：`sudo log show --predicate 'process == "launchd"' --last 5m` 中先 unload 后 load；`versions/` 只剩 `0.0.0-dev` 与 `0.0.1` |
-| 中断后重跑 | 准备完成后 `sudo rm device.json state.json`，同一包重跑：返回 `OK`，`wg.key` 未变（`stat -f %m`），`device.json` 的 `client_public_key` 与 `wg.key` 配套 |
+| 中断后重跑 | 准备完成后 `sudo rm device.json state.json`，同一包重跑：返回 `INSTALLED`（或 `INSTALLED_VERIFY_FAILED`），`wg.key` 未变（`stat -f %m`），`device.json` 的 `client_public_key` 与 `wg.key` 配套 |
+| Ctrl-C 不打断 install | 首次安装等隧道时（stderr 停在等待处）按 Ctrl-C 与 Ctrl-\：install 继续，照常给出结果码与一行 JSON；结束后 `sudo launchctl list com.github.blue126.remotecc` 与结果一致（成功则存在，`INSTALL_ROLLED_BACK` 则不存在） |
 | sudo 下的 PATH | `sudo env PATH=/tmp/evil:$PATH bin/remotecc install …`，`/tmp/evil/launchctl` 为会留下标记文件的脚本：标记文件不出现 |
 
 ## 一（续）、install 的员工文件、启动与结果（1.13）

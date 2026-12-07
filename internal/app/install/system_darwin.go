@@ -2,8 +2,10 @@ package install
 
 import (
 	"os"
+	"os/signal"
 	"path"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/blue126/remotecc-client/internal/core/codes"
@@ -25,6 +27,13 @@ func System(version string, req Request) Result {
 	if res != nil {
 		return *res
 	}
+	// An interrupted install would leave a first install's service
+	// registered without its rollback, and a rerun would no longer count as
+	// a first install. Install holds its lock and ends within the tunnel
+	// wait, so the keys of the terminal and a closed terminal are ignored
+	// while it runs; its children (verify) inherit that, which is harmless.
+	signal.Ignore(os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
+	defer signal.Reset(os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
 	return Run(deps, req)
 }
 
