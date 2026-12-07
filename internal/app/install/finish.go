@@ -56,12 +56,25 @@ const LoginItemsReminder = "请不要在“系统设置 → 通用 → 登录项
 //  4. It runs current/remotecc verify as the employee, without the
 //     environment of install, and checks the install directory once more.
 func finish(deps Deps, p *plan, prior port.ServiceStatus) Result {
+	// A first install that stops before the daemon is started must not
+	// leave its new service registered: the plist runs at load, so the
+	// tunnel would come up at the next boot of a failed install.
+	unregister := func(res *Result) Result {
+		if prior == port.ServiceNotInstalled {
+			if err := deps.Service.Uninstall(); err != nil {
+				res.Detail += "; the new service could not be removed: " + err.Error()
+			} else {
+				res.Detail += "; the new service was removed"
+			}
+		}
+		return *res
+	}
 	files, err := paths.EmployeeFiles(p.stateDir)
 	if err != nil {
-		return *p.fail(codes.StatePathUnsafe, err.Error())
+		return unregister(p.fail(codes.StatePathUnsafe, err.Error()))
 	}
 	if res := p.writeEmployeeFiles(files); res != nil {
-		return *res
+		return unregister(res)
 	}
 	p.log.add("employee files written to %s", p.stateDir)
 	sshCode, sshDetail := p.updateSSHConfig(files.SSHConfig)

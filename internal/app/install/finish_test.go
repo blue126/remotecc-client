@@ -404,8 +404,12 @@ func TestStateDirMode(t *testing.T) {
 	if _, err := e.home.Lstat(stateDir + "/client-key"); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("client-key: %v", err)
 	}
-	// The daemon was not started.
-	wantCalls(t, e.svc, "Status", "Install")
+	// The daemon was not started, and the new service was removed again so
+	// that it does not come up at the next boot.
+	wantCalls(t, e.svc, "Status", "Install", "Uninstall")
+	if st, _ := e.svc.Status(); st != port.ServiceNotInstalled {
+		t.Errorf("service status %v after a failed first install", st)
+	}
 }
 
 // install.log keeps what was there and stays within its limit.
