@@ -126,6 +126,7 @@
 
 ### 已决定
 
+- 2026-12-07，项目负责人决定：员工侧 bootstrap（`onboarding/`）不改为 v3。已有员工不需要再次 bootstrap；需要接入的员工改用 v3 客户端。
 - 2026-12-07，项目负责人决定：所有设备包共用一把专用签名密钥，不与发布密钥、SSH 或 TLS 密钥共用；由 `wsctl` 在执行器上生成，私钥存 BWS（记录 `OCI_HUB_BUNDLE_SIGNING_V1`）。`wsctl bundle-signing-key` 生成一次并输出公钥，打包只读不建。
 
 ### 尚待决定
@@ -133,4 +134,4 @@
 这些需项目负责人决定，私有侧未做：
 
 - 正式公钥写入客户端内置集合：密钥本身已定（见下文“已决定”），尚未生成；生成后把 `wsctl bundle-signing-key` 输出的公钥写入 `embeddedBundleKeys`。
-- 上线顺序：员工侧 bootstrap（`onboarding/`）目前只接受 v2；部署 v3 版 `wsctl` 后新签发的包无法被旧 bootstrap 使用，执行器上已有的 v2 包也不能再交付或重发；`wsctl` 目前没有把它们重建为 v3 的途径（重新打包时目录里的旧包会让写入停在 `HUB_DELIVERY_CONFLICT`）。部署前要定好切换顺序和旧包的重建办法。
+- 已有员工的 v2 包：执行器上已有的 v2 包不能再交付或重发，`wsctl` 也没有把它们重建为 v3 的途径（重新打包时目录里的旧包会让写入停在 `HUB_DELIVERY_CONFLICT`）。已有员工需要重发设备包时（换电脑、丢失）要先有重建办法。
