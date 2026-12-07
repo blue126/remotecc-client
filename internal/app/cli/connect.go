@@ -56,8 +56,11 @@ func runVerify(deps Deps, args []string) Result {
 	if len(args) > 0 {
 		return Result{Code: codes.InvalidArgument, Detail: "verify takes no arguments"}
 	}
-	if deps.Control == nil || deps.Clock == nil || deps.Fetcher == nil || deps.Procs == nil {
+	if deps.Control == nil || deps.Clock == nil || deps.Fetcher == nil || deps.Procs == nil || deps.Env == nil {
 		return Result{Code: codes.UnsupportedEnvironment, Detail: "verify is not available on this operating system yet"}
+	}
+	if deps.Env.Elevated() {
+		return Result{Code: codes.NotAuthorized, Detail: rootRefusal("verify")}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
 	defer cancel()
@@ -83,3 +86,11 @@ type systemTimer struct{ t *time.Timer }
 
 func (t systemTimer) C() <-chan time.Time { return t.t.C }
 func (t systemTimer) Stop() bool          { return t.t.Stop() }
+
+// rootRefusal is why what runs ssh or mosh refuses root: both read the
+// ssh_config in the employee state directory, a file the employee owns and
+// ssh does not check when it is given with -F, so as root it would run what
+// the employee wrote into it.
+func rootRefusal(what string) string {
+	return what + " runs ssh with the employee's ssh_config and must not run as root: run it as the registered employee, without sudo"
+}

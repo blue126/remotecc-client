@@ -174,6 +174,18 @@ func TestEnterNeedsATerminal(t *testing.T) {
 	}
 }
 
+// As root, mosh and ssh would run what the employee wrote into ssh_config.
+func TestEnterRefusesRoot(t *testing.T) {
+	schema := loadSchema(t)
+	e := newEnterCase(aliceStatus(), 0)
+	e.env.IsElevated = true
+	stdout, stderr, exit := e.run()
+	assertContract(t, schema, stdout, stderr, exit, codes.NotAuthorized)
+	if len(e.c.procs.Calls) != 0 || e.c.dialer.Dials() != 0 {
+		t.Errorf("runs %d, dials %d", len(e.c.procs.Calls), e.c.dialer.Dials())
+	}
+}
+
 // R12: without mosh nothing is started.
 func TestEnterWithoutMosh(t *testing.T) {
 	schema := loadSchema(t)

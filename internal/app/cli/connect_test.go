@@ -90,7 +90,20 @@ func newConnectDeps(s control.StatusData) connectDeps {
 }
 
 func (c connectDeps) deps() Deps {
-	return Deps{Version: "1.2.3-fixture", Control: c.dialer, Clock: fake.NewClock(fxNow), Fetcher: c.fetcher, Procs: c.procs}
+	return Deps{Version: "1.2.3-fixture", Control: c.dialer, Clock: fake.NewClock(fxNow), Fetcher: c.fetcher, Procs: c.procs, Env: &fake.Env{}}
+}
+
+// verify as root would run ssh with the employee's ssh_config as root.
+func TestVerifyRefusesRoot(t *testing.T) {
+	schema := loadSchema(t)
+	c := newConnectDeps(fixtureStatus())
+	deps := c.deps()
+	deps.Env = &fake.Env{IsElevated: true}
+	stdout, stderr, exit := runCLI(Commands(), deps, "verify")
+	assertContract(t, schema, stdout, stderr, exit, codes.NotAuthorized)
+	if c.dialer.Dials() != 0 || c.fetcher.Calls() != 0 || len(c.procs.Calls) != 0 {
+		t.Errorf("dials %d, certificates %d, runs %d", c.dialer.Dials(), c.fetcher.Calls(), len(c.procs.Calls))
+	}
 }
 
 func TestStatusOutput(t *testing.T) {

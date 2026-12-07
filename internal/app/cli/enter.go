@@ -36,6 +36,9 @@ func enterWorkspace(deps Deps, prompt io.Writer) Result {
 	if deps.Env == nil || deps.Control == nil || deps.Procs == nil || deps.Stdin == nil || deps.LookupEnv == nil {
 		return Result{Code: codes.UnsupportedEnvironment, Detail: "entering the workspace is not available on this operating system yet"}
 	}
+	if deps.Env.Elevated() {
+		return Result{Code: codes.NotAuthorized, Detail: rootRefusal("remotecc without a command")}
+	}
 	if !deps.Env.Interactive() {
 		return Result{Code: codes.InteractiveTerminalRequired, Detail: "remotecc without a command enters the workspace, which needs a terminal on standard input and output"}
 	}

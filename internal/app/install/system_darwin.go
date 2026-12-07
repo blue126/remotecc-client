@@ -3,6 +3,7 @@ package install
 import (
 	"os"
 	"path"
+	"path/filepath"
 	"time"
 
 	"github.com/blue126/remotecc-client/internal/core/codes"
@@ -40,6 +41,10 @@ func systemDeps(version string) (Deps, *Result) {
 		return internal("cannot set PATH: " + err.Error())
 	}
 	exe, err := os.Executable()
+	if err == nil {
+		// The file itself, not a link to it: that is what is checked and read.
+		exe, err = filepath.EvalSymlinks(exe)
+	}
 	if err != nil {
 		return internal("cannot find the running program: " + err.Error())
 	}

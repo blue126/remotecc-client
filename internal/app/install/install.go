@@ -176,6 +176,10 @@ func validate(deps Deps, req Request) (*plan, *Result) {
 		p.fields["dev_build"] = true
 		p.warnings = append(p.warnings, DevBuildWarning)
 	}
+	// 3b. The program can be copied as it is (see unsafeProgram).
+	if res := checkProgram(deps, p); res != nil {
+		return nil, res
+	}
 	// 4. The device bundle, read once through the employee.
 	ufs, err := deps.UserFS(u)
 	if err != nil {

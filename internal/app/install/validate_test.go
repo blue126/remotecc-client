@@ -113,6 +113,38 @@ func TestDevBuildRefused(t *testing.T) {
 	}
 }
 
+// R4: a release build run from a place another account can change refuses,
+// since its bytes could be swapped before the copy; a development build
+// only warns.
+func TestProgramLocation(t *testing.T) {
+	for name, edit := range map[string]func(*testEnv){
+		"program owned by the employee": func(e *testEnv) { must(t, e.priv.Chown(exePath, 501, 20)) },
+		"directory writable by others":  func(e *testEnv) { must(t, e.priv.Chmod("/usr/local/bin", 0o777)) },
+		"directory owned by the employee": func(e *testEnv) {
+			must(t, e.priv.Chown("/usr/local", 501, 20))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newTestEnv(t)
+			edit(e)
+			res := e.runFailing(Request{})
+			wantCode(t, res, codes.BinarySignatureInvalid)
+			if len(e.ufs.reads) != 0 {
+				t.Error("the bundle was read before the program was checked")
+			}
+
+			e = newTestEnv(t)
+			edit(e)
+			e.deps.Version = buildinfo.DevVersion
+			res = Run(e.deps, Request{AllowDevBuild: true})
+			wantCode(t, res, codes.Installed)
+			if !strings.Contains(res.Detail, "无法确认它未被替换") {
+				t.Errorf("no warning: %q", res.Detail)
+			}
+		})
+	}
+}
+
 // R1: no bundle, or more than one.
 func TestBundleNotFoundAndAmbiguous(t *testing.T) {
 	e := newTestEnv(t)
