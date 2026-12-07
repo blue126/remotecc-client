@@ -132,6 +132,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	e.daemon = &daemonStub{tunnel: func(int) control.TunnelState { return control.TunnelStateUp }}
 	e.procs = &fake.ProcRunner{Handler: verifyAnswer(codes.ConnectionVerified)}
 	e.clock = fake.NewClock(time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC))
+	e.daemon.now = e.clock.Now
 	must(t, e.priv.MkdirAll("/usr/local/bin", 0o755))
 	must(t, e.priv.WriteFileAtomic(exePath, []byte(program), 0o755))
 	must(t, e.home.MkdirAll(downloads, 0o700))
@@ -167,6 +168,10 @@ type daemonStub struct {
 	queries int
 	tunnel  func(n int) control.TunnelState
 	device  string // the device_id it reports, deviceID when empty
+	// handshake gives the last handshake it reports for the n-th query:
+	// nil means none. Unset, it is the clock's now (a fresh handshake).
+	handshake func(n int) *time.Time
+	now       func() time.Time
 }
 
 func (d *daemonStub) handle(conn net.Conn) {
@@ -189,12 +194,22 @@ func (d *daemonStub) handle(conn net.Conn) {
 	d.mu.Lock()
 	d.queries++
 	st := d.tunnel(d.queries)
+	var last *string
+	at := d.now()
+	hs := &at
+	if d.handshake != nil {
+		hs = d.handshake(d.queries)
+	}
+	if hs != nil {
+		s := hs.UTC().Format(time.RFC3339)
+		last = &s
+	}
 	d.mu.Unlock()
 	dev := d.device
 	if dev == "" {
 		dev = deviceID
 	}
-	data, _ := json.Marshal(control.StatusData{Version: "1.2.3", Tunnel: st, DeviceID: &dev, EmployeeStateDir: stateDir})
+	data, _ := json.Marshal(control.StatusData{Version: "1.2.3", Tunnel: st, DeviceID: &dev, EmployeeStateDir: stateDir, LastHandshake: last})
 	resp, _ := json.Marshal(control.Response{ID: &req.ID, Code: codes.OK, Data: data})
 	_, _ = conn.Write(append(resp, '\n'))
 }

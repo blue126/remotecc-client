@@ -22,14 +22,17 @@ import (
 // Timing of the switch-over.
 const (
 	// TunnelWait is how long install waits for the tunnel to come up after
-	// the daemon was started.
+	// the daemon was started: up, with a recent handshake.
 	TunnelWait = 120 * time.Second
+	// handshakeFresh is how old the handshake that waitTunnel accepts may be:
+	// the window of remotecc verify (verify.HandshakeWindow), so that verify
+	// does not fail at once on the handshake install accepted.
+	handshakeFresh = 180 * time.Second
 	// statusInterval is the time between two status queries.
 	statusInterval = time.Second
 	// statusTimeout bounds one status query.
 	statusTimeout = 5 * time.Second
-	// verifyTimeout bounds remotecc verify, which itself waits for the
-	// handshake and runs ssh.
+	// verifyTimeout bounds remotecc verify, which runs ssh.
 	verifyTimeout = 3 * time.Minute
 )
 
@@ -52,8 +55,10 @@ const LoginItemsReminder = "请不要在“系统设置 → 通用 → 登录项
 //     of ~/.ssh/config. A failure here is SSH_CONFIG_UNSAFE or
 //     SSH_CONFIG_WRITE_FAILED, but the rest goes on.
 //  3. It starts the daemon unless prepare restarted it, and waits up to
-//     TunnelWait for the tunnel. When that fails on a first install, the
-//     service is stopped and removed again: INSTALL_ROLLED_BACK.
+//     TunnelWait for the tunnel to be up with a recent handshake: "up" alone
+//     only says the device is configured, so a Hub that cannot be reached
+//     would pass. When that fails on a first install, the service is
+//     stopped and removed again: INSTALL_ROLLED_BACK.
 //  4. It runs current/remotecc verify as the employee, without the
 //     environment of install, and checks the install directory once more.
 func finish(deps Deps, p *plan, prior port.ServiceStatus) Result {
@@ -257,8 +262,11 @@ func (p *plan) updateSSHConfig(deviceConfig string) (codes.Code, string) {
 }
 
 // waitTunnel asks the daemon for its status as root until its tunnel is up
-// for the device just installed, for at most TunnelWait: a daemon that still
-// serves another device or state directory (an old instance) does not count.
+// for the device just installed and has had a handshake within
+// handshakeFresh, for at most TunnelWait: a daemon that still serves another
+// device or state directory (an old instance) does not count, nor does an up
+// tunnel without a handshake (the Hub has not answered yet, or cannot be
+// reached).
 // It returns "" when it is up, else DAEMON_NOT_RUNNING or TUNNEL_DOWN with
 // the reason.
 func waitTunnel(deps Deps, p *plan) (codes.Code, string) {
@@ -271,8 +279,10 @@ func waitTunnel(deps Deps, p *plan) (codes.Code, string) {
 		switch {
 		case err == nil && (st.DeviceID == nil || *st.DeviceID != p.bundle.DeviceID || st.EmployeeStateDir != p.stateDir):
 			code, why = codes.DaemonNotRunning, "the daemon does not serve the device just installed"
-		case err == nil && st.Tunnel == control.TunnelStateUp:
+		case err == nil && st.Tunnel == control.TunnelStateUp && handshakeRecent(st.LastHandshake, deps.Clock.Now()):
 			return "", ""
+		case err == nil && st.Tunnel == control.TunnelStateUp:
+			why = "the tunnel is up but the Hub has not answered: no recent handshake"
 		case err == nil:
 			why = "the tunnel is " + string(st.Tunnel)
 		default:
@@ -284,6 +294,16 @@ func waitTunnel(deps Deps, p *plan) (codes.Code, string) {
 		t := deps.Clock.NewTimer(statusInterval)
 		<-t.C()
 	}
+}
+
+// handshakeRecent reports whether last, the daemon's RFC 3339 time of the
+// last handshake, is within handshakeFresh of now.
+func handshakeRecent(last *string, now time.Time) bool {
+	if last == nil {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339, *last)
+	return err == nil && now.Sub(at) <= handshakeFresh
 }
 
 // runVerify runs current/remotecc verify as the employee and returns the

@@ -351,6 +351,57 @@ func TestFirstInstallRolledBack(t *testing.T) {
 			t.Errorf("%d queries", e.daemon.count())
 		}
 	})
+	// Found on a real Mac: "up" comes before the first handshake, and a Hub
+	// that cannot be reached still gives "up".
+	t.Run("up without a handshake is not up", func(t *testing.T) {
+		e := newTestEnv(t)
+		e.daemon.handshake = func(int) *time.Time { return nil }
+		start := e.clock.Now()
+		stop := e.advanceWhileWaiting()
+		res := Run(e.deps, Request{})
+		stop()
+		wantCode(t, res, codes.InstallRolledBack)
+		if waited := e.clock.Now().Sub(start); waited < TunnelWait || waited > TunnelWait+2*statusInterval {
+			t.Errorf("waited %s", waited)
+		}
+		if !strings.Contains(res.Detail, "no recent handshake") {
+			t.Errorf("detail %q", res.Detail)
+		}
+		if len(e.procs.Calls) != 0 {
+			t.Error("verify ran")
+		}
+		if st, _ := e.svc.Status(); st != port.ServiceNotInstalled {
+			t.Errorf("service %s", st)
+		}
+	})
+	t.Run("verify waits for the first handshake", func(t *testing.T) {
+		e := newTestEnv(t)
+		e.daemon.handshake = func(n int) *time.Time {
+			if n < 3 {
+				return nil
+			}
+			at := e.clock.Now()
+			return &at
+		}
+		stop := e.advanceWhileWaiting()
+		res := Run(e.deps, Request{})
+		stop()
+		wantCode(t, res, codes.Installed)
+		if e.daemon.count() != 3 {
+			t.Errorf("%d queries", e.daemon.count())
+		}
+	})
+	t.Run("an old handshake is not enough", func(t *testing.T) {
+		e := newTestEnv(t)
+		e.daemon.handshake = func(int) *time.Time {
+			at := e.clock.Now().Add(-handshakeFresh - time.Second)
+			return &at
+		}
+		stop := e.advanceWhileWaiting()
+		res := Run(e.deps, Request{})
+		stop()
+		wantCode(t, res, codes.InstallRolledBack)
+	})
 	t.Run("daemon not answering on a reinstall", func(t *testing.T) {
 		e := newTestEnv(t)
 		wantCode(t, Run(e.deps, Request{}), codes.Installed)
