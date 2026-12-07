@@ -39,6 +39,9 @@ const (
 	controlEndpointEnv = "REMOTECC_CONTROL_ENDPOINT"
 )
 
+// maxSetGroups is NGROUPS on macOS: the most groups setgroups accepts.
+const maxSetGroups = 16
+
 // testAccount is a real account that a helper process runs as.
 type testAccount struct {
 	uid    string
@@ -91,7 +94,14 @@ func lookupAccount(t *testing.T, uid string) testAccount {
 	a := testAccount{uid: uid, name: name, uuid: uuid, groups: strings.Join(groups, ",")}
 	a.cred.Uid = uint32(mustUint(t, uid))
 	a.cred.Gid = uint32(mustUint(t, gid))
+	// setgroups takes at most NGROUPS (16) groups on macOS; an account in
+	// more (an administrator often is) would make the helper's fork fail
+	// with EINVAL. The control endpoint's ACL names the user, not a group,
+	// so the first 16 are enough.
 	for _, g := range groups {
+		if len(a.cred.Groups) == maxSetGroups {
+			break
+		}
 		a.cred.Groups = append(a.cred.Groups, uint32(mustUint(t, g)))
 	}
 	t.Logf("account %s: %s %s gid %s groups %s", uid, name, uuid, gid, a.groups)
