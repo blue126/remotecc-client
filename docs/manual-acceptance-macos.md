@@ -65,7 +65,7 @@ snap > /tmp/before; <运行该项的命令>; snap > /tmp/after; diff /tmp/before
 | 开发构建未许可 | `sudo bin/remotecc install` | `DEV_BUILD_REFUSED` |
 | 找不到 / 不唯一 | `~/Downloads` 中无包；再放 `device-bundle.zip` 与 `device-bundle (1).zip` | `BUNDLE_NOT_FOUND`；`BUNDLE_AMBIGUOUS`，JSON 的 `candidates` 与 stderr 列出两个文件名 |
 | 包被拒 | 用 `signature-manifest-changed` 向量 | `BUNDLE_SIGNATURE_INVALID` |
-| 被取代 | 先完成一次准备，再用 `issued_at` 更早的同一 `device_id` 的包 | `BUNDLE_SUPERSEDED` |
+| 被取代 | 先完成一次准备，再用 `issued_at` 更早的同一 `device_id` 的包（待发布签名就绪后做：要有同一设备、签发更早且客户端信任的包） | `BUNDLE_SUPERSEDED` |
 | 安装目录不安全 | `sudo chmod g+w "/Library/Application Support/remotecc"` 后运行，之后改回 | `INSTALL_PATH_UNSAFE`，指出该目录 |
 | 状态目录不安全 | `ln -s /tmp ~/EmployeeWorkspace` 后运行，之后删掉链接 | `STATE_PATH_UNSAFE` |
 
@@ -74,12 +74,12 @@ snap > /tmp/before; <运行该项的命令>; snap > /tmp/after; diff /tmp/before
 | 核对 | 方法 |
 | --- | --- |
 | 返回 `OK`、`"stage":"prepared"`、`"dev_build":true`，stderr 有“这是开发构建，不得用于正式试点” | 输出 |
-| `versions/0.0.0-dev/remotecc` 0755 root:wheel，内容与 `bin/remotecc` 相同；`current` 是指向 `versions/0.0.0-dev` 的符号链接 | `sudo ls -la`、`sudo cmp` |
+| `versions/0.0.0-dev/remotecc` 0755、属主 root（属组继承 `/Library/Application Support`，通常是 `admin`；组不可写即可），内容与 `bin/remotecc` 相同；`current` 是指向 `versions/0.0.0-dev` 的符号链接 | `sudo ls -la`、`sudo cmp` |
 | `wg.key`、`device.json`、`state.json`、`antirollback.json` 均 0600 root；`device.json` 不含 `wg.key` 内容；`state.json` 的员工状态目录为 `~/EmployeeWorkspace/remotecc/<device_id>` | `sudo ls -la`、`sudo grep -c "$(sudo cat wg.key)" device.json` 为 0 |
 | plist 存在，`ProgramArguments` 为 `/Library/Application Support/remotecc/current/remotecc` 与 `daemon`，不含 `bin/` 的路径；守护进程未启动 | `plutil -p`、`sudo launchctl list com.github.blue126.remotecc` 报找不到 |
 | 员工主目录下没有新文件；`~/.ssh/config` 未变 | `ls -laR ~/EmployeeWorkspace`、`shasum ~/.ssh/config` 前后比较 |
 | 读入后替换包不影响结果 | 另开终端在 install 运行时把 `~/Downloads/device-bundle.zip` 换成任意内容，结果与写入的 `device.json` 不变（时机难控，尽力而为） |
-| 重装另一版本时先停后启 | 守护进程运行时以 `make build VERSION=0.0.1` 的构建再装一次：`sudo log show --predicate 'process == "launchd"' --last 5m` 中先 unload 后 load；`versions/` 只剩 `0.0.0-dev` 与 `0.0.1` |
+| 重装另一版本时先停后启 | 待发布签名就绪后做：非开发版本的构建要有发布签名，否则得 `BINARY_SIGNATURE_INVALID`。守护进程运行时以另一版本的已签名构建再装一次：`sudo log show --predicate 'process == "launchd"' --last 5m` 中先 unload 后 load；`versions/` 只剩 `0.0.0-dev` 与 `0.0.1` |
 | 中断后重跑 | 准备完成后 `sudo rm device.json state.json`，同一包重跑：返回 `INSTALLED`（或 `INSTALLED_VERIFY_FAILED`），`wg.key` 未变（`stat -f %m`），`device.json` 的 `client_public_key` 与 `wg.key` 配套 |
 | Ctrl-C 不打断 install | 首次安装等隧道时（stderr 停在等待处）按 Ctrl-C 与 Ctrl-\：install 继续，照常给出结果码与一行 JSON；结束后 `sudo launchctl list com.github.blue126.remotecc` 与结果一致（成功则存在，`INSTALL_ROLLED_BACK` 则不存在） |
 | sudo 下的 PATH | `sudo env PATH=/tmp/evil:$PATH bin/remotecc install …`，`/tmp/evil/launchctl` 为会留下标记文件的脚本：标记文件不出现 |
@@ -190,8 +190,8 @@ ifconfig <新 utun>
 | 一、RootControl | 2026-12-07 | 27.2.1 | 6a28797 | 通过：员工可连，另一账号 `EACCES`。首跑失败是测试本身的问题：员工账号有 17 个附加组，超过 `setgroups` 上限 16，6a28797 修正 | 负责人开发机 `.realmac-evidence/`（不入库） root-control-*、reruns-* |
 | 一、RootUserFS | 2026-12-07 | 27.2.1 | 91ba879 | 通过 | 负责人开发机 `.realmac-evidence/`（不入库） root-tests-* |
 | 一、RootInstallCheck | 2026-12-07 | 27.2.1 | 91ba879 | 通过（8 项） | 负责人开发机 `.realmac-evidence/`（不入库） root-tests-* |
-| 一（补）、install 校验零改动 | 2026-12-07 | 27.2.1 | 6a28797 | 通过 7 项（未提权、登记员工不明、开发构建未许可、找不到、不唯一、签名无效、状态目录不安全），快照均不变；安装目录不安全在安装后补做，`INSTALL_PATH_UNSAFE`。未做：被取代（没有同一设备、`issued_at` 更早的包） | 负责人开发机 `.realmac-evidence/`（不入库） install-zero-change-*、reruns-*、install-more-* |
-| 一（补）、install 准备阶段 | 2026-12-07 | 27.2.1 | 6a28797 | 通过：版本目录、`current`、0600 文件、`device.json` 不含 `wg.key`、plist。不符：文件属组是 `admin` 而非 `wheel`（继承自 `/Library/Application Support`，不可写，自检通过）。中断后重跑通过；sudo 下的 PATH 通过。未做：重装另一版本（`VERSION=0.0.1` 的构建现在要求发布签名，得 `BINARY_SIGNATURE_INVALID`，等发布签名就绪）、读入后替换包 | 负责人开发机 `.realmac-evidence/`（不入库） install-real-*、install-more-*、install-fix-* |
+| 一（补）、install 校验零改动 | 2026-12-07 | 27.2.1 | 6a28797 | 通过 7 项（未提权、登记员工不明、开发构建未许可、找不到、不唯一、签名无效、状态目录不安全），快照均不变；安装目录不安全在安装后补做，`INSTALL_PATH_UNSAFE`。待发布签名就绪后做：被取代 | 负责人开发机 `.realmac-evidence/`（不入库） install-zero-change-*、reruns-*、install-more-* |
+| 一（补）、install 准备阶段 | 2026-12-07 | 27.2.1 | 6a28797 | 通过：版本目录、`current`、0600 文件、`device.json` 不含 `wg.key`、plist。文件属组为 `admin`（继承自 `/Library/Application Support`，不可写，自检通过；2026-12-07 负责人决定按此修改清单）。中断后重跑通过；sudo 下的 PATH 通过。待发布签名就绪后做：重装另一版本。未做：读入后替换包（尽力而为项） | 负责人开发机 `.realmac-evidence/`（不入库） install-real-*、install-more-*、install-fix-* |
 | 一（续）、install 安装结果与 ssh 配置 | 2026-12-07 | 27.2.1 | d4642d4 | 通过：员工文件、`~/.ssh/config` 普通文件与重复安装、三种不安全形态、写入失败、隧道起不来时回滚（Ctrl-C 与 Ctrl-\ 不打断）、verify 失败（`TLS_PIN_FAILED`）、install.log、手动 daemon。发现并修复（d4642d4）：install 只等 `up` 不等握手，首次安装必得 `NO_RECENT_HANDSHAKE`，Hub 不可达时不回滚。未做：verify 以员工身份运行的 `ps` 抽查 | 负责人开发机 `.realmac-evidence/`（不入库） install-real-*、rollback-check-and-verify-*、daemon-handshake.txt |
 | 二、1 被杀后重新可连 | 2026-12-07 | 27.2.1 | 6a28797 | 通过：0.284 s，新 pid，无 `ALREADY_RUNNING`、无 `.stage-*` 残留 | 负责人开发机 `.realmac-evidence/`（不入库） daemon-checks-* |
 | 二、2 登录前握手 |  |  |  | 待做（需关闭自动登录后重启） |  |
