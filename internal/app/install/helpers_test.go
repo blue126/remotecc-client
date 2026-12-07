@@ -166,6 +166,7 @@ type daemonStub struct {
 	mu      sync.Mutex
 	queries int
 	tunnel  func(n int) control.TunnelState
+	device  string // the device_id it reports, deviceID when empty
 }
 
 func (d *daemonStub) handle(conn net.Conn) {
@@ -189,7 +190,11 @@ func (d *daemonStub) handle(conn net.Conn) {
 	d.queries++
 	st := d.tunnel(d.queries)
 	d.mu.Unlock()
-	data, _ := json.Marshal(control.StatusData{Version: "1.2.3", Tunnel: st})
+	dev := d.device
+	if dev == "" {
+		dev = deviceID
+	}
+	data, _ := json.Marshal(control.StatusData{Version: "1.2.3", Tunnel: st, DeviceID: &dev, EmployeeStateDir: stateDir})
 	resp, _ := json.Marshal(control.Response{ID: &req.ID, Code: codes.OK, Data: data})
 	_, _ = conn.Write(append(resp, '\n'))
 }

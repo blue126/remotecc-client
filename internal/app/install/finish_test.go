@@ -302,6 +302,17 @@ func TestFirstInstallRolledBack(t *testing.T) {
 		}
 		wantNoSecrets(t, e, res)
 	})
+	t.Run("daemon of another device", func(t *testing.T) {
+		e := newTestEnv(t)
+		e.daemon.device = "other" // an old instance, tunnel up
+		stop := e.advanceWhileWaiting()
+		res := Run(e.deps, Request{})
+		stop()
+		wantCode(t, res, codes.InstallRolledBack)
+		if !strings.Contains(res.Detail, "does not serve the device just installed") {
+			t.Errorf("detail %q", res.Detail)
+		}
+	})
 	t.Run("tunnel not up in time", func(t *testing.T) {
 		e := newTestEnv(t)
 		e.daemon.tunnel = func(int) control.TunnelState { return control.TunnelStateConnecting }

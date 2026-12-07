@@ -45,8 +45,26 @@ func digestPath(p string) string { return strings.TrimSuffix(p, zipSuffix) + dig
 // otherwise the downloads directory of home must hold exactly one bundle.
 // A failure is a result with the code of step 4 of the validation; the
 // candidates found are in its field "candidates".
+// systemLinks are the symbolic links macOS keeps at the root for
+// directories in /private. UserFS refuses every link in a path, so a bundle
+// under /tmp would fail as "passes through a symbolic link".
+var systemLinks = []string{"/tmp", "/var", "/etc"}
+
+// systemLinksResolved rewrites a path under one of systemLinks to its
+// /private target. Only these fixed, root-owned links are resolved: any
+// other link stays and UserFS refuses it, since following a link the
+// employee controls as root is what UserFS exists to prevent.
+func systemLinksResolved(p string) string {
+	for _, l := range systemLinks {
+		if p == l || strings.HasPrefix(p, l+"/") {
+			return "/private" + p
+		}
+	}
+	return p
+}
+
 func locate(ufs port.UserFS, home, explicit string) (*located, *Result) {
-	zipPath := explicit
+	zipPath := systemLinksResolved(explicit)
 	if zipPath == "" {
 		dir, err := paths.DownloadsDir(home)
 		if err != nil {

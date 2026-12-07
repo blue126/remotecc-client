@@ -62,7 +62,7 @@ func enterWorkspace(deps Deps, prompt io.Writer) Result {
 	}
 	res, err := deps.Procs.Run(context.Background(), port.Cmd{
 		Path:        mosh,
-		Args:        []string{"--ssh=" + verify.SSHPath + " -F " + sshConfig, "--", target},
+		Args:        []string{"--ssh=" + verify.SSHPath + " -F " + moshQuote(sshConfig), "--", target},
 		Env:         moshEnv(deps.LookupEnv),
 		Interactive: true,
 	})
@@ -70,6 +70,14 @@ func enterWorkspace(deps Deps, prompt io.Writer) Result {
 		return Result{Code: codes.InternalError, Detail: "cannot run mosh"}
 	}
 	return Result{Code: codes.OK, Fields: map[string]any{"exit_code": res.ExitCode}}
+}
+
+// moshQuote quotes s for the --ssh value of mosh, which mosh splits with
+// Perl's shellwords: inside double quotes a backslash escapes the next
+// character, so a home directory with a space (or any other character)
+// stays one argument for ssh.
+func moshQuote(s string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
 }
 
 // workspaceOf returns the name of the workspace, "<employee ID>-vm", and the

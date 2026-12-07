@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -89,7 +90,7 @@ func finish(deps Deps, p *plan, prior port.ServiceStatus) Result {
 		}
 		p.log.add("daemon started")
 	}
-	if code, d := waitTunnel(deps); code != "" {
+	if code, d := waitTunnel(deps, p); code != "" {
 		return p.notUp(deps, prior, code, d)
 	}
 	p.log.add("tunnel up")
@@ -255,10 +256,12 @@ func (p *plan) updateSSHConfig(deviceConfig string) (codes.Code, string) {
 	return "", ""
 }
 
-// waitTunnel asks the daemon for its status as root until its tunnel is up,
-// for at most TunnelWait. It returns "" when it is up, else
-// DAEMON_NOT_RUNNING or TUNNEL_DOWN with the reason.
-func waitTunnel(deps Deps) (codes.Code, string) {
+// waitTunnel asks the daemon for its status as root until its tunnel is up
+// for the device just installed, for at most TunnelWait: a daemon that still
+// serves another device or state directory (an old instance) does not count.
+// It returns "" when it is up, else DAEMON_NOT_RUNNING or TUNNEL_DOWN with
+// the reason.
+func waitTunnel(deps Deps, p *plan) (codes.Code, string) {
 	start := deps.Clock.Now()
 	for {
 		ctx, cancel := context.WithTimeout(context.Background(), statusTimeout)
@@ -266,6 +269,8 @@ func waitTunnel(deps Deps) (codes.Code, string) {
 		cancel()
 		code, why := codes.TunnelDown, ""
 		switch {
+		case err == nil && (st.DeviceID == nil || *st.DeviceID != p.bundle.DeviceID || st.EmployeeStateDir != p.stateDir):
+			code, why = codes.DaemonNotRunning, "the daemon does not serve the device just installed"
 		case err == nil && st.Tunnel == control.TunnelStateUp:
 			return "", ""
 		case err == nil:
@@ -302,13 +307,24 @@ func runVerify(deps Deps, p *plan) (codes.Code, string) {
 	}
 	line, _, _ := bytes.Cut(res.Stdout, []byte("\n"))
 	var out struct {
-		Code codes.Code `json:"code"`
+		Code   codes.Code `json:"code"`
+		Checks []struct {
+			Check string `json:"check"`
+			State string `json:"state"`
+		} `json:"checks"`
 	}
 	if json.Unmarshal(line, &out) != nil {
 		return codes.InternalError, fmt.Sprintf("remotecc verify exited with %d without a result line", res.ExitCode)
 	}
 	if _, ok := codes.Lookup(out.Code); !ok {
 		return codes.InternalError, "remotecc verify answered an unknown result code"
+	}
+	// Which check failed, by its fixed name: the detail of verify itself is
+	// only on its stderr, which is not read.
+	for _, c := range out.Checks {
+		if c.State == "failed" {
+			return out.Code, "remotecc verify failed at its " + strconv.Quote(c.Check) + " check"
+		}
 	}
 	return out.Code, ""
 }

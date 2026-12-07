@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os/exec"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -116,7 +118,7 @@ func TestEnterRunsMosh(t *testing.T) {
 	}
 	want := port.Cmd{
 		Path:        "/opt/homebrew/bin/mosh",
-		Args:        []string{"--ssh=/usr/bin/ssh -F " + files.SSHConfig, "--", "alice-vm"},
+		Args:        []string{"--ssh=/usr/bin/ssh -F \"" + files.SSHConfig + "\"", "--", "alice-vm"},
 		Env:         fxMoshEnv,
 		Interactive: true,
 	}
@@ -171,6 +173,30 @@ func TestEnterNeedsATerminal(t *testing.T) {
 	}
 	if strings.Contains(stderr, "usage: remotecc") {
 		t.Errorf("stderr shows the usage text: %q", stderr)
+	}
+}
+
+// mosh splits --ssh with Perl's shellwords; the ssh_config path must stay one
+// argument whatever the home directory holds.
+func TestMoshQuoteSurvivesShellwords(t *testing.T) {
+	perl, err := exec.LookPath("perl")
+	if err != nil {
+		t.Skip("no perl to run shellwords")
+	}
+	for _, p := range []string{
+		"/Users/alice/EmployeeWorkspace/remotecc/demo/ssh_config",
+		"/Users/John Doe/EmployeeWorkspace/remotecc/demo/ssh_config",
+		`/Users/o"brien\x/ssh_config`,
+	} {
+		value := "/usr/bin/ssh -F " + moshQuote(p)
+		out, err := exec.Command(perl, "-MText::ParseWords", "-e",
+			`print join("\0", shellwords($ARGV[0]))`, value).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Split(string(out), "\x00"); !slices.Equal(got, []string{"/usr/bin/ssh", "-F", p}) {
+			t.Errorf("%q split into %q", value, got)
+		}
 	}
 }
 
