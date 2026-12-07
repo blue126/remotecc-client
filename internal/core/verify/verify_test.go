@@ -245,7 +245,7 @@ func TestSSHCommand(t *testing.T) {
 	}
 	cmd := e.procs.Calls[0]
 	want := []string{"-F", stateDir + "/ssh_config", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-		"-o", "ConnectTimeout=10", "--", "oci-hub-" + device, "hostname"}
+		"-o", "ConnectTimeout=10", "--", vm, "hostname"}
 	if cmd.Path != "/usr/bin/ssh" || !slices.Equal(cmd.Args, want) || cmd.InheritEnv || cmd.Cred != nil || cmd.Stdin != nil {
 		t.Errorf("%+v", cmd)
 	}

@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/blue126/remotecc-client/internal/core/bundle"
 	"github.com/blue126/remotecc-client/internal/core/codes"
 	"github.com/blue126/remotecc-client/internal/core/control"
 	"github.com/blue126/remotecc-client/internal/port"
@@ -232,7 +231,7 @@ func desktopHostPort(raw string) (string, bool) {
 func (r *run) ssh() bool {
 	ctx, cancel := context.WithTimeout(r.ctx, sshTimeout)
 	defer cancel()
-	res, err := r.deps.Procs.Run(ctx, SSHCommand(r.status.EmployeeStateDir, *r.status.DeviceID))
+	res, err := r.deps.Procs.Run(ctx, SSHCommand(r.status.EmployeeStateDir, *r.status.VMHostname))
 	switch {
 	case err != nil:
 		return r.fail(codes.SSHConnectionFailed, "ssh did not run to its end")
@@ -246,10 +245,10 @@ func (r *run) ssh() bool {
 	return true
 }
 
-// SSHCommand is the ssh that asks the workspace of device for its hostname.
-// It reaches the workspace by its alias in the ssh_config of the employee
-// state directory.
-func SSHCommand(stateDir, device string) port.Cmd {
+// SSHCommand is the ssh that asks the workspace for its hostname. It names
+// the workspace by vmHostname, the first name of the Host entry that install
+// writes into the ssh_config of the employee state directory.
+func SSHCommand(stateDir, vmHostname string) port.Cmd {
 	return port.Cmd{
 		Path: SSHPath,
 		Args: []string{
@@ -257,7 +256,7 @@ func SSHCommand(stateDir, device string) port.Cmd {
 			"-o", "BatchMode=yes",
 			"-o", "StrictHostKeyChecking=yes",
 			"-o", "ConnectTimeout=" + sshConnectTimeout,
-			"--", bundle.SSHAliasPrefix + device, "hostname",
+			"--", vmHostname, "hostname", // the first name of the Host entry in ssh_config
 		},
 		Env: append([]string(nil), sshEnv...),
 	}

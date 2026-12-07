@@ -31,6 +31,9 @@ type memFS struct {
 	mu       sync.Mutex
 	nodes    map[string]*memNode
 	noFollow bool
+	// newUID and newGID own the files and directories that the port
+	// methods create.
+	newUID, newGID uint32
 }
 
 type memNode struct {
@@ -146,7 +149,7 @@ func (m *memFS) writeFileAtomic(p string, data []byte, perm fs.FileMode) error {
 	if n, ok := m.nodes[c]; ok && n.mode.IsDir() {
 		return m.pathErr("write", p, fmt.Errorf("is a directory"))
 	}
-	m.nodes[c] = &memNode{data: append([]byte(nil), data...), mode: perm.Perm()}
+	m.nodes[c] = &memNode{data: append([]byte(nil), data...), mode: perm.Perm(), uid: m.newUID, gid: m.newGID}
 	return nil
 }
 
@@ -169,7 +172,7 @@ func (m *memFS) mkdirAll(p string, perm fs.FileMode) error {
 			}
 			continue
 		}
-		m.nodes[d] = &memNode{mode: fs.ModeDir | perm.Perm()}
+		m.nodes[d] = &memNode{mode: fs.ModeDir | perm.Perm(), uid: m.newUID, gid: m.newGID}
 	}
 	return nil
 }
@@ -241,6 +244,86 @@ func (m *memFS) lstat(p string) (fs.FileInfo, error) {
 		return nil, err
 	}
 	return memInfo{name: path.Base(c), node: n}, nil
+}
+
+// inspect describes p with its owner and its number of names, without
+// following a final link.
+func (m *memFS) inspect(p string) (port.FileStat, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, err := m.key("inspect", p, false)
+	if err != nil {
+		return port.FileStat{}, err
+	}
+	n, ok := m.nodes[c]
+	if !ok {
+		return port.FileStat{}, m.pathErr("inspect", p, fs.ErrNotExist)
+	}
+	var links uint64
+	for _, other := range m.nodes {
+		if other == n {
+			links++
+		}
+	}
+	info := memInfo{name: path.Base(c), node: *n}
+	return port.FileStat{Mode: n.mode, UID: n.uid, GID: n.gid, Links: links, Size: info.Size(), ModTime: info.ModTime()}, nil
+}
+
+// hardlink gives the file at existing the second name p: both name the same
+// node. The parent of p must exist and p must not. Directories cannot be
+// linked.
+func (m *memFS) hardlink(existing, p string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	from, err := m.key("link", existing, false)
+	if err != nil {
+		return err
+	}
+	n, ok := m.nodes[from]
+	if !ok {
+		return m.pathErr("link", existing, fs.ErrNotExist)
+	}
+	if n.mode.IsDir() {
+		return m.pathErr("link", existing, fs.ErrPermission)
+	}
+	to, err := m.key("link", p, false)
+	if err != nil {
+		return err
+	}
+	if parent, ok := m.nodes[path.Dir(to)]; !ok || !parent.mode.IsDir() {
+		return m.pathErr("link", p, fs.ErrNotExist)
+	}
+	if _, ok := m.nodes[to]; ok {
+		return m.pathErr("link", p, fs.ErrExist)
+	}
+	m.nodes[to] = n
+	return nil
+}
+
+// mknod makes the special file p of mode, such as fs.ModeNamedPipe|0o644.
+// The parent must exist and p must not.
+func (m *memFS) mknod(p string, mode fs.FileMode) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, err := m.key("mknod", p, false)
+	if err != nil {
+		return err
+	}
+	if parent, ok := m.nodes[path.Dir(c)]; !ok || !parent.mode.IsDir() {
+		return m.pathErr("mknod", p, fs.ErrNotExist)
+	}
+	if _, ok := m.nodes[c]; ok {
+		return m.pathErr("mknod", p, fs.ErrExist)
+	}
+	m.nodes[c] = &memNode{mode: mode}
+	return nil
+}
+
+// createAs makes uid and gid the owner of what the port methods create.
+func (m *memFS) createAs(uid, gid uint32) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.newUID, m.newGID = uid, gid
 }
 
 func (m *memFS) owner(p string) (uid, gid uint32, err error) {
@@ -315,7 +398,7 @@ func (m *memFS) createExclusive(p string, data []byte, perm fs.FileMode) error {
 	if _, ok := m.nodes[c]; ok {
 		return m.pathErr("create", p, fs.ErrExist)
 	}
-	m.nodes[c] = &memNode{data: append([]byte(nil), data...), mode: perm.Perm()}
+	m.nodes[c] = &memNode{data: append([]byte(nil), data...), mode: perm.Perm(), uid: m.newUID, gid: m.newGID}
 	return nil
 }
 

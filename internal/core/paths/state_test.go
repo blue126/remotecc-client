@@ -276,3 +276,50 @@ func TestServiceExecutableRefusesRoots(t *testing.T) {
 		}
 	}
 }
+
+func TestInstallLog(t *testing.T) {
+	for _, tc := range []struct {
+		goos  string
+		roots Roots
+		want  string
+	}{
+		{"darwin", Roots{"/p", "/d/"}, "/d/logs/install.log"},
+		{"linux", Roots{"/", "/"}, "/logs/install.log"},
+		{"windows", Roots{`C:\p`, `D:\ProgramData\remotecc`}, `D:\ProgramData\remotecc\logs\install.log`},
+	} {
+		got, err := installLog(tc.goos, tc.roots)
+		if err != nil || got != (File{tc.want, 0o600}) {
+			t.Errorf("%s %+v: %+v, %v", tc.goos, tc.roots, got, err)
+		}
+	}
+	if _, err := installLog("darwin", Roots{"/p", "d"}); !errors.Is(err, ErrRoots) {
+		t.Errorf("relative root: %v", err)
+	}
+}
+
+func TestEmployeeFilesAndSSHConfig(t *testing.T) {
+	got, err := employeeFiles("darwin", "/Users/a/EmployeeWorkspace/remotecc/demo/")
+	want := EmployeeFileSet{
+		ClientKey:  "/Users/a/EmployeeWorkspace/remotecc/demo/client-key",
+		KnownHosts: "/Users/a/EmployeeWorkspace/remotecc/demo/known_hosts",
+		SSHConfig:  "/Users/a/EmployeeWorkspace/remotecc/demo/ssh_config",
+	}
+	if err != nil || got != want {
+		t.Errorf("%+v, %v", got, err)
+	}
+	if _, err := employeeFiles("darwin", "rel"); !errors.Is(err, ErrRoots) {
+		t.Errorf("relative state directory: %v", err)
+	}
+	if p, err := sshConfig("darwin", "/Users/a/"); err != nil || p != "/Users/a/.ssh/config" {
+		t.Errorf("ssh config %q, %v", p, err)
+	}
+	if p, err := sshConfig("windows", `C:\Users\a`); err != nil || p != `C:\Users\a\.ssh\config` {
+		t.Errorf("windows ssh config %q, %v", p, err)
+	}
+	if _, err := sshConfig("darwin", ""); !errors.Is(err, ErrRoots) {
+		t.Errorf("empty home: %v", err)
+	}
+	if EmployeeStateDirMode != 0o700 || EmployeeFileMode != 0o600 || SSHDirMode != 0o700 {
+		t.Error("modes")
+	}
+}

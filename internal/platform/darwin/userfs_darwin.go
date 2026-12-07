@@ -187,6 +187,21 @@ func (u *UserFS) Owner(path string) (uid, gid uint32, err error) {
 	return o.UID, o.GID, nil
 }
 
+// Inspect implements port.UserFS: the child describes path as the
+// employee, without following a symbolic link in any component, and reports
+// its type, mode, owner, number of hard links, size and modification time.
+func (u *UserFS) Inspect(path string) (port.FileStat, error) {
+	out, err := u.do(opInspect, path, nil)
+	if err != nil {
+		return port.FileStat{}, err
+	}
+	var r inspectReport
+	if err := json.Unmarshal(out, &r); err != nil {
+		return port.FileStat{}, &fs.PathError{Op: opInspect, Path: path, Err: fmt.Errorf("%w: unreadable output", ErrUserFSChild)}
+	}
+	return port.FileStat{Mode: fs.FileMode(r.Mode), UID: r.UID, GID: r.GID, Links: r.Links, Size: r.Size, ModTime: time.Unix(0, r.ModTime)}, nil
+}
+
 // childInfo is the fs.FileInfo of what the child reported.
 type childInfo struct{ e childEntry }
 

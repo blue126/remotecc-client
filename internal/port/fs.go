@@ -3,6 +3,7 @@ package port
 import (
 	"errors"
 	"io/fs"
+	"time"
 )
 
 // ErrSymlink is returned by UserFS when a component of a path, the last one
@@ -79,4 +80,21 @@ type UserFS interface {
 	// must not be a symbolic link either. The child describes path as the
 	// employee and reports them back.
 	Owner(path string) (uid, gid uint32, err error)
+	// Inspect describes path, which must not be a symbolic link either,
+	// with what Lstat leaves out: its owner and its number of hard links.
+	// The child describes path as the employee and reports it back.
+	Inspect(path string) (FileStat, error)
+}
+
+// FileStat is what UserFS.Inspect reports of a file.
+type FileStat struct {
+	// Mode holds the type and the permission bits, as fs.FileMode.
+	Mode fs.FileMode
+	// UID and GID are the numeric user and group IDs that own the file.
+	UID, GID uint32
+	// Links is the number of hard links to the file.
+	Links uint64
+	Size  int64
+	// ModTime is the time of the last change of the content.
+	ModTime time.Time
 }

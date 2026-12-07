@@ -43,6 +43,31 @@ func (f *UserFS) Symlink(target, path string) error { return f.mem().symlink(tar
 // node is owned by root (0, 0) until then. It is not a method of the port.
 func (f *UserFS) Chown(path string, uid, gid uint32) error { return f.mem().chown(path, uid, gid) }
 
+// CreateAs makes uid and gid the owner of every file and directory that the
+// port methods create from now on, as the real UserFS acting as that
+// employee does. Until then they are owned by root (0, 0). It is not a
+// method of the port.
+func (f *UserFS) CreateAs(uid, gid uint32) { f.mem().createAs(uid, gid) }
+
+// Hardlink gives the file at existing the second name path, so that
+// Inspect reports two links for both. The parent of path must exist and
+// path must not. It is not a method of the port.
+func (f *UserFS) Hardlink(existing, path string) error { return f.mem().hardlink(existing, path) }
+
+// Mknod makes the special file path of mode, such as
+// fs.ModeNamedPipe|0o644, owned by root. The parent must exist and path
+// must not. It is not a method of the port.
+func (f *UserFS) Mknod(path string, mode fs.FileMode) error { return f.mem().mknod(path, mode) }
+
+// Inspect implements port.UserFS. Links counts the names of the file:
+// one, unless Hardlink gave it more.
+func (f *UserFS) Inspect(path string) (port.FileStat, error) {
+	if f.Err != nil {
+		return port.FileStat{}, f.Err
+	}
+	return f.mem().inspect(path)
+}
+
 // Owner implements port.UserFS.
 func (f *UserFS) Owner(path string) (uid, gid uint32, err error) {
 	if f.Err != nil {

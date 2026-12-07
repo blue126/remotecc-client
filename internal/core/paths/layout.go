@@ -2,6 +2,7 @@ package paths
 
 import (
 	"errors"
+	"io/fs"
 	"path"
 	"runtime"
 	"strings"
@@ -155,6 +156,57 @@ func employeeStateParents(goos, home string) ([]string, error) {
 	h := clean(goos, home)
 	ws := join(goos, h, workspaceDirName)
 	return []string{h, ws, join(goos, ws, appDirName)}, nil
+}
+
+// Modes of the files of the employee.
+const (
+	// EmployeeStateDirMode is the mode of the employee state directory.
+	EmployeeStateDirMode fs.FileMode = 0o700
+	// EmployeeFileMode is the mode of each file in it and of a new
+	// ~/.ssh/config.
+	EmployeeFileMode fs.FileMode = 0o600
+	// SSHDirMode is the mode of ~/.ssh when install creates it.
+	SSHDirMode fs.FileMode = 0o700
+)
+
+// EmployeeFileSet is the files of the employee state directory.
+type EmployeeFileSet struct {
+	// ClientKey is the ssh private key, client-key of the device bundle.
+	ClientKey string
+	// KnownHosts is known_hosts of the device bundle.
+	KnownHosts string
+	// SSHConfig is the ssh_config of the device, which ~/.ssh/config
+	// includes.
+	SSHConfig string
+}
+
+// EmployeeFiles returns the files in the employee state directory
+// stateDir, or ErrRoots when stateDir is not absolute.
+func EmployeeFiles(stateDir string) (EmployeeFileSet, error) {
+	return employeeFiles(runtime.GOOS, stateDir)
+}
+
+func employeeFiles(goos, stateDir string) (EmployeeFileSet, error) {
+	if !isAbs(goos, stateDir) {
+		return EmployeeFileSet{}, ErrRoots
+	}
+	d := clean(goos, stateDir)
+	return EmployeeFileSet{
+		ClientKey:  join(goos, d, "client-key"),
+		KnownHosts: join(goos, d, "known_hosts"),
+		SSHConfig:  join(goos, d, "ssh_config"),
+	}, nil
+}
+
+// SSHConfig returns ~/.ssh/config of the home directory, or ErrRoots for a
+// home that is not absolute.
+func SSHConfig(home string) (string, error) { return sshConfig(runtime.GOOS, home) }
+
+func sshConfig(goos, home string) (string, error) {
+	if !isAbs(goos, home) {
+		return "", ErrRoots
+	}
+	return join(goos, clean(goos, home), ".ssh", "config"), nil
 }
 
 // DownloadsDir returns the downloads directory below the home directory,

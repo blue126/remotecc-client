@@ -32,6 +32,7 @@ const (
 	opRemove   = "remove"
 	opLstat    = "lstat"
 	opOwner    = "owner"
+	opInspect  = "inspect"
 )
 
 // The exit codes of the child. UserFS maps them back to errors. They stay
@@ -59,6 +60,16 @@ var errSymlink = errors.New("symbolic link in path")
 type ownerReport struct {
 	UID uint32 `json:"uid"`
 	GID uint32 `json:"gid"`
+}
+
+// inspectReport is how the child reports a file for inspect.
+type inspectReport struct {
+	Mode    uint32 `json:"mode"` // an fs.FileMode
+	UID     uint32 `json:"uid"`
+	GID     uint32 `json:"gid"`
+	Links   uint64 `json:"nlink"`
+	Size    int64  `json:"size"`
+	ModTime int64  `json:"mtime"` // Unix nanoseconds
 }
 
 // childEntry is how the child describes a file on its stdout: one JSON
@@ -107,7 +118,7 @@ func userFSChild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return exitUsage
 		}
 		perm = uint32(n)
-	case opRead, opReadDir, opRemove, opLstat, opOwner:
+	case opRead, opReadDir, opRemove, opLstat, opOwner, opInspect:
 		if len(args) != 2 {
 			fmt.Fprintln(stderr, "userfs: too many arguments")
 			return exitUsage
@@ -132,6 +143,8 @@ func userFSChild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = childLstat(p, stdout)
 	case opOwner:
 		err = childOwner(p, stdout)
+	case opInspect:
+		err = childInspect(p, stdout)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "userfs: %s: %v\n", op, err)
@@ -290,6 +303,26 @@ func childOwner(p string, stdout io.Writer) error {
 		return err
 	}
 	return json.NewEncoder(stdout).Encode(ownerReport{UID: st.Uid, GID: st.Gid})
+}
+
+func childInspect(p string, stdout io.Writer) error {
+	dirfd, name, err := openParent(p)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(dirfd)
+	st, err := lstatAt(dirfd, name)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(stdout).Encode(inspectReport{
+		Mode:    uint32(fileMode(uint32(st.Mode))),
+		UID:     st.Uid,
+		GID:     st.Gid,
+		Links:   uint64(st.Nlink),
+		Size:    st.Size,
+		ModTime: time.Unix(st.Mtim.Unix()).UnixNano(),
+	})
 }
 
 func childReadDir(p string, stdout io.Writer) error {

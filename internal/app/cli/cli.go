@@ -89,7 +89,7 @@ func runDaemon(deps Deps, args []string) Result {
 	context.AfterFunc(ctx, stop)
 	res := Result{Code: daemon.Code(deps.Daemon(ctx))}
 	if res.Code == codes.NeedsAdmin {
-		res.Detail = "the daemon runs as root: sudo remotecc daemon"
+		res.Detail = "the daemon is run by the system service, not by hand; to install or repair it: sudo remotecc install"
 	}
 	return res
 }

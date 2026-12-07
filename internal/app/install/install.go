@@ -16,11 +16,6 @@ import (
 	"github.com/blue126/remotecc-client/internal/port"
 )
 
-// StagePrepared is the field "stage" of a successful install that has
-// prepared the install directory but not yet written the employee files nor
-// started the daemon (Story 1.13 does both).
-const StagePrepared = "prepared"
-
 // DevBuildWarning is the warning on stderr of an install of a development
 // build that --allow-dev-build let through.
 const DevBuildWarning = "警告：这是开发构建，不得用于正式试点"
@@ -70,12 +65,20 @@ type Deps struct {
 	// Executable is the absolute path of the running binary, which is
 	// copied into the install directory.
 	Executable string
+	// Control reaches the daemon as root, to wait for its tunnel.
+	Control port.ControlDialer
+	// Procs runs remotecc verify as the registered employee.
+	Procs port.ProcRunner
+	// Clock times the wait for the tunnel and the lines of install.log.
+	Clock port.Clock
 }
 
 // plan is a validated install: everything prepare needs, and nothing written
 // yet.
 type plan struct {
-	user     port.User
+	user port.User
+	// ufs acts as user.
+	ufs      port.UserFS
 	bundle   *bundle.Bundle
 	name     string
 	stateDir string
@@ -85,16 +88,31 @@ type plan struct {
 	fields map[string]any
 	// warnings go to stderr before any detail.
 	warnings []string
+	// log gathers the lines of install.log.
+	log *installLog
 }
 
 // Run installs: it validates without changing anything, and only when every
-// check passes prepares the install directory. See validate and prepare.
+// check passes prepares the install directory, writes the files of the
+// employee, starts the daemon and verifies the connection as the employee.
+// See validate, prepare and finish. Once the install directory has a logs
+// directory, the run is recorded in logs/install.log.
 func Run(deps Deps, req Request) Result {
 	p, res := validate(deps, req)
 	if res != nil {
 		return *res
 	}
-	return prepare(deps, p)
+	p.log = newInstallLog(deps.Clock)
+	p.log.add("install %s for %s, device %s", deps.Version, p.user.Name, p.bundle.DeviceID)
+	out := prepare(deps, p, func(prior port.ServiceStatus) Result { return finish(deps, p, prior) })
+	p.log.add("result %s", out.Code)
+	if out.Detail != "" {
+		p.log.add("detail: %s", out.Detail)
+	}
+	if w := p.log.write(deps.PrivFS, deps.Roots); w != "" {
+		out.Detail = joinLines(out.Detail, w)
+	}
+	return out
 }
 
 // sudoCommand is the command that repeats the install with sudo, quoted for
@@ -163,6 +181,7 @@ func validate(deps Deps, req Request) (*plan, *Result) {
 	if err != nil {
 		return nil, p.fail(codes.InternalError, fmt.Sprintf("cannot act as %s: %v", u.Name, err))
 	}
+	p.ufs = ufs
 	found, res := locate(ufs, u.Home, req.BundlePath)
 	if res != nil {
 		for k, v := range res.Fields {

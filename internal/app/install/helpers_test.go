@@ -1,7 +1,11 @@
 package install
 
 import (
+	"bufio"
+	"context"
+	"encoding/json"
 	"io/fs"
+	"net"
 	"reflect"
 	"slices"
 	"strings"
@@ -11,6 +15,7 @@ import (
 
 	"github.com/blue126/remotecc-client/internal/buildinfo"
 	"github.com/blue126/remotecc-client/internal/core/codes"
+	"github.com/blue126/remotecc-client/internal/core/control"
 	"github.com/blue126/remotecc-client/internal/core/paths"
 	"github.com/blue126/remotecc-client/internal/core/state"
 	"github.com/blue126/remotecc-client/internal/port"
@@ -44,6 +49,8 @@ type recUserFS struct {
 	reads  map[string]int
 	// afterRead, when set, runs after each ReadFile, with the path.
 	afterRead func(p string)
+	// failWrite makes WriteFileAtomic of a path fail without a change.
+	failWrite map[string]error
 }
 
 func (r *recUserFS) wrote(op, p string) {
@@ -66,6 +73,12 @@ func (r *recUserFS) ReadFile(p string) ([]byte, error) {
 
 func (r *recUserFS) WriteFileAtomic(p string, data []byte, perm fs.FileMode) error {
 	r.wrote("WriteFileAtomic", p)
+	r.mu.Lock()
+	err := r.failWrite[p]
+	r.mu.Unlock()
+	if err != nil {
+		return err
+	}
 	return r.UserFS.WriteFileAtomic(p, data, perm)
 }
 
@@ -89,7 +102,11 @@ type testEnv struct {
 	svc  *fake.Service
 	lock *fake.InstanceLock
 	env  *fake.Env
-	deps Deps
+	// daemon answers status on the control channel; procs runs verify.
+	daemon *daemonStub
+	procs  *fake.ProcRunner
+	clock  *fake.Clock
+	deps   Deps
 	// userFSFor records whom UserFS was made for.
 	userFSFor []port.User
 	// mark is the number of PrivFS writes before the run.
@@ -111,13 +128,19 @@ func newTestEnv(t *testing.T) *testEnv {
 			Users:      []port.User{alice, bob, admin},
 		},
 	}
-	e.ufs = &recUserFS{UserFS: e.home, reads: map[string]int{}}
+	e.ufs = &recUserFS{UserFS: e.home, reads: map[string]int{}, failWrite: map[string]error{}}
+	e.daemon = &daemonStub{tunnel: func(int) control.TunnelState { return control.TunnelStateUp }}
+	e.procs = &fake.ProcRunner{Handler: verifyAnswer(codes.ConnectionVerified)}
+	e.clock = fake.NewClock(time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC))
 	must(t, e.priv.MkdirAll("/usr/local/bin", 0o755))
 	must(t, e.priv.WriteFileAtomic(exePath, []byte(program), 0o755))
 	must(t, e.home.MkdirAll(downloads, 0o700))
 	must(t, e.home.Chown(home, 501, 20))
 	must(t, e.home.Chown(downloads, 501, 20))
 	e.putBundle(downloads, "device-bundle", "ok-base")
+	// What UserFS creates from here on belongs to alice, as the real one
+	// acting as her makes it.
+	e.home.CreateAs(501, 20)
 	e.deps = Deps{
 		Version: "1.2.3",
 		Roots:   roots,
@@ -130,8 +153,79 @@ func newTestEnv(t *testing.T) *testEnv {
 		Service:    e.svc,
 		Lock:       e.lock,
 		Executable: exePath,
+		Control:    &fake.ControlDialer{Handler: e.daemon.handle},
+		Procs:      e.procs,
+		Clock:      e.clock,
 	}
 	return e
+}
+
+// daemonStub is a daemon on the control channel that answers status with
+// the tunnel state that tunnel gives for the n-th query, from 1.
+type daemonStub struct {
+	mu      sync.Mutex
+	queries int
+	tunnel  func(n int) control.TunnelState
+}
+
+func (d *daemonStub) handle(conn net.Conn) {
+	defer conn.Close()
+	r := bufio.NewReader(conn)
+	if _, err := r.ReadBytes('\n'); err != nil {
+		return
+	}
+	if _, err := conn.Write([]byte(`{"v":"` + control.Version + `"}` + "\n")); err != nil {
+		return
+	}
+	line, err := r.ReadBytes('\n')
+	if err != nil {
+		return
+	}
+	var req control.Request
+	if json.Unmarshal(line, &req) != nil || req.Cmd != control.CmdStatus {
+		return
+	}
+	d.mu.Lock()
+	d.queries++
+	st := d.tunnel(d.queries)
+	d.mu.Unlock()
+	data, _ := json.Marshal(control.StatusData{Version: "1.2.3", Tunnel: st})
+	resp, _ := json.Marshal(control.Response{ID: &req.ID, Code: codes.OK, Data: data})
+	_, _ = conn.Write(append(resp, '\n'))
+}
+
+func (d *daemonStub) count() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.queries
+}
+
+// verifyAnswer is remotecc verify that prints the result line of code.
+func verifyAnswer(code codes.Code) func(context.Context, port.Cmd) (port.Result, error) {
+	return func(context.Context, port.Cmd) (port.Result, error) {
+		line := `{"schema_version":1,"code":"` + string(code) + `","checks":[]}` + "\n"
+		return port.Result{ExitCode: code.ExitCode(), Stdout: []byte(line), Stderr: []byte("verify: details\n")}, nil
+	}
+}
+
+// advanceWhileWaiting fires every timer install waits on until stop is
+// called, and returns stop.
+func (e *testEnv) advanceWhileWaiting() (stop func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			if e.clock.BlockUntil(ctx, 1) != nil {
+				return
+			}
+			e.clock.Advance(statusInterval)
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
 }
 
 func must(t *testing.T, err error) {

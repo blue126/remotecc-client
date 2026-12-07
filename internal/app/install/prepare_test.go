@@ -71,9 +71,6 @@ func wantPrepared(t *testing.T, e *testEnv, version string) {
 	if err := paths.CheckInstall(e.priv, roots); err != nil {
 		t.Errorf("CheckInstall after install: %v", err)
 	}
-	if len(e.ufs.writes) != 0 {
-		t.Errorf("employee files written: %q", e.ufs.writes)
-	}
 	if e.lock.Held() {
 		t.Error("install lock still held")
 	}
@@ -91,24 +88,24 @@ func TestPrepare(t *testing.T) {
 		}
 	}
 	res := Run(e.deps, Request{})
-	wantCode(t, res, codes.OK)
-	wantFields(t, res, map[string]any{"stage": "prepared", "user": "alice", "device_id": deviceID, "version": "1.2.3", "bundle": "device-bundle.zip"})
-	if _, ok := res.Fields["dev_build"]; ok || res.Detail != "" {
+	wantCode(t, res, codes.Installed)
+	wantFields(t, res, map[string]any{"user": "alice", "device_id": deviceID, "version": "1.2.3", "bundle": "device-bundle.zip"})
+	if _, ok := res.Fields["dev_build"]; ok || strings.Contains(res.Detail, DevBuildWarning) {
 		t.Errorf("release build: %v, %q", res.Fields, res.Detail)
 	}
 	if e.ufs.reads[zip] != 1 || e.ufs.reads[downloads+"/device-bundle.sha256"] != 1 {
 		t.Errorf("reads %v", e.ufs.reads)
 	}
 	wantPrepared(t, e, "1.2.3")
-	// Registered, not started: the first start belongs to 1.13.
-	wantCalls(t, e.svc, "Status", "Install")
-	if st, _ := e.svc.Status(); st != port.ServiceStopped {
+	// Registered by prepare, started by finish.
+	wantCalls(t, e.svc, "Status", "Install", "Start")
+	if st, _ := e.svc.Status(); st != port.ServiceRunning {
 		t.Errorf("service %s", st)
 	}
 	if got := e.versions(); !slices.Equal(got, []string{"1.2.3"}) {
 		t.Errorf("versions %q", got)
 	}
-	// Nothing was written outside the install directory.
+	// Nothing was written outside the install directory through PrivFS.
 	for _, w := range e.priv.Writes()[2:] { // the setup wrote the program
 		if !strings.HasPrefix(w.Path, root) {
 			t.Errorf("wrote %s %s", w.Op, w.Path)
@@ -121,9 +118,9 @@ func TestPrepareDevBuild(t *testing.T) {
 	e := newTestEnv(t)
 	e.deps.Version = buildinfo.DevVersion
 	res := Run(e.deps, Request{AllowDevBuild: true})
-	wantCode(t, res, codes.OK)
+	wantCode(t, res, codes.Installed)
 	wantFields(t, res, map[string]any{"dev_build": true, "version": buildinfo.DevVersion})
-	if res.Detail != DevBuildWarning {
+	if !strings.HasPrefix(res.Detail, DevBuildWarning+"\n") {
 		t.Errorf("detail %q", res.Detail)
 	}
 	wantPrepared(t, e, buildinfo.DevVersion)
@@ -131,8 +128,8 @@ func TestPrepareDevBuild(t *testing.T) {
 	// On a release build the flag changes nothing.
 	e = newTestEnv(t)
 	res = Run(e.deps, Request{AllowDevBuild: true})
-	wantCode(t, res, codes.OK)
-	if _, ok := res.Fields["dev_build"]; ok || res.Detail != "" {
+	wantCode(t, res, codes.Installed)
+	if _, ok := res.Fields["dev_build"]; ok || strings.Contains(res.Detail, DevBuildWarning) {
 		t.Errorf("release build with the flag: %v, %q", res.Fields, res.Detail)
 	}
 	// A failure keeps the warning before its reason.
@@ -166,7 +163,7 @@ func TestPrepareResumes(t *testing.T) {
 
 	e.priv.FailWrite(root+"/device.json", nil, false)
 	res = Run(e.deps, Request{})
-	wantCode(t, res, codes.OK)
+	wantCode(t, res, codes.Installed)
 	wantPrepared(t, e, "1.2.3")
 	// wg.key was kept as it was, not written again.
 	n := 0
@@ -185,7 +182,7 @@ func TestPrepareReplacesOtherKey(t *testing.T) {
 	e := newTestEnv(t)
 	must(t, e.priv.MkdirAll(root, 0o755))
 	must(t, e.priv.WriteFileAtomic(root+"/wg.key", []byte("old key\n"), 0o600))
-	wantCode(t, Run(e.deps, Request{}), codes.OK)
+	wantCode(t, Run(e.deps, Request{}), codes.Installed)
 	wantPrepared(t, e, "1.2.3")
 	w := e.priv.Writes()
 	last := ""
@@ -204,15 +201,14 @@ func TestPrepareReplacesOtherKey(t *testing.T) {
 func TestReinstall(t *testing.T) {
 	e := newTestEnv(t)
 	e.deps.Version = "1.0.0"
-	wantCode(t, Run(e.deps, Request{}), codes.OK)
-	must(t, e.svc.Start()) // 1.13 starts it
+	wantCode(t, Run(e.deps, Request{}), codes.Installed)
 
 	for i, v := range []string{"1.1.0", "1.2.0"} {
 		e.svc = fake.NewInstalledService(true)
 		e.deps.Service = e.svc
 		e.deps.Version = v
 		res := Run(e.deps, Request{})
-		wantCode(t, res, codes.OK)
+		wantCode(t, res, codes.Installed)
 		wantCalls(t, e.svc, "Status", "Stop", "Start")
 		if st, _ := e.svc.Status(); st != port.ServiceRunning {
 			t.Errorf("%s: service %s", v, st)
@@ -224,27 +220,52 @@ func TestReinstall(t *testing.T) {
 		}
 	}
 
-	// A stopped daemon stays stopped.
+	// A stopped daemon is not stopped again; finish starts it.
 	e.svc = fake.NewInstalledService(false)
 	e.deps.Service = e.svc
 	e.deps.Version = "1.3.0"
-	wantCode(t, Run(e.deps, Request{}), codes.OK)
-	wantCalls(t, e.svc, "Status")
+	wantCode(t, Run(e.deps, Request{}), codes.Installed)
+	wantCalls(t, e.svc, "Status", "Start")
 
-	// The same version again keeps versions/ as it is.
+	// The same version again still trims: current and, since current was
+	// already 1.3.0, the highest other version.
 	e.svc = fake.NewInstalledService(false)
 	e.deps.Service = e.svc
 	must(t, e.priv.MkdirAll(root+"/versions/0.9.0", 0o755))
-	wantCode(t, Run(e.deps, Request{}), codes.OK)
-	if got := e.versions(); !slices.Equal(got, []string{"0.9.0", "1.2.0", "1.3.0"}) {
+	must(t, e.priv.MkdirAll(root+"/versions/1.2.5", 0o755))
+	wantCode(t, Run(e.deps, Request{}), codes.Installed)
+	if got := e.versions(); !slices.Equal(got, []string{"1.2.5", "1.3.0"}) {
 		t.Errorf("same version: versions %q", got)
 	}
 }
 
-// A failure after the daemon was stopped starts it again.
+// R7: a run that switched current and then failed leaves current as the
+// version before it unknown; the run that completes trims versions/ to
+// current and the highest other version.
+func TestResumeTrimsVersions(t *testing.T) {
+	e := newTestEnv(t)
+	e.deps.Version = "1.0.0"
+	wantCode(t, Run(e.deps, Request{}), codes.Installed)
+	e.deps.Version = "1.1.0"
+	wantCode(t, Run(e.deps, Request{}), codes.Installed)
+	e.deps.Version = "1.2.0"
+	e.priv.FailWrite(root+"/device.json", errors.New("disk full"), false)
+	wantCode(t, Run(e.deps, Request{}), codes.InternalError)
+	if target, _ := e.priv.Readlink(root + "/current"); target != "versions/1.2.0" {
+		t.Fatalf("current -> %q", target)
+	}
+	e.priv.FailWrite(root+"/device.json", nil, false)
+	wantCode(t, Run(e.deps, Request{}), codes.Installed)
+	if got := e.versions(); !slices.Equal(got, []string{"1.1.0", "1.2.0"}) {
+		t.Errorf("versions %q", got)
+	}
+}
+
+// A failure after the daemon was stopped and before current is switched
+// starts it again.
 func TestPrepareFailureRestartsDaemon(t *testing.T) {
 	e := newTestEnv(t)
-	wantCode(t, Run(e.deps, Request{}), codes.OK)
+	wantCode(t, Run(e.deps, Request{}), codes.Installed)
 	e.svc = fake.NewInstalledService(true)
 	e.deps.Service = e.svc
 	e.deps.Version = "2.0.0"
@@ -257,6 +278,36 @@ func TestPrepareFailureRestartsDaemon(t *testing.T) {
 	}
 	if target, _ := e.priv.Readlink(root + "/current"); target != "versions/1.2.3" {
 		t.Errorf("current switched to %q despite the failure", target)
+	}
+}
+
+// R7: a failure after current was switched leaves the daemon stopped, since
+// current, wg.key and the state files may not belong together, and says to
+// run install again.
+func TestPrepareFailureAfterSwitchKeepsDaemonStopped(t *testing.T) {
+	for _, failing := range []string{"/wg.key", "/device.json"} {
+		e := newTestEnv(t)
+		wantCode(t, Run(e.deps, Request{}), codes.Installed)
+		must(t, e.priv.WriteFileAtomic(root+"/wg.key", []byte("old key\n"), 0o600)) // forces a rewrite
+		e.svc = fake.NewInstalledService(true)
+		e.deps.Service = e.svc
+		e.deps.Version = "2.0.0"
+		e.priv.FailWrite(root+failing, errors.New("disk full"), false)
+		res := Run(e.deps, Request{})
+		wantCode(t, res, codes.InternalError)
+		wantCalls(t, e.svc, "Status", "Stop")
+		if st, _ := e.svc.Status(); st != port.ServiceStopped {
+			t.Errorf("%s: service %s", failing, st)
+		}
+		if !strings.Contains(res.Detail, "incomplete") || !strings.Contains(res.Detail, "run install again") || strings.Contains(res.Detail, "started again") {
+			t.Errorf("%s: detail %q", failing, res.Detail)
+		}
+		// Running it again completes it and starts the daemon.
+		e.priv.FailWrite(root+failing, nil, false)
+		e.svc = fake.NewInstalledService(false)
+		e.deps.Service = e.svc
+		wantCode(t, Run(e.deps, Request{}), codes.Installed)
+		wantPrepared(t, e, "2.0.0")
 	}
 }
 
@@ -294,7 +345,7 @@ func TestPrepareLockHeld(t *testing.T) {
 		t.Errorf("wg.key: %v", err)
 	}
 	release()
-	wantCode(t, Run(e.deps, Request{}), codes.OK)
+	wantCode(t, Run(e.deps, Request{}), codes.Installed)
 }
 
 // The record is checked again under the lock: a release verified meanwhile
@@ -306,7 +357,10 @@ func TestPrepareRechecksVersionUnderLock(t *testing.T) {
 		t.Fatal(res.Detail)
 	}
 	e.highest("5.0.0")
-	wantCode(t, prepare(e.deps, p), codes.InstallDowngradeRejected)
+	wantCode(t, prepare(e.deps, p, func(port.ServiceStatus) Result {
+		t.Fatal("prepare went on")
+		return Result{}
+	}), codes.InstallDowngradeRejected)
 	wantCalls(t, e.svc)
 }
 

@@ -3,6 +3,7 @@ package install
 import (
 	"os"
 	"path"
+	"time"
 
 	"github.com/blue126/remotecc-client/internal/core/codes"
 	"github.com/blue126/remotecc-client/internal/core/paths"
@@ -70,5 +71,20 @@ func systemDeps(version string) (Deps, *Result) {
 		Service:    svc,
 		Lock:       darwin.NewInstanceLock(lock.Path),
 		Executable: exe,
+		Control:    darwin.NewControlDialer(paths.ControlEndpoint()),
+		Procs:      run,
+		Clock:      systemClock{},
 	}, nil
 }
+
+// systemClock is the port.Clock of package time.
+type systemClock struct{}
+
+func (systemClock) Now() time.Time { return time.Now() }
+
+func (systemClock) NewTimer(d time.Duration) port.Timer { return systemTimer{time.NewTimer(d)} }
+
+type systemTimer struct{ t *time.Timer }
+
+func (t systemTimer) C() <-chan time.Time { return t.t.C }
+func (t systemTimer) Stop() bool          { return t.t.Stop() }

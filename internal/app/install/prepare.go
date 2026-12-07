@@ -10,6 +10,7 @@ import (
 	"github.com/blue126/remotecc-client/internal/core/codes"
 	"github.com/blue126/remotecc-client/internal/core/paths"
 	"github.com/blue126/remotecc-client/internal/core/state"
+	"github.com/blue126/remotecc-client/internal/core/update"
 	"github.com/blue126/remotecc-client/internal/port"
 )
 
@@ -58,11 +59,16 @@ func layoutOf(roots paths.Roots, version string) (layout, error) {
 //  5. The LaunchDaemon is registered when it is not yet; versions/ is
 //     trimmed to the current and the previous version; a daemon that was
 //     running is started again. A first install does not start it.
+//  6. Still under the lock, then continues with the state of the service
+//     before this run (see finish).
 //
-// Running it again with the same bundle after an interruption completes
-// the preparation: every step is idempotent, and wg.key, device.json and
-// state.json then belong together.
-func prepare(deps Deps, p *plan) Result {
+// A failure before current is switched starts a daemon that was running
+// again. A failure after it leaves the daemon stopped: current, wg.key and
+// the state files may then not belong together, and the result says to run
+// install again. Running it again with the same bundle after an
+// interruption completes the preparation: every step is idempotent, and
+// wg.key, device.json and state.json then belong together.
+func prepare(deps Deps, p *plan, then func(prior port.ServiceStatus) Result) Result {
 	fail := func(code codes.Code, d string) Result { return *p.fail(code, d) }
 	l, err := layoutOf(deps.Roots, deps.Version)
 	if err != nil {
@@ -110,8 +116,9 @@ func prepare(deps Deps, p *plan) Result {
 			return fail(codes.InternalError, "cannot stop the running daemon: "+err.Error())
 		}
 	}
-	// restore starts a daemon that was running again after a failure, so
-	// that a failed reinstall does not leave the machine without one.
+	// restore starts a daemon that was running again after a failure
+	// before current is switched, so that a failed reinstall does not leave
+	// the machine without one.
 	restore := func(d string) Result {
 		if running {
 			if err := deps.Service.Start(); err != nil {
@@ -141,33 +148,70 @@ func prepare(deps Deps, p *plan) Result {
 	if err := deps.PrivFS.SymlinkAtomic(l.currentTarget, l.current); err != nil {
 		return restore("cannot switch current to " + l.currentTarget + ": " + err.Error())
 	}
+	// incomplete is a failure after current was switched: the daemon is not
+	// started again, since current, wg.key and the state files may not
+	// belong together until install runs again.
+	incomplete := func(d string) Result {
+		d += "; the installation is incomplete: run install again with the same device bundle"
+		if running {
+			d += "; the daemon was stopped and stays stopped until then"
+		}
+		return fail(codes.InternalError, d)
+	}
 	if err := writeKey(deps.PrivFS, l.files.WGKey, p.bundle.Root.WGKeyFile.Reveal()); err != nil {
-		return restore("cannot write wg.key: " + err.Error())
+		return incomplete("cannot write wg.key: " + err.Error())
 	}
 	if err := prepared.Commit(); err != nil {
 		if errors.Is(err, state.ErrSuperseded) || errors.Is(err, state.ErrNewerSchema) {
 			res := p.stateFailure(err)
-			return restore(res.Detail)
+			return incomplete(res.Detail)
 		}
-		return restore("cannot write the state files: " + err.Error())
+		return incomplete("cannot write the state files: " + err.Error())
 	}
 	if status == port.ServiceNotInstalled {
 		if err := deps.Service.Install(); err != nil {
-			return restore("cannot register the daemon service: " + err.Error())
+			return incomplete("cannot register the daemon service: " + err.Error())
 		}
 	}
-	if previous != deps.Version {
-		p.warnings = append(p.warnings, trimVersions(deps.PrivFS, l.versions, deps.Version, previous)...)
-	}
+	keep := previousToKeep(deps.PrivFS, l.versions, deps.Version, previous)
+	p.warnings = append(p.warnings, trimVersions(deps.PrivFS, l.versions, deps.Version, keep)...)
 	if running {
 		if err := deps.Service.Start(); err != nil {
 			return fail(codes.InternalError, "the install directory is prepared, but the daemon could not be started again: "+err.Error())
 		}
 	}
-	fields := p.fields
-	fields["stage"] = StagePrepared
-	fields["version"] = deps.Version
-	return Result{Code: codes.OK, Fields: fields, Detail: p.detail("")}
+	p.fields["version"] = deps.Version
+	return then(status)
+}
+
+// previousToKeep is the version that versions/ keeps beside current: the
+// one current pointed to before this run, or, when that is current itself
+// or unknown, the highest other version directory by semver. It is "" when
+// there is none.
+func previousToKeep(privFS port.PrivFS, versions, current, previous string) string {
+	if previous != "" && previous != current {
+		return previous
+	}
+	entries, err := privFS.ReadDir(versions)
+	if err != nil {
+		return ""
+	}
+	best := ""
+	for _, e := range entries {
+		name := e.Name()
+		if name == current || !e.IsDir() {
+			continue
+		}
+		if _, err := update.ParseVersion(name); err != nil {
+			continue
+		}
+		if best == "" {
+			best = name
+		} else if c, err := update.CompareVersions(name, best); err == nil && c > 0 {
+			best = name
+		}
+	}
+	return best
 }
 
 // stateFailure is the result of a failed PrepareInstall or Commit.

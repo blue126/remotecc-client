@@ -84,7 +84,7 @@ func TestUserFlag(t *testing.T) {
 	e := newTestEnv(t)
 	e.env.UserErr = errors.New("no SUDO_UID")
 	res := Run(e.deps, Request{User: "alice"})
-	wantCode(t, res, codes.OK)
+	wantCode(t, res, codes.Installed)
 	wantFields(t, res, map[string]any{"user": "alice"})
 	if len(e.userFSFor) != 1 || e.userFSFor[0] != alice {
 		t.Errorf("UserFS made for %+v", e.userFSFor)
@@ -94,7 +94,7 @@ func TestUserFlag(t *testing.T) {
 	e.env.User = port.Identity{Kind: port.IdentityUID, Value: "502"}
 	must(t, e.home.Chown(home, 501, 20))
 	res = Run(e.deps, Request{User: "501"})
-	wantCode(t, res, codes.OK)
+	wantCode(t, res, codes.Installed)
 	wantFields(t, res, map[string]any{"user": "alice"})
 }
 
@@ -159,7 +159,7 @@ func TestExplicitPath(t *testing.T) {
 	listed := false
 	e.ufs.afterRead = func(string) {}
 	res := Run(e.deps, Request{BundlePath: other})
-	wantCode(t, res, codes.OK)
+	wantCode(t, res, codes.Installed)
 	wantFields(t, res, map[string]any{"bundle": "device-bundle (3).zip"})
 	for p := range e.ufs.reads {
 		if strings.HasPrefix(p, downloads) {
@@ -231,14 +231,14 @@ func TestBundleSuperseded(t *testing.T) {
 
 	e = newTestEnv(t)
 	e.raise(issuedAt)
-	wantCode(t, Run(e.deps, Request{}), codes.OK)
+	wantCode(t, Run(e.deps, Request{}), codes.Installed)
 
 	// The record of another device does not count.
 	e = newTestEnv(t)
 	must(t, e.priv.MkdirAll(root, 0o755))
 	must(t, e.priv.WriteFileAtomic(root+"/antirollback.json",
 		[]byte(`{"schema_version":1,"highest_release":"","rejected_releases":[],"issued_at":{"other":"2030-01-01T00:00:00Z"}}`), 0o600))
-	wantCode(t, Run(e.deps, Request{}), codes.OK)
+	wantCode(t, Run(e.deps, Request{}), codes.Installed)
 }
 
 // R3: lower than the highest verified release, development builds too.
@@ -249,7 +249,7 @@ func TestDowngradeRejected(t *testing.T) {
 
 	e = newTestEnv(t)
 	e.highest("1.2.3-rc.1")
-	wantCode(t, Run(e.deps, Request{}), codes.OK)
+	wantCode(t, Run(e.deps, Request{}), codes.Installed)
 
 	e = newTestEnv(t)
 	e.deps.Version = buildinfo.DevVersion
@@ -328,6 +328,7 @@ func TestStatePathUnsafe(t *testing.T) {
 			must(t, e.home.MkdirAll(ws+"/remotecc/"+deviceID, 0o700))
 			must(t, e.home.Chown(ws, 501, 20))
 			must(t, e.home.Chown(ws+"/remotecc", 501, 20))
+			must(t, e.home.Chown(ws+"/remotecc/"+deviceID, 0, 0))
 		},
 		"state directory is a file": func(e *testEnv) {
 			must(t, e.home.MkdirAll(ws+"/remotecc", 0o700))
@@ -355,7 +356,7 @@ func TestStatePathUnsafe(t *testing.T) {
 	for _, d := range []string{ws, ws + "/remotecc", ws + "/remotecc/" + deviceID} {
 		must(t, e.home.Chown(d, 501, 20))
 	}
-	wantCode(t, Run(e.deps, Request{}), codes.OK)
+	wantCode(t, Run(e.deps, Request{}), codes.Installed)
 }
 
 // The checks run in their order: the first failure decides.
@@ -384,13 +385,14 @@ func TestValidationOrder(t *testing.T) {
 }
 
 // install has no port that changes the network: validation cannot touch
-// interfaces or routes, and preparation does not either.
+// interfaces or routes, and preparation does not either. It reaches the
+// daemon only to read its status (Story 1.13), never to change the tunnel.
 func TestInstallHasNoNetworkPort(t *testing.T) {
 	typ := reflect.TypeFor[Deps]()
 	for i := range typ.NumField() {
 		f := typ.Field(i)
 		for _, forbidden := range []reflect.Type{
-			reflect.TypeFor[port.NetConfig](), reflect.TypeFor[port.NetEvents](), reflect.TypeFor[port.ControlDialer](),
+			reflect.TypeFor[port.NetConfig](), reflect.TypeFor[port.NetEvents](),
 		} {
 			if f.Type == forbidden {
 				t.Errorf("Deps.%s is a %s", f.Name, forbidden)

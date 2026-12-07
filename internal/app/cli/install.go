@@ -46,7 +46,8 @@ func parseInstall(args []string) (install.Request, string) {
 		case a == "--allow-dev-build":
 			req.AllowDevBuild = true
 		case a == "--user":
-			if i+1 >= len(args) {
+			// An option in its place is a forgotten name, not an account.
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
 				return req, "--user needs an account name"
 			}
 			i++

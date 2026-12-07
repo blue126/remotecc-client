@@ -1,0 +1,428 @@
+package install
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/blue126/remotecc-client/internal/core/codes"
+	"github.com/blue126/remotecc-client/internal/core/control"
+	"github.com/blue126/remotecc-client/internal/port"
+	"github.com/blue126/remotecc-client/internal/port/fake"
+)
+
+const (
+	stateDir       = home + "/EmployeeWorkspace/remotecc/" + deviceID
+	sshDir         = home + "/.ssh"
+	sshConfig      = sshDir + "/config"
+	installLogPath = root + "/logs/install.log"
+	block          = "# BEGIN remotecc (managed, do not edit)\nInclude \"" + stateDir + "/ssh_config\"\n# END remotecc\n"
+)
+
+// bundleSecrets are the secret files of ok-base, as bytes that must never
+// leave install: client-key and wg.key.
+func bundleSecrets(t *testing.T) map[string][]byte {
+	t.Helper()
+	b, err := VerifyBundle(readVector(t, "ok-base"))
+	must(t, err)
+	return map[string][]byte{"client-key": b.Employee.SSHKeyFile.Reveal(), "wg.key": b.Root.WGKeyFile.Reveal()}
+}
+
+// wantNoSecrets checks that neither the result nor install.log holds a line
+// of a secret file, nor the device bundle itself.
+func wantNoSecrets(t *testing.T, e *testEnv, res Result) {
+	t.Helper()
+	fields, err := json.Marshal(res.Fields)
+	must(t, err)
+	log, _ := e.priv.ReadFile(installLogPath)
+	zipData, _ := readVector(t, "ok-base")
+	for where, text := range map[string]string{"fields": string(fields), "detail": res.Detail, "install.log": string(log)} {
+		for name, secret := range bundleSecrets(t) {
+			for _, line := range strings.Split(string(secret), "\n") {
+				if len(line) >= 16 && strings.Contains(text, line) {
+					t.Errorf("%s holds a line of %s", where, name)
+				}
+			}
+		}
+		if strings.Contains(text, string(zipData[:64])) {
+			t.Errorf("%s holds the device bundle", where)
+		}
+	}
+}
+
+func (e *testEnv) readHome(p string) string {
+	e.t.Helper()
+	data, err := e.home.ReadFile(p)
+	if err != nil {
+		e.t.Fatalf("%s: %v", p, err)
+	}
+	return string(data)
+}
+
+// wantInstalledFields checks the fields of a result past the switch-over.
+func wantInstalledFields(t *testing.T, res Result, verify codes.Code) {
+	t.Helper()
+	wantFields(t, res, map[string]any{
+		"registered_user": "alice", "device_id": deviceID, "vm_hostname": "oci-hub-demo",
+		"desktop_url": "https://192.0.2.10:8443/", "version": "1.2.3", "verify": verify,
+	})
+}
+
+// R5, R13, R2: a first install writes the files of the employee through
+// UserFS, starts the daemon, verifies as the employee and reports INSTALLED.
+func TestInstalled(t *testing.T) {
+	e := newTestEnv(t)
+	res := Run(e.deps, Request{})
+	wantCode(t, res, codes.Installed)
+	wantInstalledFields(t, res, codes.ConnectionVerified)
+	if !strings.Contains(res.Detail, "alice") || !strings.Contains(res.Detail, "登录项与扩展") {
+		t.Errorf("detail %q", res.Detail)
+	}
+	wantCalls(t, e.svc, "Status", "Install", "Start")
+
+	// The employee state directory and its files: modes and owner.
+	for p, mode := range map[string]fs.FileMode{
+		stateDir: fs.ModeDir | 0o700, stateDir + "/client-key": 0o600, stateDir + "/known_hosts": 0o600, stateDir + "/ssh_config": 0o600,
+	} {
+		st, err := e.home.Inspect(p)
+		if err != nil || st.Mode != mode || st.UID != alice.UID || st.Links != 1 {
+			t.Errorf("%s: %+v, %v", p, st, err)
+		}
+	}
+	secrets := bundleSecrets(t)
+	if e.readHome(stateDir+"/client-key") != string(secrets["client-key"]) {
+		t.Error("client-key is not that of the bundle")
+	}
+	if !strings.HasPrefix(e.readHome(stateDir+"/known_hosts"), "192.0.2.10 ssh-ed25519 ") {
+		t.Error("known_hosts is not that of the bundle")
+	}
+	// Every write to the employee went through UserFS, none through PrivFS.
+	for _, p := range []string{stateDir + "/client-key", stateDir + "/known_hosts", stateDir + "/ssh_config", sshConfig} {
+		if !slices.Contains(e.ufs.writes, "WriteFileAtomic "+p) {
+			t.Errorf("%s not written through UserFS: %q", p, e.ufs.writes)
+		}
+	}
+	for _, w := range e.priv.Writes() {
+		if strings.HasPrefix(w.Path, home) {
+			t.Errorf("PrivFS %s %s", w.Op, w.Path)
+		}
+	}
+
+	// ~/.ssh did not exist: made 0700, config 0600 with only the block.
+	if st, err := e.home.Inspect(sshDir); err != nil || st.Mode != fs.ModeDir|0o700 || st.UID != alice.UID {
+		t.Errorf("~/.ssh %+v, %v", st, err)
+	}
+	if st, err := e.home.Inspect(sshConfig); err != nil || st.Mode != 0o600 {
+		t.Errorf("~/.ssh/config %+v, %v", st, err)
+	}
+	if got := e.readHome(sshConfig); got != block {
+		t.Errorf("~/.ssh/config %q", got)
+	}
+
+	// verify ran once, as alice, without the environment of install.
+	if len(e.procs.Calls) != 1 {
+		t.Fatalf("calls %+v", e.procs.Calls)
+	}
+	c := e.procs.Calls[0]
+	if c.Path != root+"/current/remotecc" || !slices.Equal(c.Args, []string{"verify"}) || c.InheritEnv ||
+		c.Cred == nil || *c.Cred != (port.Cred{UID: 501, GID: 20}) {
+		t.Errorf("verify %+v cred %+v", c, c.Cred)
+	}
+	if !slices.Contains(c.Env, "HOME="+home) {
+		t.Errorf("verify env %q", c.Env)
+	}
+	if e.daemon.count() != 1 {
+		t.Errorf("%d status queries", e.daemon.count())
+	}
+
+	// install.log, through PrivFS, 0600.
+	if info, err := e.priv.Lstat(installLogPath); err != nil || info.Mode() != 0o600 {
+		t.Errorf("install.log %v, %v", info, err)
+	}
+	if log := e.read(installLogPath); !strings.Contains(log, "result INSTALLED") || !strings.Contains(log, "2026-12-07T09:00:00Z") {
+		t.Errorf("install.log %q", log)
+	}
+	wantNoSecrets(t, e, res)
+}
+
+// R5: the ssh_config of the device equals the golden file of core/sshconfig
+// with the host of ok-base.
+func TestDeviceSSHConfigGolden(t *testing.T) {
+	golden, err := os.ReadFile("../../core/sshconfig/testdata/ssh_config.golden")
+	must(t, err)
+	want := strings.Replace(string(golden), "Host oci-hub-alice alice-vm\n", "Host oci-hub-demo demo-vm\n", 1)
+	e := newTestEnv(t)
+	wantCode(t, Run(e.deps, Request{}), codes.Installed)
+	if got := e.readHome(stateDir + "/ssh_config"); got != want {
+		t.Errorf("ssh_config:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// R6: an existing ~/.ssh/config keeps its content after the block, and its
+// mode; a second install does not add the block again.
+func TestSSHConfigPrepended(t *testing.T) {
+	e := newTestEnv(t)
+	old := "Host work\n  User me\n# trailing, no newline"
+	must(t, e.home.MkdirAll(sshDir, 0o700))
+	must(t, e.home.WriteFileAtomic(sshConfig, []byte(old), 0o644))
+	res := Run(e.deps, Request{})
+	wantCode(t, res, codes.Installed)
+	if got := e.readHome(sshConfig); got != block+old {
+		t.Errorf("~/.ssh/config %q", got)
+	}
+	if st, _ := e.home.Inspect(sshConfig); st.Mode != 0o644 {
+		t.Errorf("mode %v", st.Mode)
+	}
+
+	// Again, with the daemon running: no second block, no write.
+	e.ufs.writes = nil
+	e.svc = fake.NewInstalledService(true)
+	e.deps.Service = e.svc
+	wantCode(t, Run(e.deps, Request{}), codes.Installed)
+	if got := e.readHome(sshConfig); got != block+old {
+		t.Errorf("second install: %q", got)
+	}
+	if slices.Contains(e.ufs.writes, "WriteFileAtomic "+sshConfig) {
+		t.Errorf("rewritten: %q", e.ufs.writes)
+	}
+	wantCalls(t, e.svc, "Status", "Stop", "Start")
+}
+
+// R6: a failed write leaves ~/.ssh/config as it was; the rest completes.
+func TestSSHConfigWriteFailed(t *testing.T) {
+	e := newTestEnv(t)
+	must(t, e.home.MkdirAll(sshDir, 0o700))
+	must(t, e.home.WriteFileAtomic(sshConfig, []byte("Host a\n"), 0o600))
+	e.ufs.failWrite[sshConfig] = errors.New("rename: no space left on device")
+	res := Run(e.deps, Request{})
+	wantCode(t, res, codes.SSHConfigWriteFailed)
+	wantInstalledFields(t, res, codes.ConnectionVerified)
+	wantFields(t, res, map[string]any{"ssh_config": codes.SSHConfigWriteFailed})
+	if got := e.readHome(sshConfig); got != "Host a\n" {
+		t.Errorf("~/.ssh/config %q", got)
+	}
+	wantCalls(t, e.svc, "Status", "Install", "Start")
+	if len(e.procs.Calls) != 1 {
+		t.Error("verify did not run")
+	}
+	wantNoSecrets(t, e, res)
+}
+
+// R6: a link, a file with two links, or a FIFO is not touched; nothing in
+// ~/.ssh changes, and the rest completes.
+func TestSSHConfigUnsafe(t *testing.T) {
+	for name, shape := range map[string]func(e *testEnv){
+		"symbolic link": func(e *testEnv) {
+			must(t, e.home.WriteFileAtomic(sshDir+"/real", []byte("Host r\n"), 0o600))
+			must(t, e.home.Symlink(sshDir+"/real", sshConfig))
+		},
+		"two links": func(e *testEnv) {
+			must(t, e.home.WriteFileAtomic(sshConfig, []byte("Host h\n"), 0o600))
+			must(t, e.home.Hardlink(sshConfig, sshDir+"/other"))
+		},
+		"fifo": func(e *testEnv) {
+			must(t, e.home.Mknod(sshConfig, fs.ModeNamedPipe|0o600))
+			must(t, e.home.Chown(sshConfig, 501, 20))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newTestEnv(t)
+			must(t, e.home.MkdirAll(sshDir, 0o700))
+			shape(e)
+			before := e.snapshot(sshDir)
+			res := Run(e.deps, Request{})
+			wantCode(t, res, codes.SSHConfigUnsafe)
+			wantInstalledFields(t, res, codes.ConnectionVerified)
+			if after := e.snapshot(sshDir); !slices.Equal(before, after) {
+				t.Errorf("~/.ssh changed:\n%q\n%q", before, after)
+			}
+			for _, w := range e.ufs.writes {
+				if strings.HasPrefix(strings.SplitN(w, " ", 2)[1], sshDir) {
+					t.Errorf("wrote %s", w)
+				}
+			}
+			wantCalls(t, e.svc, "Status", "Install", "Start")
+			if !strings.Contains(res.Detail, "Include") {
+				t.Errorf("detail %q", res.Detail)
+			}
+		})
+	}
+}
+
+// snapshot lists dir with the mode, links and content of each entry.
+func (e *testEnv) snapshot(dir string) []string {
+	e.t.Helper()
+	entries, err := e.home.ReadDir(dir)
+	must(e.t, err)
+	var out []string
+	for _, x := range entries {
+		p := dir + "/" + x.Name()
+		line := p + " " + x.Type().String()
+		if st, err := e.home.Inspect(p); err == nil {
+			line += " " + st.Mode.String() + " " + string(rune('0'+st.Links))
+		}
+		if x.Type().IsRegular() {
+			data, _ := e.home.ReadFile(p)
+			line += " " + string(data)
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+// startFails is a service whose Start fails.
+type startFails struct{ *fake.Service }
+
+func (s startFails) Start() error {
+	_ = s.Service.Start()
+	_ = s.Service.Stop()
+	return errors.New("launchctl: load failed")
+}
+
+// R7: on a first install a daemon that does not start, or a tunnel that is
+// not up within 120 s, removes the new service again.
+func TestFirstInstallRolledBack(t *testing.T) {
+	t.Run("start fails", func(t *testing.T) {
+		e := newTestEnv(t)
+		e.deps.Service = startFails{e.svc}
+		res := Run(e.deps, Request{})
+		wantCode(t, res, codes.InstallRolledBack)
+		wantCalls(t, e.svc, "Status", "Install", "Start", "Stop", "Status", "Uninstall")
+		if st, _ := e.svc.Status(); st != port.ServiceNotInstalled {
+			t.Errorf("service %s", st)
+		}
+		if len(e.procs.Calls) != 0 {
+			t.Error("verify ran")
+		}
+		wantNoSecrets(t, e, res)
+	})
+	t.Run("tunnel not up in time", func(t *testing.T) {
+		e := newTestEnv(t)
+		e.daemon.tunnel = func(int) control.TunnelState { return control.TunnelStateConnecting }
+		start := e.clock.Now()
+		stop := e.advanceWhileWaiting()
+		res := Run(e.deps, Request{})
+		stop()
+		wantCode(t, res, codes.InstallRolledBack)
+		if waited := e.clock.Now().Sub(start); waited < TunnelWait || waited > TunnelWait+2*statusInterval {
+			t.Errorf("waited %s", waited)
+		}
+		wantCalls(t, e.svc, "Status", "Install", "Start", "Status", "Stop", "Uninstall")
+		if st, _ := e.svc.Status(); st != port.ServiceNotInstalled {
+			t.Errorf("service %s", st)
+		}
+		if !strings.Contains(res.Detail, "connecting") {
+			t.Errorf("detail %q", res.Detail)
+		}
+		if log := e.read(installLogPath); !strings.Contains(log, "INSTALL_ROLLED_BACK") {
+			t.Errorf("install.log %q", log)
+		}
+	})
+	t.Run("tunnel comes up late", func(t *testing.T) {
+		e := newTestEnv(t)
+		e.daemon.tunnel = func(n int) control.TunnelState {
+			if n < 5 {
+				return control.TunnelStateConnecting
+			}
+			return control.TunnelStateUp
+		}
+		stop := e.advanceWhileWaiting()
+		res := Run(e.deps, Request{})
+		stop()
+		wantCode(t, res, codes.Installed)
+		if e.daemon.count() != 5 {
+			t.Errorf("%d queries", e.daemon.count())
+		}
+	})
+	t.Run("daemon not answering on a reinstall", func(t *testing.T) {
+		e := newTestEnv(t)
+		wantCode(t, Run(e.deps, Request{}), codes.Installed)
+		e.svc = fake.NewInstalledService(true)
+		e.deps.Service = e.svc
+		e.deps.Control = &fake.ControlDialer{}
+		stop := e.advanceWhileWaiting()
+		res := Run(e.deps, Request{})
+		stop()
+		// The service stays: launchd keeps trying, and install can be run
+		// again.
+		wantCode(t, res, codes.InstalledVerifyFailed)
+		wantInstalledFields(t, res, codes.DaemonNotRunning)
+		wantCalls(t, e.svc, "Status", "Stop", "Start")
+		if st, _ := e.svc.Status(); st != port.ServiceRunning {
+			t.Errorf("service %s", st)
+		}
+	})
+}
+
+// R13: the tunnel is up but verify fails: the new tunnel stays.
+func TestInstalledVerifyFailed(t *testing.T) {
+	e := newTestEnv(t)
+	e.procs.Handler = verifyAnswer(codes.TLSPinFailed)
+	res := Run(e.deps, Request{})
+	wantCode(t, res, codes.InstalledVerifyFailed)
+	wantInstalledFields(t, res, codes.TLSPinFailed)
+	if st, _ := e.svc.Status(); st != port.ServiceRunning {
+		t.Errorf("service %s", st)
+	}
+	if !strings.Contains(res.Detail, "TLS_PIN_FAILED") {
+		t.Errorf("detail %q", res.Detail)
+	}
+	wantNoSecrets(t, e, res)
+
+	// No result line at all.
+	e = newTestEnv(t)
+	e.procs.Handler = func(context.Context, port.Cmd) (port.Result, error) { return port.Result{ExitCode: 2}, nil }
+	res = Run(e.deps, Request{})
+	wantCode(t, res, codes.InstalledVerifyFailed)
+	wantFields(t, res, map[string]any{"verify": codes.InternalError})
+}
+
+// R13: the install directory is checked again at the end.
+func TestInstallPathCheckedAtEnd(t *testing.T) {
+	e := newTestEnv(t)
+	verified := verifyAnswer(codes.ConnectionVerified)
+	e.procs.Handler = func(ctx context.Context, c port.Cmd) (port.Result, error) {
+		must(t, e.priv.Chmod("/Library", 0o777)) // made unsafe meanwhile
+		return verified(ctx, c)
+	}
+	res := Run(e.deps, Request{})
+	wantCode(t, res, codes.InstallPathUnsafe)
+}
+
+// A state directory that exists with another mode is not used.
+func TestStateDirMode(t *testing.T) {
+	e := newTestEnv(t)
+	must(t, e.home.MkdirAll(stateDir, 0o755))
+	res := Run(e.deps, Request{})
+	wantCode(t, res, codes.StatePathUnsafe)
+	if _, err := e.home.Lstat(stateDir + "/client-key"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("client-key: %v", err)
+	}
+	// The daemon was not started.
+	wantCalls(t, e.svc, "Status", "Install")
+}
+
+// install.log keeps what was there and stays within its limit.
+func TestInstallLogAppends(t *testing.T) {
+	e := newTestEnv(t)
+	wantCode(t, Run(e.deps, Request{}), codes.Installed)
+	e.clock.Advance(time.Hour)
+	e.svc = fake.NewInstalledService(true)
+	e.deps.Service = e.svc
+	wantCode(t, Run(e.deps, Request{}), codes.Installed)
+	log := e.read(installLogPath)
+	if strings.Count(log, "result INSTALLED") != 2 || !strings.Contains(log, "2026-12-07T10:00:00Z") {
+		t.Errorf("install.log %q", log)
+	}
+	must(t, e.priv.WriteFileAtomic(installLogPath, []byte(strings.Repeat("x\n", maxInstallLog)), 0o600))
+	wantCode(t, Run(e.deps, Request{}), codes.Installed)
+	if log := e.read(installLogPath); len(log) > maxInstallLog || !strings.Contains(log, "result INSTALLED") || !strings.HasPrefix(log, "x\n") {
+		t.Errorf("install.log of %d bytes", len(log))
+	}
+}

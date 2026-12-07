@@ -93,6 +93,53 @@ func TestUserFSOwner(t *testing.T) {
 	}
 }
 
+func TestUserFSInspect(t *testing.T) {
+	f := NewUserFS()
+	_ = f.MkdirAll("/Users/a", 0o755)
+	f.CreateAs(501, 20)
+	if err := f.WriteFileAtomic("/Users/a/f", []byte("abc"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	st, err := f.Inspect("/Users/a/f")
+	if err != nil || st.Mode != 0o640 || st.UID != 501 || st.GID != 20 || st.Links != 1 || st.Size != 3 {
+		t.Errorf("file %+v, %v", st, err)
+	}
+	if st, err := f.Inspect("/Users/a"); err != nil || st.UID != 0 || !st.Mode.IsDir() {
+		t.Errorf("directory made before CreateAs %+v, %v", st, err)
+	}
+	if err := f.Hardlink("/Users/a/f", "/Users/a/g"); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"/Users/a/f", "/Users/a/g"} {
+		if st, err := f.Inspect(p); err != nil || st.Links != 2 {
+			t.Errorf("%s after Hardlink %+v, %v", p, st, err)
+		}
+	}
+	// Replacing one name leaves the other with a single link.
+	if err := f.WriteFileAtomic("/Users/a/g", []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := f.Inspect("/Users/a/f"); st.Links != 1 {
+		t.Errorf("after replacing the other name: %d links", st.Links)
+	}
+	if err := f.Mknod("/Users/a/p", fs.ModeNamedPipe|0o644); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := f.Inspect("/Users/a/p"); err != nil || st.Mode.Type() != fs.ModeNamedPipe {
+		t.Errorf("fifo %+v, %v", st, err)
+	}
+	_ = f.Symlink("/Users/a/f", "/Users/a/l")
+	if _, err := f.Inspect("/Users/a/l"); !errors.Is(err, port.ErrSymlink) {
+		t.Errorf("link: %v", err)
+	}
+	if _, err := f.Inspect("/Users/a/missing"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("missing: %v", err)
+	}
+	if err := f.Hardlink("/Users/a", "/Users/b"); err == nil {
+		t.Error("hard link to a directory")
+	}
+}
+
 func TestEnvLookupUser(t *testing.T) {
 	e := &Env{Users: []port.User{{Name: "alice", UID: 501, GID: 20, Home: "/Users/alice"}}}
 	for _, key := range []string{"alice", "501"} {

@@ -44,6 +44,7 @@ func TestParseInstall(t *testing.T) {
 	for _, args := range [][]string{
 		{"--user"},
 		{"--user", ""},
+		{"--user", "--allow-dev-build"},
 		{"--user="},
 		{"--user", "a", "--user", "b"},
 		{"--user=a", "--user", "b"},
@@ -62,17 +63,22 @@ func TestInstallCommand(t *testing.T) {
 	var got []install.Request
 	deps := Deps{Install: func(req install.Request) install.Result {
 		got = append(got, req)
-		return install.Result{Code: codes.OK, Fields: map[string]any{"stage": install.StagePrepared, "user": "alice", "dev_build": true}, Detail: install.DevBuildWarning}
+		return install.Result{Code: codes.Installed, Fields: map[string]any{
+			"registered_user": "alice", "device_id": "demo", "vm_hostname": "oci-hub-demo", "desktop_url": "https://192.0.2.10:8443/",
+			"version": "1.2.3", "verify": codes.ConnectionVerified, "dev_build": true,
+		}, Detail: install.DevBuildWarning + "\n" + install.LoginItemsReminder}
 	}}
 	stdout, stderr, exit := runCLI(Commands(), deps, "install", "/d/device-bundle.zip", "--user", "alice", "--allow-dev-build")
 	if exit != 0 || len(got) != 1 || got[0].BundlePath != "/d/device-bundle.zip" || got[0].User != "alice" || !got[0].AllowDevBuild {
 		t.Fatalf("exit %d, requests %+v", exit, got)
 	}
 	var line map[string]any
-	if err := json.Unmarshal([]byte(stdout), &line); err != nil || line["code"] != "OK" || line["stage"] != "prepared" || line["dev_build"] != true {
+	if err := json.Unmarshal([]byte(stdout), &line); err != nil || line["code"] != "INSTALLED" || line["registered_user"] != "alice" ||
+		line["verify"] != "CONNECTION_VERIFIED" || line["vm_hostname"] != "oci-hub-demo" || line["desktop_url"] != "https://192.0.2.10:8443/" ||
+		line["device_id"] != "demo" || line["version"] != "1.2.3" || line["dev_build"] != true {
 		t.Errorf("stdout %s", stdout)
 	}
-	if !strings.Contains(stderr, install.DevBuildWarning) {
+	if !strings.Contains(stderr, install.DevBuildWarning) || !strings.Contains(stderr, install.LoginItemsReminder) {
 		t.Errorf("stderr %q", stderr)
 	}
 

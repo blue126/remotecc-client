@@ -103,6 +103,23 @@ func daemonLog(goos string, roots Roots) (File, error) {
 	return f, nil
 }
 
+// InstallLog returns the log file of install below roots, or ErrRoots. It
+// is logs/install.log in the data root, beside DaemonLog.
+func InstallLog(roots Roots) (File, error) { return installLog(runtime.GOOS, roots) }
+
+func installLog(goos string, roots Roots) (File, error) {
+	f, err := daemonLog(goos, roots)
+	if err != nil {
+		return File{}, err
+	}
+	if goos == "windows" {
+		f.Path = strings.TrimSuffix(f.Path, `daemon.log`) + `install.log`
+	} else {
+		f.Path = path.Join(path.Dir(f.Path), "install.log")
+	}
+	return f, nil
+}
+
 // ServiceLabel is the name the daemon is registered under with the system
 // service manager: the label of the LaunchDaemon on macOS.
 const ServiceLabel = "com.github.blue126.remotecc"

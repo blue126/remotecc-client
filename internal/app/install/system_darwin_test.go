@@ -38,6 +38,15 @@ func TestSystemDeps(t *testing.T) {
 	if _, ok := deps.PrivFS.(*darwin.PrivFS); !ok {
 		t.Errorf("privfs %T", deps.PrivFS)
 	}
+	if _, ok := deps.Control.(*darwin.ControlDialer); !ok {
+		t.Errorf("control %T", deps.Control)
+	}
+	if _, ok := deps.Procs.(*darwin.ProcRunner); !ok {
+		t.Errorf("procs %T", deps.Procs)
+	}
+	if deps.Clock == nil || deps.Clock.Now().IsZero() {
+		t.Error("no clock")
+	}
 	ufs, err := deps.UserFS(port.User{Name: "alice", UID: 501, GID: 20, Home: "/Users/alice"})
 	if _, ok := ufs.(*darwin.UserFS); err != nil || !ok {
 		t.Errorf("userfs %T, %v", ufs, err)

@@ -96,7 +96,7 @@ func TestDaemonResults(t *testing.T) {
 			if l := leaks(stdout + stderr); l != nil {
 				t.Errorf("leaked %q", l)
 			}
-			if hint := "sudo remotecc daemon"; strings.Contains(stderr, hint) != (tc.code == codes.NeedsAdmin) {
+			if hint := "system service, not by hand; to install or repair it: sudo remotecc install"; strings.Contains(stderr, hint) != (tc.code == codes.NeedsAdmin) {
 				t.Errorf("stderr %q", stderr)
 			}
 		})
