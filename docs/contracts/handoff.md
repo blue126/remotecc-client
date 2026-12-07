@@ -23,9 +23,9 @@
 
 ## 现状与排期
 
-私有侧的签发工具（`wsctl`）目前只签发 v2。改造为 v3 由私有侧负责，排期待定。本仓库只交付客户端一半：契约、测试向量、验收工具，以及一次用独立签发实现做的盲测演练（见下文）。
+2026-12-07：私有侧签发工具（`wsctl`）已在开发分支上改为签发 v3 并签名，用一次性密钥完成了私有侧验收（见下文“私有侧验收结果”）。改动尚未部署：正式签名密钥的生成与存放位置待项目负责人决定，员工侧 bootstrap 也还只认 v2，见“尚待决定”。
 
-真正的私有侧验收是延后项：私有侧支持 v3 后、Story 1.12（install 读入设备包）之前完成，结果补进本文。
+此前本仓库只交付客户端一半：契约、测试向量、验收工具，以及一次用独立签发实现做的盲测演练（见下文）。
 
 ## 验收步骤
 
@@ -92,3 +92,41 @@
 - 位置：`manifest.json` 排版与 zip 细节（创建者版本、时间戳、数据描述符、zip64）。现象：只能从“允许 JSON 空白”与条目规则推断都可接受。处理：可在文档中写明未列出的即不检查。
 - 位置：`expected.json` 的 `mtu`。现象：未说明省略 `mtu` 的声明能否与显式写 1280 的设备包相符。处理：已在 checkbundle README 写明按生效值比较，两者相符。
 - 位置：两份文档对测试向量与其他契约文件的链接。现象：演练的实现者不可读这些文件，只能用 20 字节的签名实样自查。处理：真实交接时一并交付测试向量。
+
+## 私有侧验收结果
+
+2026-12-07，私有侧用改造后的 `wsctl` 签发代码（`wsctl/hub-bundle.py` 的 `payload`，签名在 `wsctl/hub-minisign.py`）按上文验收步骤做了一次：
+
+- 在仓库之外的临时目录，运行时生成一次性 minisign 签名密钥（私钥只在内存中，公钥文件给验收用）；设备 ssh 密钥用 `ssh-keygen -t ed25519 -N ''`（与 `wsctl` 相同，带默认注释），WireGuard 密钥用 `wg genkey`，Hub 主机密钥、Hub WireGuard 公钥与桌面入口证书也是当场生成的测试材料；地址都是文档保留地址；
+- 设备 ID 与员工 ID 故意取不同的值，`vm_hostname` 按员工 ID、`ssh_alias` 与 `tunnel_name` 按设备 ID 派生；与 `wsctl` 一样只写一条线路、不写 `mtu`；
+- `expected.json` 按 checkbundle README 写出，两把私钥只给 sha256；
+- 契约文件以 `158deab` 为准，验收工具在基线 `3d3ed9b` 上构建。
+
+| 工具 | 结果 |
+| --- | --- |
+| 开发构建，注入该测试公钥 | `OK`，18 个字段全部一致，退出码 0 |
+| 发布构建（`VERSION=1.2.3`） | `BUNDLE_SIGNATURE_INVALID`，层 `signature`，退出码 1 |
+
+`wsctl` 的单元测试另外核对：签名代码对 RFC 8032 测试向量、signing.md 的实样和官方 minisign 对照向量（`ED` 通过、旧式 `Ed` 拒绝）；`wsctl` 自己的结构检查接受全部正向向量，拒绝 schema、zip 与清单版本类的反向向量。
+
+材料留在临时目录，未进仓库，验收后删除。
+
+### 盲测演练遗留问题的答复
+
+按 `wsctl` 的真实做法回答；以下都与契约一致，没有发现需要改契约的冲突。
+
+- 位置：`vm_hostname` 与 `device_id`。答复：两者不相互派生。`vm_hostname` 是 `oci-hub-` 加员工 ID（员工 ID 规则 `[a-z][a-z0-9-]{0,19}`，每名员工一台 VM）；`device_id` 默认等于员工 ID，开户时可另给（规则同契约，最长 28 字符）；`ssh_alias` 与 `tunnel_name` 由 `device_id` 派生。处理：无需改契约；客户端不应假设 `vm_hostname` 等于 `oci-hub-` 加 `device_id`。
+- 位置：`tls_certificate_sha256`。答复：取自 BWS 中该员工工作区记录的前端证书摘要。证书由 `wsctl` 在开通 VM 浏览器入口时生成一次、之后不轮换，部署到 VM 的 8443 入口；打包时包内的值必须与 BWS 记录一致，否则停止。处理：属私有侧流程，无需改契约。
+- 位置：`tool_version`。答复：`wsctl` 写 `3.0.0`，表示它签发的包格式版本（v2 时期为 `2.0.0`），不是 `wsctl` 代码的版本，不用预发布版本。处理：无需改契约。
+- 位置：`client-key` 的注释。答复：`wsctl` 用 `ssh-keygen` 的默认注释（非空）；验收时客户端接受。处理：无需改契约。
+- 位置：`manifest.json.minisig` 的可信注释。答复：`wsctl` 写官方 minisign 的格式 `timestamp:<N>`、`file:manifest.json`、`hashed`（制表符分隔），`N` 取自 `issued_at`，使同一份清单重签得到相同字节。处理：同盲测建议，可在文档写明客户端不解释其内容。
+- 位置：`manifest.json` 排版与 zip 细节。答复：`wsctl` 的清单是按键排序、非 ASCII 字符原样写出的 UTF-8 JSON；zip 由 Python `zipfile` 生成，Deflate，外部属性只有权限位，时间戳固定为 1980-01-01。验收时客户端接受。
+- 位置：`mtu`。答复：`wsctl` 不写，Hub 的用户侧 WireGuard 接口 MTU 为 1280，与客户端默认一致。
+- 位置：`endpoints` 的端口。答复：Hub 用户侧 WireGuard 接口监听 UDP 51824，与契约一致；`wsctl` 只写一条线路，主机与 v2 的 `wireguard_endpoint` 相同。
+
+### 尚待决定
+
+这些需项目负责人决定，私有侧未做：
+
+- 正式设备包签名密钥：由谁、在哪里生成；私钥存放位置（设备密钥的权威来源是 BWS，签名私钥是否也放 BWS）以及执行器如何取用（`wsctl` 现读设置 `oci_hub.bundle_signing_key_file` 指向的无口令 minisign 私钥文件）；正式公钥写入客户端内置集合。
+- 上线顺序：员工侧 bootstrap（`onboarding/`）目前只接受 v2；部署 v3 版 `wsctl` 后新签发的包无法被旧 bootstrap 使用，执行器上已有的 v2 包也不能再交付或重发；`wsctl` 目前没有把它们重建为 v3 的途径（重新打包时目录里的旧包会让写入停在 `HUB_DELIVERY_CONFLICT`）。部署前要定好切换顺序和旧包的重建办法。
