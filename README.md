@@ -1,0 +1,87 @@
+# remotecc 客户端
+
+remotecc 把你的电脑接入 RemoteCC 工作区：用管理员发给你的设备包装好一次，之后开机自动连上你自己的 VM。
+
+这份说明写给员工的 AI 助手（Claude Code、Codex 等）。助手照着做，员工本人只需要在提示时输入电脑的管理员密码。
+
+目前只支持 macOS（Apple 芯片和 Intel 都可以）。
+
+## 开始之前
+
+- 员工已从“我的工作区”（https://remotecc.net/me）下载了设备包：`device-bundle.zip` 和同名的 `device-bundle.sha256`，通常在 `~/Downloads`。
+- 员工的账号是这台 Mac 的管理员（能用 `sudo`）。
+- 不要让员工把设备包、私钥、验证码或授权链接发给任何人，也不要把它们贴进聊天。
+
+## 1. 下载程序
+
+从 [GitHub Releases](https://github.com/blue126/remotecc-client/releases/latest) 下载与芯片对应的程序和校验文件：
+
+```sh
+arch=$(uname -m); [ "$arch" = x86_64 ] && arch=amd64
+cd "$(mktemp -d)"
+curl -fLO "https://github.com/blue126/remotecc-client/releases/latest/download/remotecc_darwin_${arch}"
+curl -fLO "https://github.com/blue126/remotecc-client/releases/latest/download/SHA256SUMS"
+grep " remotecc_darwin_${arch}\$" SHA256SUMS | shasum -a 256 -c -
+```
+
+最后一行必须输出 `OK`，否则停下，不要继续。
+
+## 2. 放到只有管理员能改的目录
+
+程序必须从只有 root 能改的目录运行，否则安装会拒绝（`BINARY_SIGNATURE_INVALID`）：
+
+```sh
+sudo mkdir -p /usr/local/bin
+sudo install -m 0755 "remotecc_darwin_${arch}" /usr/local/bin/remotecc
+```
+
+## 3. 安装
+
+```sh
+sudo remotecc install --json
+```
+
+它在 `~/Downloads` 里找设备包；设备包在别处时把路径放在后面：`sudo remotecc install --json /path/to/device-bundle.zip`（同目录要有 `device-bundle.sha256`）。
+
+安装会注册系统服务、建立隧道、等第一次握手，再检查连接，最长约两分钟。期间按 Ctrl-C 不会打断它。
+
+结果是 `INSTALLED` 就装好了。安装会在 `~/.ssh/config` 顶部加一段由 remotecc 管理的配置，原有内容不变。
+
+## 4. 检查与使用
+
+```sh
+remotecc verify --json   # 检查守护进程、隧道、握手、证书指纹和 ssh；通过时是 CONNECTION_VERIFIED
+remotecc status --json   # 隧道状态、最近一次握手、远程桌面地址
+remotecc                 # 进入工作区（需要在员工自己的终端窗口里运行）
+```
+
+也可以 `mosh <员工ID>-vm` 或 `ssh <员工ID>-vm` 登录。
+
+个人 Claude 只在 VM 里登录：在 VM 里运行 `workspace-login`，或打开 `status` 给出的 `desktop_url`（VM 的远程桌面）。不要在员工自己的电脑上登录个人 Claude，也不要用本机浏览器打开 Claude 的授权链接。
+
+## 给助手：读结果
+
+- 加 `--json` 时，标准输出恰好一行 JSON，`code` 是结果码，其余是不含机密的字段；格式见 [cli-output.schema.json](docs/contracts/cli-output.schema.json)。不加时输出写给人看，不要解析。
+- 退出码 0 表示成功；其他退出码按类别区分，全部结果码、含义、下一步和退出码见 [result-codes.md](docs/contracts/result-codes.md)。
+- 需要原因细节时加 `--verbose`；安装的完整记录在 `/Library/Application Support/remotecc/logs/install.log`（root 可读）。
+
+常见结果码：
+
+| 结果码 | 怎么办 |
+| --- | --- |
+| `NEEDS_ADMIN` | 用 `sudo` 重新运行同一条命令。 |
+| `BUNDLE_NOT_FOUND` | 让员工从“我的工作区”下载设备包，或把路径放在 install 后面。 |
+| `BUNDLE_AMBIGUOUS` | `~/Downloads` 里有多个设备包：选输出列出的其中一个，把路径放在 install 后面。 |
+| `BUNDLE_SIGNATURE_INVALID` | 设备包损坏或被改动：不要用它，重新下载；仍然失败就联系管理员。 |
+| `BINARY_SIGNATURE_INVALID` | 程序不在只有管理员能改的目录：按第 2 步放好再装。 |
+| `INSTALL_ROLLED_BACK` | 两分钟内没连上 Hub，安装已撤销、电脑恢复原样：检查网络后重装，仍然失败把输出交给管理员。 |
+| `INSTALLED_VERIFY_FAILED` | 已装好但检查没过：看输出里 `verify` 的结果码处理，然后重装。 |
+| `SSH_CONFIG_UNSAFE` | `~/.ssh/config` 是链接或特殊文件，remotecc 没动它：换成普通文件后重装。 |
+| `NO_RECENT_HANDSHAKE` | 隧道在但 Hub 没回应：检查能否上网，换个网络重试，持续出现联系管理员。 |
+| `TLS_PIN_FAILED` | 远程桌面证书不对，连接可能被劫持：不要打开该地址，联系管理员。 |
+
+## 注意
+
+- 不要在“系统设置 → 通用 → 登录项与扩展”的后台项目里关掉 remotecc，关掉后隧道不再自动启动。
+- 换了电脑，就在新电脑上用同一个设备包再装一次。
+- 设备包丢了或换了，找管理员重新签发。

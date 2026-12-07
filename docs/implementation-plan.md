@@ -17,6 +17,8 @@
 
 签名用两把密钥：设备包密钥在私有执行器上签设备包，发布密钥由负责人离线签发布清单。GitHub 中不放任何签名密钥。
 
+分发：2026-12-07 负责人决定经 GitHub Releases（`blue126/remotecc-client`）发布，资产为 `make cross` 的 `remotecc_darwin_<arch>` 与 `SHA256SUMS`；员工的助手按 [README](../README.md) 下载、校验、放到 `/usr/local/bin` 后安装。
+
 ## 模块
 
 六边形结构（AD-1）：核心只依赖接口，平台差异全部在适配器里。

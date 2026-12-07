@@ -135,4 +135,4 @@ Answered from what `wsctl` really does. All agree with the contract; no conflict
 
 These need the project owner; the private side has not done them:
 
-- How employees get the client, and its README. On 2026-12-07 the project owner decided to wait for the real-Mac acceptance of epic 1 before choosing; until then no v3 bundle goes to an employee.
+- The first client release. On 2026-12-07 the project owner decided that the client is distributed through GitHub Releases of `blue126/remotecc-client` (`remotecc_darwin_<arch>` and `SHA256SUMS`), and the client README now tells the employee's assistant how to install from there. The real-Mac acceptance is done except the login-window check after a reboot; no release is published yet, and no v3 bundle goes to an employee before one is.
