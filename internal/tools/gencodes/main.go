@@ -83,39 +83,39 @@ func table(b *bytes.Buffer, header []string, rows [][]string) {
 func renderResultCodes() []byte {
 	var b bytes.Buffer
 	b.WriteString("<!-- " + generatedBy + " -->\n\n")
-	b.WriteString("# 结果码表\n\n")
-	b.WriteString("每个 CLI 子命令向 stdout 只输出一行 JSON，其中的 `code` 是下表中的一个结果码；")
-	b.WriteString("进程退出码是该结果码所属类别的退出码。人读的说明和下一步只写到 stderr。")
-	b.WriteString("JSON 结构见 [cli-output.schema.json](cli-output.schema.json)，")
-	fmt.Fprintf(&b, "当前 `schema_version` 为 %d；新增结果码属于兼容变更，不改变 `schema_version`。\n\n", codes.SchemaVersion)
+	b.WriteString("# Result codes\n\n")
+	b.WriteString("Every CLI subcommand writes exactly one JSON line to stdout; its `code` is one of the result codes below. ")
+	b.WriteString("The process exit code is the exit code of the category the result code belongs to. The human-readable explanation and next step go to stderr only. ")
+	b.WriteString("The JSON structure is in [cli-output.schema.json](cli-output.schema.json); ")
+	fmt.Fprintf(&b, "the current `schema_version` is %d. Adding result codes is a compatible change and does not change `schema_version`.\n\n", codes.SchemaVersion)
 
-	b.WriteString("## 退出码类别\n\n")
-	b.WriteString("同一类别的结果码共用一个退出码；只有退出码 0 表示成功。\n\n")
+	b.WriteString("## Exit code categories\n\n")
+	b.WriteString("The result codes of one category share one exit code; only exit code 0 means success.\n\n")
 	var cats [][]string
 	for _, c := range codes.Categories() {
 		cats = append(cats, []string{strconv.Itoa(c.Exit), cell(c.Name), cell(c.Meaning)})
 	}
-	table(&b, []string{"退出码", "类别", "说明"}, cats)
+	table(&b, []string{"Exit code", "Category", "Description"}, cats)
 
-	b.WriteString("\n## 结果码\n\n")
+	b.WriteString("\n## Result codes\n\n")
 	var rows [][]string
 	for _, e := range codes.All() {
 		rows = append(rows, []string{codeCell(e.Code), cell(e.Meaning), cell(e.NextStep), strconv.Itoa(e.Exit)})
 	}
-	table(&b, []string{"结果码", "含义", "下一步", "退出码"}, rows)
+	table(&b, []string{"Result code", "Meaning", "Next step", "Exit code"}, rows)
 	return b.Bytes()
 }
 
 func renderTUICopy() []byte {
 	var b bytes.Buffer
 	b.WriteString("<!-- " + generatedBy + " -->\n\n")
-	b.WriteString("# TUI 文案表\n\n")
-	b.WriteString("TUI 按结果码显示的短标签和下一步。TUI 不保存这些文案的副本，运行时从结果码注册表读取；本表只供查阅。\n\n")
+	b.WriteString("# TUI copy\n\n")
+	b.WriteString("The short label and next step the TUI shows for each result code. The TUI keeps no copy of these texts; it reads them from the result code registry at run time. This table is for reference only.\n\n")
 	var rows [][]string
 	for _, e := range codes.All() {
 		rows = append(rows, []string{codeCell(e.Code), cell(e.Label), cell(e.NextStep)})
 	}
-	table(&b, []string{"结果码", "标签", "下一步"}, rows)
+	table(&b, []string{"Result code", "Label", "Next step"}, rows)
 	return b.Bytes()
 }
 

@@ -1,94 +1,94 @@
-# 设备包契约交接记录
+# Device bundle contract handoff record
 
-本文记录设备包 v3 契约交给签发方（私有侧）的情况、验收步骤与结果。本文中的地址都是文档保留地址；不写员工信息、Hub 地址、凭据或个人账号。
+This document records the handoff of the device bundle v3 contract to the issuer (the private side), the acceptance steps and the results. All addresses in this document are documentation-reserved addresses; it contains no employee information, Hub addresses, credentials or personal accounts.
 
-## 交接内容
+## What is handed over
 
-| 项 | 值 |
+| Item | Value |
 | --- | --- |
-| 契约文档版本 | 1 |
+| Contract document version | 1 |
 | `schema_version` | 3 |
-| 契约文件 | [bundle-v3.md](bundle-v3.md)、[signing.md](signing.md)、[bundle-v3.schema.json](bundle-v3.schema.json)、[result-codes.md](result-codes.md)、测试向量 [testdata/bundle-v3](testdata/bundle-v3/README.md) 与 [testdata/minisign](testdata/minisign/README.md) |
-| 契约文件最后修改的 commit | `158deab`（交接时所在基线 `762bd82`） |
-| 验收工具 | `internal/tools/checkbundle`，说明见其 [README](../../internal/tools/checkbundle/README.md) |
+| Contract files | [bundle-v3.md](bundle-v3.md), [signing.md](signing.md), [bundle-v3.schema.json](bundle-v3.schema.json), [result-codes.md](result-codes.md), test vectors [testdata/bundle-v3](testdata/bundle-v3/README.md) and [testdata/minisign](testdata/minisign/README.md) |
+| Commit that last changed the contract files | `158deab` (baseline at handoff `762bd82`) |
+| Acceptance tool | `internal/tools/checkbundle`, described in its [README](../../internal/tools/checkbundle/README.md) |
 
-契约有任何不兼容的改动，都要提高 `schema_version` 与本文的契约文档版本，并重新验收。
+Any incompatible change to the contract must raise `schema_version` and the contract document version of this document, and be accepted again.
 
-## 联系人
+## Contacts
 
-只写角色，不写个人账号（2026-12-07 决定，待项目负责人确认）。
+Roles only, no personal accounts (decided 2026-12-07, pending confirmation by the project owner).
 
-- 项目负责人：确认契约版本、批准真实设备包公钥进入内置集合。
-- 私有侧维护者：改造签发工具（`wsctl`）以签发 v3，执行下文的验收步骤，记录契约问题。
+- Project owner: confirms the contract version, approves real device bundle public keys entering the built-in set.
+- Private side maintainer: changes the issuing tool (`wsctl`) to issue v3, runs the acceptance steps below, records contract issues.
 
-## 现状与排期
+## Status and schedule
 
-私有侧的签发工具（`wsctl`）目前只签发 v2。改造为 v3 由私有侧负责，排期待定。本仓库只交付客户端一半：契约、测试向量、验收工具，以及一次用独立签发实现做的盲测演练（见下文）。
+The private side's issuing tool (`wsctl`) currently issues v2 only. Changing it to v3 is the private side's responsibility; the schedule is open. This repository delivers only the client's half: the contract, the test vectors, the acceptance tool, and one blind rehearsal with an independent issuing implementation (see below).
 
-真正的私有侧验收是延后项：私有侧支持 v3 后、Story 1.12（install 读入设备包）之前完成，结果补进本文。
+The real private side acceptance is deferred: it is done after the private side supports v3 and before Story 1.12 (install reads the device bundle), and its result is added to this document.
 
-## 验收步骤
+## Acceptance steps
 
-1. 私有侧用**一次性**签名密钥签发一个测试设备包，交付 `device-bundle.zip` 与 `device-bundle.sha256`，并按 checkbundle README 写出 `expected.json`（两把私钥只给 sha256）。
-2. 私有侧提供该签名密钥的 minisign 公钥文件；取其第二行。
-3. 在客户端仓库构建两种工具：
+1. The private side issues a test device bundle with a **throwaway** signing key, delivers `device-bundle.zip` and `device-bundle.sha256`, and writes `expected.json` as described in the checkbundle README (only the sha256 of the two private keys).
+2. The private side provides the minisign public key file of that signing key; take its second line.
+3. Build two variants of the tool in the client repository:
 
    ```sh
-   make checkbundle DEV_BUNDLE_KEYS=<公钥文件第二行>   # 开发构建，信任该测试公钥
-   cp bin/checkbundle <临时目录>/checkbundle-dev
-   make checkbundle VERSION=1.2.3                      # 发布构建，只信任内置公钥
-   cp bin/checkbundle <临时目录>/checkbundle-release
+   make checkbundle DEV_BUNDLE_KEYS=<second line of the public key file>   # development build, trusts this test key
+   cp bin/checkbundle <temporary directory>/checkbundle-dev
+   make checkbundle VERSION=1.2.3                      # release build, trusts only the built-in keys
+   cp bin/checkbundle <temporary directory>/checkbundle-release
    ```
 
-4. 把三个文件放进仓库之外的临时目录，分别运行：
-   - `checkbundle-dev <目录>`：应为 `result: OK`、所有字段“一致”、退出码 0；
-   - `checkbundle-release <目录>`：应为 `result: BUNDLE_SIGNATURE_INVALID`、退出码 1（测试公钥不在内置集合中）。
-5. 把结果按下文格式记入本文；不符时按“契约问题记录”填写。
+4. Put the three files in a temporary directory outside the repository and run each:
+   - `checkbundle-dev <directory>`: should give `result: OK`, every field `一致` (matches), exit code 0;
+   - `checkbundle-release <directory>`: should give `result: BUNDLE_SIGNATURE_INVALID`, exit code 1 (the test key is not in the built-in set).
+5. Record the result in this document in the format below; on a mismatch fill in a "contract issue record".
 
-## 材料禁令
+## Material rules
 
-- 验收材料（设备包、`expected.json`、私有侧公钥）不进仓库，留在临时目录，验收后删除。
-- 不用真实设备包，不用生产签名密钥；测试设备包只用文档保留地址。
-- 仓库中不写员工信息、Hub 地址、凭据、个人账号。
-- 真实设备包公钥只能由项目负责人提供后写入内置集合，不经 `DEV_BUNDLE_KEYS` 注入。
+- Acceptance material (device bundles, `expected.json`, the private side's public key) does not enter the repository; it stays in the temporary directory and is deleted after acceptance.
+- No real device bundles, no production signing keys; test device bundles use documentation-reserved addresses only.
+- No employee information, Hub addresses, credentials or personal accounts in the repository.
+- A real device bundle public key enters the built-in set only when provided by the project owner, never injected through `DEV_BUNDLE_KEYS`.
 
-## 契约问题记录格式
+## Contract issue record format
 
-每条只写字段名（或文件名、层名）与现象，不写任何字段值、密钥或设备包内容：
+Each entry names only the field (or file or layer) and the symptom, never any field value, key or device bundle content:
 
 ```text
-- 日期：YYYY-MM-DD
-  来源：私有侧验收 / 盲测演练
-  位置：<字段名、文件名或层名>
-  现象：<checkbundle 的结果码与层，或哪一方如何理解>
-  处理：<改契约文档（提高版本）/ 改签发方 / 改客户端 / 待定>
+- Date: YYYY-MM-DD
+  Source: private side acceptance / blind rehearsal
+  Location: <field name, file name or layer name>
+  Symptom: <checkbundle's result code and layer, or how each side understands it>
+  Resolution: <change the contract document (raise the version) / change the issuer / change the client / open>
 ```
 
-## 盲测演练结果
+## Blind rehearsal result
 
-2026-12-07，在私有侧尚不支持 v3 的情况下，用一个独立签发实现模拟私有侧：
+On 2026-12-07, while the private side did not yet support v3, an independent issuing implementation stood in for the private side:
 
-- 实现者只读 `bundle-v3.md`、`signing.md`、`bundle-v3.schema.json` 与 checkbundle README，不读客户端代码与测试向量；与计划“只读 bundle-v3.md 与 signing.md”的偏差：schema 是 `bundle-v3.md` 引用的契约文件，README 只用于写 `expected.json`，签发程序本身只依据契约文件；
-- 在仓库之外的临时目录，用 Go 标准库与 Go 的 x/crypto 模块（blake2b、ssh）写签发程序，运行时生成一次性签名密钥（私钥不落盘）与设备密钥，签发一个带两条线路（其一为中文名）与 `mtu` 的设备包；
-- 未使用官方 `minisign`、未下载任何东西。
+- The implementer read only `bundle-v3.md`, `signing.md`, `bundle-v3.schema.json` and the checkbundle README, not the client code or the test vectors. Deviation from the plan "read only bundle-v3.md and signing.md": the schema is a contract file referenced by `bundle-v3.md`, and the README was used only to write `expected.json`; the issuing program itself relied on the contract files only;
+- in a temporary directory outside the repository, the issuing program was written with the Go standard library and Go's x/crypto module (blake2b, ssh); at run time it generated a throwaway signing key (the private key never touched disk) and device keys, and issued a device bundle with two routes (one with a Chinese name) and `mtu`;
+- the official `minisign` was not used, and nothing was downloaded.
 
-结果：
+Results:
 
-| 工具 | 结果 |
+| Tool | Result |
 | --- | --- |
-| 开发构建，注入该公钥 | `OK`，18 个字段全部一致，退出码 0 |
-| 发布构建 | `BUNDLE_SIGNATURE_INVALID`，层 `signature`，退出码 1 |
-| `make cross VERSION=1.2.3 DEV_BUNDLE_KEYS=…` | 报错退出，未构建 |
+| Development build, with that public key injected | `OK`, all 18 fields match, exit code 0 |
+| Release build | `BUNDLE_SIGNATURE_INVALID`, layer `signature`, exit code 1 |
+| `make cross VERSION=1.2.3 DEV_BUNDLE_KEYS=…` | Exits with an error, nothing built |
 
-材料留在临时目录，未进仓库。
+The material stayed in the temporary directory and did not enter the repository.
 
-实现者记下的契约文档不清楚之处（只记位置与现象），留待私有侧验收时一并确认：
+Unclear points in the contract documents noted by the implementer (location and symptom only), to be confirmed together during the private side acceptance:
 
-- 位置：`vm_hostname` 与 `device_id`。现象：文档未说明两者关系；示例像是 `oci-hub-` 加 `device_id`，但 `device_id` 最长 28 字符、`vm_hostname` 后缀最长 20 字符，长 id 无法如此派生。处理：待定（问私有侧现有规则）。
-- 位置：`tls_certificate_sha256`。现象：未说明签发方从哪里取得桌面入口证书。处理：待定（属私有侧流程）。
-- 位置：`client-key`。现象：未说明 OpenSSH 私钥的注释可否为空。处理：待定；客户端只要求文档写明的格式。
-- 位置：`manifest.json.minisig` 的可信注释。现象：内容不受约束，实样用 `timestamp:N sample`，官方 minisign 用制表符分隔的 `timestamp`/`file`/`hashed`；未说明客户端是否读取。处理：可在文档中写明客户端不解释其内容。
-- 位置：`tool_version`。现象：未说明第三方签发工具应填什么，预发布版本是否可以（schema 允许）。处理：待定。
-- 位置：`manifest.json` 排版与 zip 细节（创建者版本、时间戳、数据描述符、zip64）。现象：只能从“允许 JSON 空白”与条目规则推断都可接受。处理：可在文档中写明未列出的即不检查。
-- 位置：`expected.json` 的 `mtu`。现象：未说明省略 `mtu` 的声明能否与显式写 1280 的设备包相符。处理：已在 checkbundle README 写明按生效值比较，两者相符。
-- 位置：两份文档对测试向量与其他契约文件的链接。现象：演练的实现者不可读这些文件，只能用 20 字节的签名实样自查。处理：真实交接时一并交付测试向量。
+- Location: `vm_hostname` and `device_id`. Symptom: the document does not say how they relate; the examples look like `oci-hub-` followed by `device_id`, but `device_id` is up to 28 characters and the suffix of `vm_hostname` up to 20, so long ids cannot be derived that way. Resolution: open (ask the private side for its current rule).
+- Location: `tls_certificate_sha256`. Symptom: it does not say where the issuer gets the desktop entry certificate. Resolution: open (part of the private side's process).
+- Location: `client-key`. Symptom: it does not say whether the comment of the OpenSSH private key may be empty. Resolution: open; the client requires only the format the document states.
+- Location: the trusted comment of `manifest.json.minisig`. Symptom: its content is unconstrained; the sample uses `timestamp:N sample`, the official minisign uses tab-separated `timestamp`/`file`/`hashed`; it does not say whether the client reads it. Resolution: the document can state that the client does not interpret its content.
+- Location: `tool_version`. Symptom: it does not say what a third-party issuing tool should put there, or whether a pre-release version is allowed (the schema allows it). Resolution: open.
+- Location: the layout of `manifest.json` and zip details (creator version, timestamps, data descriptors, zip64). Symptom: that all are acceptable can only be inferred from "JSON white space is allowed" and the entry rules. Resolution: the document can state that whatever is not listed is not checked.
+- Location: `mtu` in `expected.json`. Symptom: it does not say whether a declaration that omits `mtu` matches a device bundle that writes 1280 explicitly. Resolution: the checkbundle README now states that the effective values are compared, so the two match.
+- Location: the links from both documents to the test vectors and the other contract files. Symptom: the rehearsal's implementer was not allowed to read these files and could check itself only against the 20-byte signature sample. Resolution: hand over the test vectors together at the real handoff.

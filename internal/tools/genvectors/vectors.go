@@ -393,15 +393,15 @@ type definition struct {
 func (s *set) definitions() []definition {
 	defs := []definition{
 		// Accepted bundles.
-		{"ok-base", "基础正向设备包", codes.OK, layerNone, func(*draft) {}},
-		{"ok-untrusted-comment", "不可信注释被改成别的内容（写着另一个 key id），其余不变", codes.OK, layerNone, func(d *draft) {
+		{"ok-base", "Basic positive device bundle", codes.OK, layerNone, func(*draft) {}},
+		{"ok-untrusted-comment", "The untrusted comment is changed to something else (naming another key id); nothing else changes", codes.OK, layerNone, func(d *draft) {
 			d.editSigned = func(b *signed) error {
 				b.sig.untrusted = "edited after signing, key 0123456789ABCDEF"
 				return nil
 			}
 		}},
-		{"ok-no-mtu", "省略可选字段 mtu", codes.OK, layerNone, func(d *draft) { d.manifest.MTU = nil }},
-		{"ok-permission-bits-only", "成员外部属性只有权限位、没有文件类型位（Python zipfile.writestr 的布局）", codes.OK, layerNone, func(d *draft) {
+		{"ok-no-mtu", "The optional field mtu is omitted", codes.OK, layerNone, func(d *draft) { d.manifest.MTU = nil }},
+		{"ok-permission-bits-only", "The entries' external attributes have permission bits only, no file type bits (the layout of Python zipfile.writestr)", codes.OK, layerNone, func(d *draft) {
 			d.editEntries = func(list []entry) []entry {
 				for i := range list {
 					list[i].bare = true
@@ -411,41 +411,41 @@ func (s *set) definitions() []definition {
 		}},
 
 		// Layer 1.
-		{"outer-digest-mismatch", "device-bundle.sha256 格式正确，但与 zip 字节不符", codes.BundleInvalid, layerOuterDigest, func(d *draft) {
+		{"outer-digest-mismatch", "device-bundle.sha256 is well-formed but does not match the zip bytes", codes.BundleInvalid, layerOuterDigest, func(d *draft) {
 			d.editDigest = func(line string) string { return sum([]byte(line)) + "\n" }
 		}},
-		{"outer-digest-crlf", "device-bundle.sha256 的摘要正确，但以 CRLF 结尾", codes.BundleInvalid, layerOuterDigest, func(d *draft) {
+		{"outer-digest-crlf", "The digest in device-bundle.sha256 is correct, but it ends with CRLF", codes.BundleInvalid, layerOuterDigest, func(d *draft) {
 			d.editDigest = func(line string) string { return strings.TrimSuffix(line, "\n") + "\r\n" }
 		}},
 
 		// Layer 2.
-		{"zip-extra-file", "内层多一个文件 README.md", codes.BundleInvalid, layerZip, func(d *draft) {
+		{"zip-extra-file", "One extra inner file, README.md", codes.BundleInvalid, layerZip, func(d *draft) {
 			d.editEntries = func(list []entry) []entry {
 				return append(list, entry{name: "README.md", data: []byte("extra\n")})
 			}
 		}},
-		{"zip-missing-signature", "内层缺 manifest.json.minisig", codes.BundleInvalid, layerZip, func(d *draft) {
+		{"zip-missing-signature", "The inner manifest.json.minisig is missing", codes.BundleInvalid, layerZip, func(d *draft) {
 			d.editEntries = func(list []entry) []entry { return append(list[:1:1], list[2:]...) }
 		}},
-		{"zip-duplicate-entry", "仍为 5 个条目，但 client-key 换成了第二个 wg.key", codes.BundleInvalid, layerZip, func(d *draft) {
+		{"zip-duplicate-entry", "Still 5 entries, but client-key is replaced by a second wg.key", codes.BundleInvalid, layerZip, func(d *draft) {
 			d.editEntries = func(list []entry) []entry {
 				list[2] = list[4]
 				return list
 			}
 		}},
-		{"zip-duplicate-entry-extra", "5 个条目齐全，另有第二份 wg.key", codes.BundleInvalid, layerZip, func(d *draft) {
+		{"zip-duplicate-entry-extra", "All 5 entries present, plus a second wg.key", codes.BundleInvalid, layerZip, func(d *draft) {
 			d.editEntries = func(list []entry) []entry { return append(list, list[4]) }
 		}},
-		{"zip-symlink", "client-key 条目的类型是符号链接，内容仍是真正的私钥字节", codes.BundleInvalid, layerZip, func(d *draft) {
+		{"zip-symlink", "The client-key entry is of type symbolic link; its content is still the real private key bytes", codes.BundleInvalid, layerZip, func(d *draft) {
 			d.editEntries = func(list []entry) []entry {
 				list[2].mode = fs.ModeSymlink | 0o777
 				return list
 			}
 		}},
-		{"zip-file-too-large", "manifest.json 解压后 64 KiB 加 1 字节（签名前以 LF 填充）", codes.BundleInvalid, layerZip, func(d *draft) {
+		{"zip-file-too-large", "manifest.json is 64 KiB plus 1 byte uncompressed (padded with LF before signing)", codes.BundleInvalid, layerZip, func(d *draft) {
 			d.editRaw = padTo(bundle.MaxFileSize + 1)
 		}},
-		{"zip-total-too-large", "每个文件都不超过 64 KiB，但解压后总计超过 128 KiB（manifest.json 以 LF 填充，可信注释很长）", codes.BundleInvalid, layerZip, func(d *draft) {
+		{"zip-total-too-large", "No file exceeds 64 KiB, but the uncompressed total exceeds 128 KiB (manifest.json padded with LF, a very long trusted comment)", codes.BundleInvalid, layerZip, func(d *draft) {
 			d.editRaw = padTo(bundle.MaxFileSize)
 			d.sign = func(raw []byte) signature {
 				short := len(s.signBase(raw).encode())
@@ -455,7 +455,7 @@ func (s *set) definitions() []definition {
 		}},
 
 		// Layer 3.
-		{"signature-manifest-changed", "签名之后 manifest.json 被改了一个字节", codes.BundleSignatureInvalid, layerSignature, func(d *draft) {
+		{"signature-manifest-changed", "One byte of manifest.json is changed after signing", codes.BundleSignatureInvalid, layerSignature, func(d *draft) {
 			d.editSigned = func(b *signed) error {
 				const field = `"tool_version": "3.0.0"`
 				at := bytes.Index(b.manifest, []byte(field))
@@ -470,29 +470,29 @@ func (s *set) definitions() []definition {
 				return nil
 			}
 		}},
-		{"signature-legacy-algorithm", "密码学有效的旧式 Ed 签名（直接签原文，不做 BLAKE2b）", codes.BundleSignatureInvalid, layerSignature, func(d *draft) {
+		{"signature-legacy-algorithm", "A cryptographically valid legacy Ed signature (signs the raw message, no BLAKE2b)", codes.BundleSignatureInvalid, layerSignature, func(d *draft) {
 			d.sign = func(raw []byte) signature {
 				return s.bundleKey.sign(raw, algLegacy, s.bundleKey.id, untrustedComment, trustedComment)
 			}
 		}},
-		{"signature-unknown-key-id", "用不在任何集合中的密钥正确签名", codes.BundleSignatureInvalid, layerSignature, func(d *draft) {
+		{"signature-unknown-key-id", "Correctly signed with a key that is in no set", codes.BundleSignatureInvalid, layerSignature, func(d *draft) {
 			d.params["signer_public_key"] = s.foreignKey.publicKeyLine()
 			d.sign = func(raw []byte) signature {
 				return s.foreignKey.sign(raw, algPrehashed, s.foreignKey.id, untrustedComment, trustedComment)
 			}
 		}},
-		{"signature-key-id-of-another-key", "key id 在设备包公钥集合中，但由另一把密钥签名", codes.BundleSignatureInvalid, layerSignature, func(d *draft) {
+		{"signature-key-id-of-another-key", "The key id is in the device bundle key set, but another key signed", codes.BundleSignatureInvalid, layerSignature, func(d *draft) {
 			d.params["signer_public_key"] = s.foreignKey.publicKeyLine()
 			d.sign = func(raw []byte) signature {
 				return s.foreignKey.sign(raw, algPrehashed, s.bundleKey.id, untrustedComment, trustedComment)
 			}
 		}},
-		{"signature-release-key", "用测试发布密钥正确签名；发布公钥集合对设备包无效", codes.BundleSignatureInvalid, layerSignature, func(d *draft) {
+		{"signature-release-key", "Correctly signed with the test release key; the release key set is not valid for device bundles", codes.BundleSignatureInvalid, layerSignature, func(d *draft) {
 			d.sign = func(raw []byte) signature {
 				return s.releaseKey.sign(raw, algPrehashed, s.releaseKey.id, untrustedComment, trustedComment)
 			}
 		}},
-		{"signature-trusted-comment-changed", "只改可信注释：主签名仍有效，全局签名失效", codes.BundleSignatureInvalid, layerSignature, func(d *draft) {
+		{"signature-trusted-comment-changed", "Only the trusted comment is changed: the signature is still valid, the global signature is not", codes.BundleSignatureInvalid, layerSignature, func(d *draft) {
 			d.editSigned = func(b *signed) error {
 				b.params["original_trusted_comment"] = b.sig.trusted
 				b.sig.trusted = strings.Replace(b.sig.trusted, "hashed", "edited", 1)
@@ -501,7 +501,7 @@ func (s *set) definitions() []definition {
 		}},
 
 		// Layer 4.
-		{"manifest-v2", "v2 字段集、schema_version 为 2，用测试设备包密钥签名", codes.ManifestUnsupported, layerRawJSON, func(d *draft) {
+		{"manifest-v2", "v2 field set, schema_version 2, signed with the test device bundle key", codes.ManifestUnsupported, layerRawJSON, func(d *draft) {
 			m := d.manifest
 			raw, err := encodeManifest(map[string]any{
 				"schema_version": 2, "tool_version": "2.0.0", "profile": m.Profile, "device_id": m.DeviceID,
@@ -514,54 +514,54 @@ func (s *set) definitions() []definition {
 			})
 			d.editRaw = func(string) (string, error) { return string(raw), err }
 		}},
-		{"manifest-version-4", "schema_version 为 4，其余与 v3 相同", codes.ManifestUnsupported, layerRawJSON, func(d *draft) {
+		{"manifest-version-4", "schema_version 4, otherwise the same as v3", codes.ManifestUnsupported, layerRawJSON, func(d *draft) {
 			d.manifest.SchemaVersion = 4
 		}},
-		{"manifest-duplicate-version-key", "schema_version 出现两次，先 3 后 2", codes.ManifestInvalid, layerRawJSON, func(d *draft) {
+		{"manifest-duplicate-version-key", "schema_version appears twice, first 3 then 2", codes.ManifestInvalid, layerRawJSON, func(d *draft) {
 			d.editRaw = replaceOnce(`"schema_version": 3,`, `"schema_version": 3,`+"\n"+`  "schema_version": 2,`)
 		}},
 
 		// Layer 5.
-		{"schema-wireguard-endpoint", "v3 清单含已移除的字段 wireguard_endpoint", codes.ManifestInvalid, layerSchema, func(d *draft) {
+		{"schema-wireguard-endpoint", "A v3 manifest with the removed field wireguard_endpoint", codes.ManifestInvalid, layerSchema, func(d *draft) {
 			d.editRaw = replaceOnce(`"schema_version": 3,`, `"schema_version": 3,`+"\n"+`  "wireguard_endpoint": "`+v2Endpoint+`",`)
 		}},
-		{"schema-endpoint-unknown-field", "endpoints 的一项含未知字段 port", codes.ManifestInvalid, layerSchema, func(d *draft) {
+		{"schema-endpoint-unknown-field", "An item of endpoints has the unknown field port", codes.ManifestInvalid, layerSchema, func(d *draft) {
 			d.editRaw = replaceOnce(`"host": "`+endpointHost+`"`, `"host": "`+endpointHost+`",`+"\n"+`      "port": 51824`)
 		}},
-		{"schema-endpoints-empty", "endpoints 为空数组", codes.ManifestInvalid, layerSchema, func(d *draft) {
+		{"schema-endpoints-empty", "endpoints is an empty array", codes.ManifestInvalid, layerSchema, func(d *draft) {
 			d.manifest.Endpoints = []bundle.Endpoint{}
 		}},
-		{"schema-host-with-port", "线路主机带端口", codes.ManifestInvalid, layerSchema, func(d *draft) {
+		{"schema-host-with-port", "A route host with a port", codes.ManifestInvalid, layerSchema, func(d *draft) {
 			d.manifest.Endpoints[0].Host = endpointHost + ":51824"
 		}},
-		{"schema-host-upper-case", "线路主机含大写字母", codes.ManifestInvalid, layerSchema, func(d *draft) {
+		{"schema-host-upper-case", "A route host with upper-case letters", codes.ManifestInvalid, layerSchema, func(d *draft) {
 			d.manifest.Endpoints[0].Host = "Hub.example.com"
 		}},
-		{"schema-mtu-fraction", "mtu 写成 1280.0", codes.ManifestInvalid, layerSchema, func(d *draft) {
+		{"schema-mtu-fraction", "mtu written as 1280.0", codes.ManifestInvalid, layerSchema, func(d *draft) {
 			*d.manifest.MTU = bundle.DefaultMTU
 			d.editRaw = replaceOnce(`"mtu": 1280`, `"mtu": 1280.0`)
 		}},
 
 		// Layer 6.
-		{"content-known-hosts-two-lines", "known_hosts 有两行；files_sha256 与之一致", codes.BundleInvalid, layerContent, func(d *draft) {
+		{"content-known-hosts-two-lines", "known_hosts has two lines; files_sha256 matches it", codes.BundleInvalid, layerContent, func(d *draft) {
 			d.files[bundle.FileKnownHosts] = append(d.files[bundle.FileKnownHosts], s.other[bundle.FileKnownHosts]...)
 		}},
-		{"content-issued-at-not-a-date", "issued_at 为 2026-02-30T00:00:00Z", codes.ManifestInvalid, layerContent, func(d *draft) {
+		{"content-issued-at-not-a-date", "issued_at is 2026-02-30T00:00:00Z", codes.ManifestInvalid, layerContent, func(d *draft) {
 			d.manifest.IssuedAt = "2026-02-30T00:00:00Z"
 		}},
-		{"content-endpoint-name-duplicate", "两个线路名去掉 JSON 转义后相同", codes.ManifestInvalid, layerContent, func(d *draft) {
+		{"content-endpoint-name-duplicate", "Two route names are the same once JSON escapes are undone", codes.ManifestInvalid, layerContent, func(d *draft) {
 			d.editRaw = replaceOnce(`"name": "备用线路"`, `"name": "\u4e3b线路"`)
 		}},
-		{"content-desktop-url", "desktop_url 不指向 ssh_gateway", codes.ManifestInvalid, layerContent, func(d *draft) {
+		{"content-desktop-url", "desktop_url does not point to ssh_gateway", codes.ManifestInvalid, layerContent, func(d *draft) {
 			d.manifest.DesktopURL = "https://" + otherGateway + ":8443/"
 		}},
-		{"content-tunnel-name", "tunnel_name 不是由 device_id 派生的值", codes.ManifestInvalid, layerContent, func(d *draft) {
+		{"content-tunnel-name", "tunnel_name is not the value derived from device_id", codes.ManifestInvalid, layerContent, func(d *draft) {
 			d.manifest.TunnelName = bundle.TunnelName("other")
 		}},
-		{"content-device-address-is-gateway", "设备地址等于 ssh_gateway", codes.ManifestInvalid, layerContent, func(d *draft) {
+		{"content-device-address-is-gateway", "The device address equals ssh_gateway", codes.ManifestInvalid, layerContent, func(d *draft) {
 			d.manifest.WireGuardAddress = gateway + "/32"
 		}},
-		{"content-wg-key-mismatch", "wg.key 推出的公钥不等于 client_wireguard_public_key；files_sha256 与文件一致", codes.ManifestInvalid, layerContent, func(d *draft) {
+		{"content-wg-key-mismatch", "The public key derived from wg.key does not equal client_wireguard_public_key; files_sha256 matches the files", codes.ManifestInvalid, layerContent, func(d *draft) {
 			d.files[bundle.FileWGKey] = bytes.Clone(s.other[bundle.FileWGKey])
 		}},
 	}
@@ -570,7 +570,7 @@ func (s *set) definitions() []definition {
 	} {
 		defs = append(defs, definition{
 			"content-replaced-" + r.suffix,
-			r.file + " 换成另一份格式正确的内容；manifest 与签名不变，files_sha256 不符",
+			r.file + " replaced by other well-formed content; manifest and signature unchanged, files_sha256 does not match",
 			codes.BundleInvalid, layerContent, func(d *draft) {
 				d.editSigned = func(b *signed) error {
 					b.files = cloneFiles(b.files)
@@ -583,7 +583,7 @@ func (s *set) definitions() []definition {
 	return defs
 }
 
-const notice = "仅测试：这里的密钥由 internal/tools/genvectors 一次性生成，不对应任何真实设备；地址均为文档保留地址。"
+const notice = "Test only: the keys here were generated once by internal/tools/genvectors and belong to no real device; all addresses are documentation-reserved addresses."
 
 // generate builds every file of the vector directory in memory from fresh
 // key material. Signing keys are dropped when it returns.

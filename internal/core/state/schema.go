@@ -85,7 +85,7 @@ func fromManifest(r rule, object, field, description string) bundle.Constraint {
 func versionEntry(object string) bundle.Constraint {
 	minimum := schemaVersion
 	return bundle.Constraint{Object: object, Field: "schema_version", Minimum: &minimum,
-		Description: fmt.Sprintf("文件格式的主版本，整数，至少 %d；缺失或更小即文件损坏。本版本写 %d。更高版本的文件仍按本版本认识的字段读取，但只读、不覆盖。", schemaVersion, schemaVersion)}
+		Description: fmt.Sprintf("Major version of the file format, an integer, at least %d; missing or lower means the file is corrupt. This version writes %d. A file of a higher version is still read by the fields this version knows, but only read, never overwritten.", schemaVersion, schemaVersion)}
 }
 
 // fileDescription returns the description of a state file: what it is and
@@ -108,30 +108,30 @@ func StateConstraints() Table {
 		Fields: []bundle.Constraint{
 			versionEntry(state),
 			{Object: state, Field: "route", Pattern: routePattern, MaxLength: maxRouteRunes,
-				Description: fmt.Sprintf("所选线路的名称，1 到 %d 个码点，不含控制字符，可含空格等空白；不必是当前设备的线路。", maxRouteRunes)},
+				Description: fmt.Sprintf("Name of the selected route: 1 to %d code points, no control characters; may contain the space and other white space. It need not be a route of the current device.", maxRouteRunes)},
 			{Object: state, Field: "auto_check",
-				Description: "守护进程是否自动检查更新。"},
+				Description: "Whether the daemon checks for updates automatically."},
 			{Object: state, Field: "employee",
-				Description: "登记员工的账号。"},
+				Description: "Account of the registered employee."},
 			{Object: state, Field: "employee_state_dir",
-				Description: fmt.Sprintf("员工状态目录的绝对路径，install 时算出并记录；不含 NUL，UTF-8 不超过 %d 字节（schema 不表达，由客户端检查）。形状由 employee.kind 决定，见 allOf。", maxStateDirLen)},
+				Description: fmt.Sprintf("Absolute path of the employee state directory, computed and recorded by install; no NUL, at most %d bytes of UTF-8 (not expressed by the schema; the client checks it). Its shape depends on employee.kind, see allOf.", maxStateDirLen)},
 
 			{Object: employee, Field: "kind", Enum: []string{string(port.IdentityUID), string(port.IdentitySID)},
-				Description: "账号 ID 的写法：uid 为 Unix 数字用户 ID，sid 为 Windows 安全标识符。"},
+				Description: "Form of the account ID: uid is a numeric Unix user ID, sid a Windows security identifier."},
 			{Object: employee, Field: "value",
-				Description: "账号 ID，写法由 kind 决定，见 allOf。"},
+				Description: "Account ID; its form depends on kind, see allOf."},
 		},
 		Kinds: []KindConstraint{
 			{Kind: port.IdentityUID,
 				Value: bundle.Constraint{Pattern: uidPattern,
-					Description: "Unix 用户 ID：无前导零的十进制数，不超过 4294967294（schema 只限位数，数值由客户端检查）。"},
+					Description: "Unix user ID: a decimal number without leading zeros, at most 4294967294 (the schema limits only the number of digits; the client checks the value)."},
 				StateDir: bundle.Constraint{Pattern: unixDirPattern,
-					Description: "以 / 开头的绝对路径。"}},
+					Description: "Absolute path starting with /."}},
 			{Kind: port.IdentitySID,
 				Value: bundle.Constraint{Pattern: sidPattern,
-					Description: "SID 的字符串形式 S-1-<标识机构>-<子机构>…，各段为无前导零的十进制数：标识机构不超过 2^48-1，子机构 1 到 15 个、各不超过 2^32-1（schema 只限位数与段数，数值由客户端检查）。"},
+					Description: "String form of a SID, S-1-<identifier authority>-<subauthority>…, every part a decimal number without leading zeros: the identifier authority at most 2^48-1, 1 to 15 subauthorities, each at most 2^32-1 (the schema limits only the number of digits and parts; the client checks the values)."},
 				StateDir: bundle.Constraint{Pattern: windowsDirPattern,
-					Description: `Windows 绝对路径：盘符、冒号与分隔符开头（如 C:\Users\e），或 UNC 路径 \\服务器\共享…（服务器不为 . 或 ?，即不接受 \\?\ 与 \\.\ 设备路径）。分隔符为 \ 或 /。`}},
+					Description: `Windows absolute path: starting with a drive letter, a colon and a separator (such as C:\Users\e), or a UNC path \\server\share… (the server is not . or ?, so \\?\ and \\.\ device paths are refused). The separator is \ or /.`}},
 		},
 	}
 }
@@ -153,25 +153,25 @@ func DeviceConstraints() Table {
 		Fields: append([]bundle.Constraint{
 			versionEntry(device),
 			fromManifest(deviceIDRule, device, "device_id",
-				"设备标识，同设备包的 device_id。"),
+				"Device identifier, as device_id in the device bundle."),
 			fromManifest(vmHostnameRule, device, "vm_hostname",
-				"工作区 VM 的主机名，同设备包的 vm_hostname。"),
+				"Host name of the workspace VM, as vm_hostname in the device bundle."),
 			fromManifest(hubKeyRule, device, "hub_public_key",
-				"Hub 的 WireGuard 公钥，32 字节的标准 base64，带填充；不得全为零（由客户端检查）。"),
+				"WireGuard public key of the Hub: standard base64 of 32 bytes, with padding; must not be all zeros (checked by the client)."),
 			fromManifest(clientKeyRule, device, "client_public_key",
-				"wg.key 的公钥，格式同 hub_public_key，用来判断 wg.key 与本文件是否配套；不得全为零，不得等于 hub_public_key（由客户端检查）。"),
+				"Public key of wg.key, in the format of hub_public_key, used to tell whether wg.key and this file belong together; must not be all zeros and must not equal hub_public_key (checked by the client)."),
 			fromManifest(addressRule, device, "device_address",
-				"设备的隧道内地址，IPv4 加 /32；不得等于 gateway 加 /32（由客户端检查）。"),
+				"Address of the device inside the tunnel, IPv4 followed by /32; must not equal gateway followed by /32 (checked by the client)."),
 			fromManifest(gatewayRule, device, "gateway",
-				"工作区的 IPv4 地址，隧道只路由到这一个地址。"),
+				"IPv4 address of the workspace; the tunnel routes to this one address only."),
 			fromManifest(endpointsRule, device, "endpoints",
-				"Hub 线路，顺序同设备包，第一项为默认；线路名不重复（由客户端检查）。"),
+				"Hub routes, in the order of the device bundle; the first is the default. Route names are unique (checked by the client)."),
 			fromManifest(mtuRule, device, "mtu",
-				"隧道 MTU。设备包省略时为 1280。"),
+				"Tunnel MTU. 1280 when the device bundle omits it."),
 			fromManifest(desktopRule, device, "desktop_url",
-				"工作区桌面入口，同设备包的 desktop_url。"),
+				"Desktop entry of the workspace, as desktop_url in the device bundle."),
 			fromManifest(leafRule, device, "tls_certificate_sha256",
-				"桌面入口叶证书 DER 的 sha256，64 位小写 hex，同设备包；verify 用它比对证书指纹。"),
+				"sha256 of the DER of the desktop entry's leaf certificate, 64 lower-case hex digits, as in the device bundle; verify compares the certificate fingerprint with it."),
 		}, endpoint...),
 	}
 }
@@ -185,17 +185,17 @@ func AntiRollbackConstraints() Table {
 		Fields: []bundle.Constraint{
 			versionEntry(record),
 			{Object: record, Field: "highest_release",
-				Description: "已验证的最高发布版本，没有时为空字符串。"},
+				Description: "Highest verified release version; the empty string when there is none."},
 			{Object: record, Field: "rejected_releases",
-				Description: "不得安装的发布版本，可为空数组。"},
+				Description: "Release versions that must not be installed; may be an empty array."},
 			{Object: record, Field: "issued_at",
-				Description: "每个设备见过的最高签发时间，用来拒绝更旧的设备包；可为空对象。"},
+				Description: "Highest issue time seen for each device, used to refuse older device bundles; may be an empty object."},
 		},
 		Maps: []MapConstraint{{Object: record, Field: "issued_at",
 			Key: fromManifest(deviceIDRule, "", "",
-				"设备标识，规则同设备包的 device_id。"),
+				"Device identifier, with the rules of device_id in the device bundle."),
 			Value: fromManifest(issuedAtRule, "", "",
-				"签发时间，UTC RFC 3339，精确到秒，无小数秒；须为真实的日期时间，年份不小于 1（由客户端检查）。"),
+				"Issue time, UTC RFC 3339, to the second, without fractional seconds; must be a real date and time with a year of at least 1 (checked by the client)."),
 		}},
 	}
 }

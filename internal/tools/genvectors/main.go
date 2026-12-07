@@ -17,21 +17,23 @@ import (
 // vectorDir is slash-separated and relative to the repository root.
 const vectorDir = "docs/contracts/testdata/bundle-v3"
 
-const readme = `# 设备包 v3 测试向量
+const readme = `# Device bundle v3 test vectors
 
-**仅测试。** 这里的密钥不对应任何真实设备，地址均为文档保留地址。
+**Test only.** The keys here belong to no real device; all addresses are documentation-reserved addresses.
 
-由 ` + "`make vectors`" + `（` + "`internal/tools/genvectors`" + `）整组生成，不要手工修改。每次运行都在内存中
-生成新的签名密钥，写出公钥与签名后丢弃签名私钥；每个 zip 内的 ` + "`wg.key`" + ` 与 ` + "`client-key`" + ` 是
-同一次运行生成的、只用于测试的设备私钥。仓库里没有任何签名私钥。
+Generated as a whole set by ` + "`make vectors`" + ` (` + "`internal/tools/genvectors`" + `); do not edit by hand. Every run
+generates new signing keys in memory and discards the signing private keys after writing the public keys
+and signatures; the ` + "`wg.key`" + ` and ` + "`client-key`" + ` in each zip are test-only device private keys generated
+by the same run. The repository holds no signing private key.
 
-- ` + "`vectors.json`" + `：每个向量的名称、说明、预期结果码 ` + "`code`" + `、首个失败的层 ` + "`layer`" + `（0 表示通过）；
-  正向向量另有全局签名输入的 hex；` + "`params`" + ` 是让缺陷可观察的公开信息。
-- ` + "`bundle-keyset.pub`" + `：测试设备包公钥集合，由若干 minisign 公钥文件首尾相接而成。
-- ` + "`release-keyset.pub`" + `：测试发布公钥集合，不能用来验证设备包。
-- ` + "`<向量名>/`" + `：` + "`device-bundle.zip`" + ` 与 ` + "`device-bundle.sha256`" + `。
+- ` + "`vectors.json`" + `: for each vector its name, description, expected result code ` + "`code`" + ` and first failing
+  layer ` + "`layer`" + ` (0 means it passes); positive vectors also carry the hex of the global signature input;
+  ` + "`params`" + ` is public information that makes the defect observable.
+- ` + "`bundle-keyset.pub`" + `: the test device bundle key set, several minisign public key files concatenated.
+- ` + "`release-keyset.pub`" + `: the test release key set; it cannot verify device bundles.
+- ` + "`<vector name>/`" + `: ` + "`device-bundle.zip`" + ` and ` + "`device-bundle.sha256`" + `.
 
-校验分层见 [bundle-v3.md](../../bundle-v3.md)，签名格式见 [signing.md](../../signing.md)。
+The validation layers are in [bundle-v3.md](../../bundle-v3.md), the signature format in [signing.md](../../signing.md).
 `
 
 // findRoot walks up from dir to the directory holding go.mod.

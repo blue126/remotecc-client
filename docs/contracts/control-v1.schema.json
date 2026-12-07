@@ -20,7 +20,7 @@
       "type": "object",
       "properties": {
         "v": {
-          "description": "协议版本，主版本.次版本，均为无前导零的十进制数。主版本不同即拒绝连接，次版本更高仍兼容；本版本为 1.0。",
+          "description": "Protocol version, major.minor, both decimal numbers without leading zeros. A different major version refuses the connection; a higher minor version is still compatible. This version is 1.0.",
           "type": "string",
           "pattern": "^(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)$"
         }
@@ -35,12 +35,12 @@
       "type": "object",
       "properties": {
         "id": {
-          "description": "请求标识，1 到 64 个可见 ASCII 字符（不含空格），原样出现在响应中。",
+          "description": "Request identifier: 1 to 64 visible ASCII characters (no space), echoed unchanged in the response.",
           "type": "string",
           "pattern": "^[!-~]{1,64}$"
         },
         "cmd": {
-          "description": "命令名。未知命令得到 COMMAND_REJECTED。",
+          "description": "Command name. An unknown command gets COMMAND_REJECTED.",
           "type": "string",
           "enum": [
             "status",
@@ -54,7 +54,7 @@
           ]
         },
         "args": {
-          "description": "命令参数。缺省或为 null 时等于空对象。各命令的参数见 $defs 中的 args.<命令名>：参数封闭，值都是字符串；未知参数与重复参数（schema 无法表达，由守护进程另行检查）都得到 COMMAND_REJECTED。",
+          "description": "Command arguments. Missing or null means the empty object. The arguments of each command are in args.<command name> under $defs: they are closed and every value is a string; unknown arguments and repeated arguments (which a schema cannot express; the daemon checks them separately) both get COMMAND_REJECTED.",
           "type": [
             "object",
             "null"
@@ -256,7 +256,7 @@
       "type": "object",
       "properties": {
         "id": {
-          "description": "所答请求的标识；没有合法标识时（如请求无法解析、连接被拒绝）为 null。",
+          "description": "Identifier of the request answered; null when there is no valid identifier (for example the request cannot be parsed or the connection is refused).",
           "type": [
             "string",
             "null"
@@ -264,19 +264,19 @@
           "pattern": "^[!-~]{1,64}$"
         },
         "code": {
-          "description": "结果码，含义与下一步见 result-codes.md；新增结果码是兼容变化。",
+          "description": "Result code; its meaning and next step are in result-codes.md. Adding result codes is a compatible change.",
           "type": "string",
           "pattern": "^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$"
         },
         "data": {
-          "description": "结果数据，对象或 null；status 的数据见 $defs/status_data。",
+          "description": "Result data, an object or null; the data of status is $defs/status_data.",
           "type": [
             "object",
             "null"
           ]
         },
         "next": {
-          "description": "下一页的游标，作为 logs 的 cursor 原样发回；没有下一页时为 null。",
+          "description": "Cursor of the next page, sent back unchanged as the cursor of logs; null when there is no next page.",
           "type": [
             "string",
             "null"
@@ -296,58 +296,58 @@
       "type": "object",
       "properties": {
         "version": {
-          "description": "守护进程的版本，SemVer。",
+          "description": "Version of the daemon, SemVer.",
           "type": "string"
         },
         "device_id": {
-          "description": "隧道所属的设备；没有隧道时为最近读到的设备；读取失败或尚未读取时为 null。",
+          "description": "The device the tunnel belongs to; without a tunnel, the device read most recently; null when reading failed or nothing has been read yet.",
           "type": [
             "string",
             "null"
           ]
         },
         "auto_check": {
-          "description": "守护进程是否自动检查更新。",
+          "description": "Whether the daemon checks for updates automatically.",
           "type": "boolean"
         },
         "tunnel": {
-          "description": "隧道状态：down（按要求断开）、connecting（应有隧道但尚未建立）、up（隧道在，不代表有握手）。取值可增。",
+          "description": "Tunnel state: down (disconnected as requested), connecting (a tunnel is wanted but not yet up), up (the tunnel exists, which does not imply a handshake). More values may be added.",
           "type": "string"
         },
         "route": {
-          "description": "隧道所用线路的名称；没有隧道时为 null。",
+          "description": "Name of the route the tunnel uses; null without a tunnel.",
           "type": [
             "string",
             "null"
           ]
         },
         "last_handshake": {
-          "description": "隧道最近一次握手的时间，UTC RFC 3339，精确到秒；没有或未知时为 null。",
+          "description": "Time of the tunnel's latest handshake, UTC RFC 3339, to the second; null when there is none or it is unknown.",
           "type": [
             "string",
             "null"
           ]
         },
         "employee_state_dir": {
-          "description": "员工状态目录的绝对路径，同 state.json；默认布局下最后一级目录名是 device_id，verify 据此判断守护进程是否属于本设备。",
+          "description": "Absolute path of the employee state directory, as in state.json; in the default layout its last component is the device_id, by which verify tells whether the daemon belongs to this device.",
           "type": "string"
         },
         "vm_hostname": {
-          "description": "device_id 所指设备的工作区主机名，同设备包的 vm_hostname；device_id 为 null 时为 null。",
+          "description": "Workspace host name of the device named by device_id, as vm_hostname in the device bundle; null when device_id is null.",
           "type": [
             "string",
             "null"
           ]
         },
         "tls_certificate_sha256": {
-          "description": "device_id 所指设备的桌面入口叶证书 DER 的 sha256，64 位小写 hex，同设备包；device_id 为 null 时为 null。",
+          "description": "sha256 of the DER of the desktop entry's leaf certificate of the device named by device_id, 64 lower-case hex digits, as in the device bundle; null when device_id is null.",
           "type": [
             "string",
             "null"
           ]
         },
         "desktop_url": {
-          "description": "device_id 所指设备的桌面入口，同设备包的 desktop_url；device_id 为 null 时为 null。",
+          "description": "Desktop entry of the device named by device_id, as desktop_url in the device bundle; null when device_id is null.",
           "type": [
             "string",
             "null"
@@ -369,32 +369,32 @@
       "additionalProperties": true
     },
     "args.status": {
-      "description": "参数：查询守护进程的状态，数据见 status_data。",
+      "description": "Arguments: Queries the daemon's status; the data is status_data.",
       "type": "object",
       "properties": {},
       "required": [],
       "additionalProperties": false
     },
     "args.up": {
-      "description": "参数：连接隧道，并等待握手。",
+      "description": "Arguments: Connects the tunnel and waits for the handshake.",
       "type": "object",
       "properties": {},
       "required": [],
       "additionalProperties": false
     },
     "args.down": {
-      "description": "参数：断开隧道。",
+      "description": "Arguments: Disconnects the tunnel.",
       "type": "object",
       "properties": {},
       "required": [],
       "additionalProperties": false
     },
     "args.route": {
-      "description": "参数：选择线路。",
+      "description": "Arguments: Selects a route.",
       "type": "object",
       "properties": {
         "name": {
-          "description": "线路名，1 到 32 个码点，不含空白与控制字符（空格以外的空白由守护进程另行检查）；只按相等查找当前设备的线路。",
+          "description": "Route name: 1 to 32 code points, no white space or control characters (white space other than the space is checked separately by the daemon); looked up among the current device's routes by equality only.",
           "type": "string",
           "pattern": "^[^\\x00-\\x20\\x7f-\\x9f]+$",
           "maxLength": 32
@@ -406,25 +406,25 @@
       "additionalProperties": false
     },
     "args.check-update": {
-      "description": "参数：检查更新。",
+      "description": "Arguments: Checks for updates.",
       "type": "object",
       "properties": {},
       "required": [],
       "additionalProperties": false
     },
     "args.apply-update": {
-      "description": "参数：安装更新。",
+      "description": "Arguments: Installs an update.",
       "type": "object",
       "properties": {},
       "required": [],
       "additionalProperties": false
     },
     "args.set-auto-check": {
-      "description": "参数：打开或关闭自动检查更新。",
+      "description": "Arguments: Turns automatic update checks on or off.",
       "type": "object",
       "properties": {
         "state": {
-          "description": "打开或关闭自动检查更新。",
+          "description": "Turns automatic update checks on or off.",
           "type": "string",
           "enum": [
             "on",
@@ -438,11 +438,11 @@
       "additionalProperties": false
     },
     "args.logs": {
-      "description": "参数：取一页日志。",
+      "description": "Arguments: Fetches one page of logs.",
       "type": "object",
       "properties": {
         "cursor": {
-          "description": "上一页响应的 next，1 到 64 个 A-Z、a-z、0-9、_ 与 - 字符；第一页不带。",
+          "description": "The next of the previous page's response: 1 to 64 characters from A-Z, a-z, 0-9, _ and -; absent for the first page.",
           "type": "string",
           "pattern": "^[A-Za-z0-9_-]{1,64}$"
         }

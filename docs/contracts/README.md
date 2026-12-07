@@ -4,6 +4,11 @@ External contracts of the remotecc client. The Go code is the single source
 of truth (AD-9, AD-17); the files listed under "Generated" are rendered from
 it and must not be edited by hand.
 
+This directory is written in English, an exception to the client's rule
+"docs in Chinese, code comments in English"; the user-facing copy it shows
+(the result code texts in `result-codes.md` and the TUI copy in
+`tui-copy.md`) stays Chinese.
+
 ## Generated
 
 Rendered by `make generate` (`go generate ./...`).
