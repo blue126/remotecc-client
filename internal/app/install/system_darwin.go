@@ -83,6 +83,7 @@ func systemDeps(version string) (Deps, *Result) {
 			return darwin.NewUserFS(run, exe, u.UID, u.GID)
 		},
 		Service:    svc,
+		Legacy:     darwin.NewLegacyTunnel(run),
 		Lock:       darwin.NewInstanceLock(lock.Path),
 		Executable: exe,
 		Control:    darwin.NewControlDialer(paths.ControlEndpoint()),

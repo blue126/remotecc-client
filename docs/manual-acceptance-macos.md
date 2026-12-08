@@ -106,6 +106,20 @@ snap > /tmp/before; <运行该项的命令>; snap > /tmp/after; diff /tmp/before
 
 完成本节后，第二节各项即可执行。
 
+## 一（再续）、旧隧道发现与归属核对（3.1）
+
+同一台测试 Mac，先用 bootstrap（`onboarding/scripts/unix.sh setup`）以测试设备的 v2 设备包起好旧 wg-quick 隧道（默认状态根 `~/EmployeeWorkspace/devices/oci-hub/`），再用同一 `device_id`、换发新密钥的 v3 测试包运行 install。下面的 `<tunnel>` 是 v3 manifest 的 `tunnel_name`，`<GATEWAY>` 是 `ssh_gateway`。每项前后各记一次 `ifconfig -a`、`netstat -rn -f inet`、`sudo ls -la /var/run/wireguard`、`ls -laR ~/EmployeeWorkspace/devices` 与 `shasum ~/EmployeeWorkspace/devices/oci-hub/<device_id>/*`，并保留 install 的 `--json` 输出与 `sudo cat "$ROOT/logs/install.log"`。本节只核对发现与核对：认出旧隧道后守护进程会因地址冲突起不来（拆旧隧道是 Story 3.2），install 的最终码不在此核对。
+
+| 项 | 做法 | 核对 |
+| --- | --- | --- |
+| 认出本设备旧隧道 | 旧隧道运行中（`sudo cat /var/run/wireguard/<tunnel>.name` 得 `utunN`），运行 `sudo bin/remotecc install --allow-dev-build --json` | 不是 `TUNNEL_CONFLICT`、`ROUTE_CONFLICT`；`install.log` 有一行 `legacy tunnel <tunnel> on utunN is this device's; it is not stopped yet`；旧隧道仍在运行（`utunN` 仍在 `ifconfig` 中），旧状态目录内容与 `shasum` 不变；`install.log` 与保存的 `--json` 输出中都没有旧 `wg.key` 内容（`sudo grep -cFf ~/EmployeeWorkspace/devices/oci-hub/<device_id>/wg.key "$ROOT/logs/install.log"` 与 `grep -cFf ~/EmployeeWorkspace/devices/oci-hub/<device_id>/wg.key <保存的输出文件>` 均为 0；私钥不出现在命令行上） |
+| 旧公钥不符 | 备份旧 `manifest.json`，把其中 `client_wireguard_public_key` 换成另一个合法公钥（如 `wg genkey \| wg pubkey` 的输出），旧隧道保持运行，运行 install；之后恢复备份 | `TUNNEL_CONFLICT`，detail（`--verbose`）写 `utunN` 与 `interface public key`，不含任何密钥；安装目录、员工文件、`~/.ssh/config`、旧隧道均不变；`sudo launchctl list com.github.blue126.remotecc` 与运行前一致 |
+| 无运行中的同名隧道 | 重启 Mac（wg-quick 隧道随之消失，`.name` 可能残留），把旧 `manifest.json` 改坏（`chmod 000` 或写入 `{`），运行 install；之后恢复 | 不报 `TUNNEL_CONFLICT`，旧状态目录的损坏不影响 install；`install.log` 中没有 `legacy tunnel` 一行 |
+| 首次安装时地址被占（`ROUTE_CONFLICT`） | 未装 remotecc、无旧隧道时，另起一条与本设备无关的 wg-quick 隧道，其 `AllowedIPs` 含 `<GATEWAY>/32`（或 `Address` 用设备地址），运行 install；之后停掉它 | `ROUTE_CONFLICT`，detail 写那条隧道的 `utunM`；安装目录不存在或不变，未注册服务（`sudo launchctl list com.github.blue126.remotecc` 报找不到），员工文件不变；那条隧道仍在运行，路由不变 |
+| 重装时地址被占（`ROUTE_CONFLICT`） | remotecc 已装好且守护进程运行、隧道 up 后，另起上一项那条隧道（它起不来或路由冲突也无妨，只要 `<GATEWAY>` 的路由或地址被它占着），再运行 install | `ROUTE_CONFLICT`，detail 写 `utunM` 并说明守护进程已重新启动；`sudo launchctl list com.github.blue126.remotecc` 有新 pid；`versions/`、`current`、`wg.key`、`device.json`、`state.json`、`antirollback.json` 与运行前相同（`sudo shasum`），只有 `install.log` 多了一段；员工文件不变；那条隧道未被改动。停掉它后守护进程自行恢复隧道 |
+| 重装时只有自己的接口 | remotecc 已装好且隧道 up、无其他隧道，再运行 install | 不报 `ROUTE_CONFLICT`，照常完成 |
+
+
 ## 二、安装后的守护进程
 
 以下各项要求守护进程已由安装注册并运行（Story 1.13 的 `sudo remotecc install --allow-dev-build <测试设备包>`）；安装角色完成前只能做第一节。

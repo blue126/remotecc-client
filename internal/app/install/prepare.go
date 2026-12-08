@@ -52,7 +52,11 @@ func layoutOf(roots paths.Roots, version string) (layout, error) {
 //     state files can be written. A failure here changes nothing.
 //  2. It takes the install lock, holding it to the end, and checks the
 //     version again under it.
-//  3. A running daemon is stopped through the service manager.
+//  3. A running daemon is stopped through the service manager. When it
+//     ran, or validate left the check to here, no interface other than a
+//     confirmed legacy tunnel may hold the workspace or the device address
+//     (ROUTE_CONFLICT); the daemon is started again then, and nothing in
+//     the install directory has changed but the data root and install.log.
 //  4. The binary goes to versions/<version>/remotecc and current is switched
 //     to it; wg.key is created, kept or replaced; Commit writes
 //     antirollback.json, device.json and state.json.
@@ -118,8 +122,8 @@ func prepare(deps Deps, p *plan, then func(prior port.ServiceStatus) Result) Res
 	}
 	// restore starts a daemon that was running again after a failure
 	// before current is switched, so that a failed reinstall does not leave
-	// the machine without one.
-	restore := func(d string) Result {
+	// the machine without one, and returns code.
+	restore := func(code codes.Code, d string) Result {
 		if running {
 			if err := deps.Service.Start(); err != nil {
 				d += "; the daemon was stopped and could not be started again: " + err.Error()
@@ -127,7 +131,15 @@ func prepare(deps Deps, p *plan, then func(prior port.ServiceStatus) Result) Res
 				d += "; the daemon was started again"
 			}
 		}
-		return fail(codes.InternalError, d)
+		return fail(code, d)
+	}
+	// The interface of a daemon that ran is gone now: what still holds the
+	// workspace or the device address is someone else. A check validate
+	// left here runs whatever the state read now.
+	if running || p.routesDeferred {
+		if code, d := p.checkRoutes(deps); code != "" {
+			return restore(code, d)
+		}
 	}
 
 	for _, d := range []struct {
@@ -135,7 +147,7 @@ func prepare(deps Deps, p *plan, then func(prior port.ServiceStatus) Result) Res
 		mode fs.FileMode
 	}{{l.versions, paths.ProgramDirMode}, {l.versionDir, paths.ProgramDirMode}, {l.logDir, paths.LogDirMode}} {
 		if err := deps.PrivFS.MkdirAll(d.dir, d.mode); err != nil {
-			return restore("cannot create " + d.dir + ": " + err.Error())
+			return restore(codes.InternalError, "cannot create "+d.dir+": "+err.Error())
 		}
 	}
 	previous := ""
@@ -143,10 +155,10 @@ func prepare(deps Deps, p *plan, then func(prior port.ServiceStatus) Result) Res
 		previous, _ = paths.LinkVersion(deps.Roots, target)
 	}
 	if err := deps.PrivFS.WriteFileAtomic(l.binary, program, paths.ProgramMode); err != nil {
-		return restore("cannot write " + l.binary + ": " + err.Error())
+		return restore(codes.InternalError, "cannot write "+l.binary+": "+err.Error())
 	}
 	if err := deps.PrivFS.SymlinkAtomic(l.currentTarget, l.current); err != nil {
-		return restore("cannot switch current to " + l.currentTarget + ": " + err.Error())
+		return restore(codes.InternalError, "cannot switch current to "+l.currentTarget+": "+err.Error())
 	}
 	// incomplete is a failure after current was switched: the daemon is not
 	// started again, since current, wg.key and the state files may not

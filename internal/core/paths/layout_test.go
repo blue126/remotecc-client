@@ -100,3 +100,45 @@ func TestEmployeePaths(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyPaths(t *testing.T) {
+	const legacy = "/Users/alice/EmployeeWorkspace/devices/oci-hub"
+	if got, err := legacyStateRoot("darwin", "/Users/alice/"); err != nil || got != legacy {
+		t.Errorf("root: %q, %v", got, err)
+	}
+	if got, err := legacyMarker("darwin", "/Users/alice"); err != nil || got != legacy+"/.workspace-onboarding" {
+		t.Errorf("marker: %q, %v", got, err)
+	}
+	if got, err := legacyDeviceDir("darwin", "/Users/alice", "demo"); err != nil || got != legacy+"/demo" {
+		t.Errorf("device dir: %q, %v", got, err)
+	}
+	if got, err := legacyManifest("darwin", "/Users/alice", "demo"); err != nil || got != legacy+"/demo/manifest.json" {
+		t.Errorf("manifest: %q, %v", got, err)
+	}
+	if got, err := legacyManifest("windows", `C:\Users\alice\`, "demo"); err != nil || got != `C:\Users\alice\EmployeeWorkspace\devices\oci-hub\demo\manifest.json` {
+		t.Errorf("windows manifest: %q, %v", got, err)
+	}
+	for _, home := range []string{"", "Users/alice", "~"} {
+		if _, err := legacyStateRoot("darwin", home); !errors.Is(err, ErrRoots) {
+			t.Errorf("root of %q: %v", home, err)
+		}
+		if _, err := legacyMarker("darwin", home); !errors.Is(err, ErrRoots) {
+			t.Errorf("marker of %q: %v", home, err)
+		}
+		if _, err := legacyManifest("darwin", home, "demo"); !errors.Is(err, ErrRoots) {
+			t.Errorf("manifest of %q: %v", home, err)
+		}
+	}
+	for _, id := range []string{"", "..", "a/b"} {
+		if _, err := legacyManifest("darwin", "/Users/alice", id); !errors.Is(err, ErrName) {
+			t.Errorf("device %q: %v", id, err)
+		}
+		if _, err := legacyDeviceDir("darwin", "/Users/alice", id); !errors.Is(err, ErrName) {
+			t.Errorf("device dir %q: %v", id, err)
+		}
+	}
+	// The public functions are those of this system.
+	if got, err := LegacyManifest("/Users/alice", "demo"); err != nil || got == "" {
+		t.Errorf("LegacyManifest: %q, %v", got, err)
+	}
+}

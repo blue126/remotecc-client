@@ -158,6 +158,74 @@ func employeeStateParents(goos, home string) ([]string, error) {
 	return []string{h, ws, join(goos, ws, appDirName)}, nil
 }
 
+// The legacy state directory of the bootstrap script, below the home
+// directory: <home>/EmployeeWorkspace/devices/oci-hub/<deviceID>, with the
+// marker of the script in the root above the device directories. Only the
+// default root is known; a root the employee chose then is not.
+const (
+	legacyDevicesDirName = "devices"
+	legacyProfileDirName = "oci-hub"
+	legacyMarkerName     = ".workspace-onboarding"
+	legacyManifestName   = "manifest.json"
+)
+
+// LegacyStateRoot returns the root of the legacy state directories of the
+// bootstrap script: <home>/EmployeeWorkspace/devices/oci-hub. It is read
+// only, as the employee, to confirm that a running legacy tunnel is this
+// device's (AD-6). It returns ErrRoots for a home that is not absolute.
+func LegacyStateRoot(home string) (string, error) { return legacyStateRoot(runtime.GOOS, home) }
+
+func legacyStateRoot(goos, home string) (string, error) {
+	if !isAbs(goos, home) {
+		return "", ErrRoots
+	}
+	return join(goos, home, workspaceDirName, legacyDevicesDirName, legacyProfileDirName), nil
+}
+
+// LegacyMarker returns the marker the bootstrap script left in the legacy
+// state root: <root>/.workspace-onboarding.
+func LegacyMarker(home string) (string, error) { return legacyMarker(runtime.GOOS, home) }
+
+func legacyMarker(goos, home string) (string, error) {
+	root, err := legacyStateRoot(goos, home)
+	if err != nil {
+		return "", err
+	}
+	return join(goos, root, legacyMarkerName), nil
+}
+
+// LegacyDeviceDir returns the legacy state directory of a device:
+// <root>/<deviceID>. It returns ErrRoots or ErrName.
+func LegacyDeviceDir(home, deviceID string) (string, error) {
+	return legacyDeviceDir(runtime.GOOS, home, deviceID)
+}
+
+func legacyDeviceDir(goos, home, deviceID string) (string, error) {
+	root, err := legacyStateRoot(goos, home)
+	if err != nil {
+		return "", err
+	}
+	if !component(deviceID) {
+		return "", ErrName
+	}
+	return join(goos, root, deviceID), nil
+}
+
+// LegacyManifest returns the manifest.json of the bundle the bootstrap
+// script installed for a device: <root>/<deviceID>/manifest.json. It
+// returns ErrRoots or ErrName.
+func LegacyManifest(home, deviceID string) (string, error) {
+	return legacyManifest(runtime.GOOS, home, deviceID)
+}
+
+func legacyManifest(goos, home, deviceID string) (string, error) {
+	dir, err := legacyDeviceDir(goos, home, deviceID)
+	if err != nil {
+		return "", err
+	}
+	return join(goos, dir, legacyManifestName), nil
+}
+
 // Modes of the files of the employee.
 const (
 	// EmployeeStateDirMode is the mode of the employee state directory.

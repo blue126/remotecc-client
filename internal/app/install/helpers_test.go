@@ -51,6 +51,38 @@ type recUserFS struct {
 	afterRead func(p string)
 	// failWrite makes WriteFileAtomic of a path fail without a change.
 	failWrite map[string]error
+	// failRead makes ReadFile and Inspect of a path fail.
+	failRead map[string]error
+	// inspects counts Inspect by path.
+	inspects map[string]int
+}
+
+func (r *recUserFS) Inspect(p string) (port.FileStat, error) {
+	r.mu.Lock()
+	r.inspects[p]++
+	err := r.failRead[p]
+	r.mu.Unlock()
+	if err != nil {
+		return port.FileStat{}, err
+	}
+	return r.UserFS.Inspect(p)
+}
+
+// touched reports whether a path below dir was read or described.
+func (r *recUserFS) touched(dir string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for p := range r.reads {
+		if strings.HasPrefix(p, dir) {
+			return true
+		}
+	}
+	for p := range r.inspects {
+		if strings.HasPrefix(p, dir) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *recUserFS) wrote(op, p string) {
@@ -60,7 +92,13 @@ func (r *recUserFS) wrote(op, p string) {
 }
 
 func (r *recUserFS) ReadFile(p string) ([]byte, error) {
+	r.mu.Lock()
+	failed := r.failRead[p]
+	r.mu.Unlock()
 	data, err := r.UserFS.ReadFile(p)
+	if failed != nil {
+		data, err = nil, failed
+	}
 	r.mu.Lock()
 	r.reads[p]++
 	after := r.afterRead
@@ -100,8 +138,11 @@ type testEnv struct {
 	home *fake.UserFS
 	ufs  *recUserFS
 	svc  *fake.Service
-	lock *fake.InstanceLock
-	env  *fake.Env
+	// legacy has no running tunnel and nobody holding an address until a
+	// test says so.
+	legacy *fake.LegacyTunnel
+	lock   *fake.InstanceLock
+	env    *fake.Env
 	// daemon answers status on the control channel; procs runs verify.
 	daemon *daemonStub
 	procs  *fake.ProcRunner
@@ -109,26 +150,29 @@ type testEnv struct {
 	deps   Deps
 	// userFSFor records whom UserFS was made for.
 	userFSFor []port.User
-	// mark is the number of PrivFS writes before the run.
-	mark int
+	// mark is the number of PrivFS writes before the run, and svcMark that
+	// of the calls of the service manager.
+	mark, svcMark int
 }
 
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
 	setBuild(t, buildinfo.DevVersion, strings.Join(keyLines(t, "bundle-keyset.pub"), ","))
 	e := &testEnv{
-		t:    t,
-		priv: fake.NewPrivFS(),
-		home: fake.NewUserFS(),
-		svc:  &fake.Service{},
-		lock: &fake.InstanceLock{},
+		t:      t,
+		priv:   fake.NewPrivFS(),
+		home:   fake.NewUserFS(),
+		svc:    &fake.Service{},
+		legacy: &fake.LegacyTunnel{},
+		lock:   &fake.InstanceLock{},
 		env: &fake.Env{
 			IsElevated: true,
 			User:       port.Identity{Kind: port.IdentityUID, Value: "501"},
 			Users:      []port.User{alice, bob, admin},
 		},
 	}
-	e.ufs = &recUserFS{UserFS: e.home, reads: map[string]int{}, failWrite: map[string]error{}}
+	e.ufs = &recUserFS{UserFS: e.home, reads: map[string]int{}, failWrite: map[string]error{},
+		failRead: map[string]error{}, inspects: map[string]int{}}
 	e.daemon = &daemonStub{tunnel: func(int) control.TunnelState { return control.TunnelStateUp }}
 	e.procs = &fake.ProcRunner{Handler: verifyAnswer(codes.ConnectionVerified)}
 	e.clock = fake.NewClock(time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC))
@@ -152,6 +196,7 @@ func newTestEnv(t *testing.T) *testEnv {
 			return e.ufs, nil
 		},
 		Service:    e.svc,
+		Legacy:     e.legacy,
 		Lock:       e.lock,
 		Executable: exePath,
 		Control:    &fake.ControlDialer{Handler: e.daemon.handle},
@@ -264,19 +309,27 @@ func (e *testEnv) putBundle(dir, stem, vector string) {
 	must(e.t, e.home.WriteFileAtomic(dir+"/"+stem+".sha256", digest, 0o600))
 }
 
-// startMark remembers the writes so far; noChange compares with it.
-func (e *testEnv) startMark() { e.mark = len(e.priv.Writes()) }
+// startMark remembers the writes and service calls so far; noChange
+// compares with it.
+func (e *testEnv) startMark() {
+	e.mark = len(e.priv.Writes())
+	e.svcMark = len(e.svc.Calls())
+}
 
-// noChange checks that nothing was written, the service manager was not
-// called, the install lock was not taken and the files of the employee were
-// not touched.
+// noChange checks that nothing was written, the service manager was asked
+// at most once for the state of the service and not called otherwise, no
+// legacy tunnel was stopped or restored, the install lock was not taken and
+// the files of the employee were not touched.
 func (e *testEnv) noChange(what string) {
 	e.t.Helper()
 	if w := e.priv.Writes()[e.mark:]; len(w) != 0 {
 		e.t.Errorf("%s: install directory writes %+v", what, w)
 	}
-	if c := e.svc.Calls(); len(c) != 0 {
+	if c := e.svc.Calls()[e.svcMark:]; len(c) > 1 || len(c) == 1 && c[0] != "Status" {
 		e.t.Errorf("%s: service calls %q", what, c)
+	}
+	if stops, restores := e.legacy.Calls(); stops != 0 || restores != 0 {
+		e.t.Errorf("%s: legacy tunnel stopped %d, restored %d times", what, stops, restores)
 	}
 	if e.lock.Held() {
 		e.t.Errorf("%s: install lock held", what)
@@ -296,6 +349,7 @@ func (e *testEnv) runFailing(req Request) Result {
 		e.t.Fatalf("validate passed")
 	}
 	e.noChange("validate")
+	e.startMark()
 	res := Run(e.deps, req)
 	if res.Code != vres.Code {
 		e.t.Errorf("Run %s, validate %s", res.Code, vres.Code)

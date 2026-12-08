@@ -41,6 +41,9 @@ func TestSystemDeps(t *testing.T) {
 	if _, ok := deps.Control.(*darwin.ControlDialer); !ok {
 		t.Errorf("control %T", deps.Control)
 	}
+	if _, ok := deps.Legacy.(*darwin.LegacyTunnel); !ok {
+		t.Errorf("legacy %T", deps.Legacy)
+	}
 	if _, ok := deps.Procs.(*darwin.ProcRunner); !ok {
 		t.Errorf("procs %T", deps.Procs)
 	}

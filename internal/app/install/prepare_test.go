@@ -99,7 +99,7 @@ func TestPrepare(t *testing.T) {
 	}
 	wantPrepared(t, e, "1.2.3")
 	// Registered by prepare, started by finish.
-	wantCalls(t, e.svc, "Status", "Install", "Start")
+	wantCalls(t, e.svc, "Status", "Status", "Install", "Start")
 	if st, _ := e.svc.Status(); st != port.ServiceRunning {
 		t.Errorf("service %s", st)
 	}
@@ -162,7 +162,7 @@ func TestPrepareResumes(t *testing.T) {
 	if _, err := e.priv.Lstat(root + "/device.json"); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("device.json: %v", err)
 	}
-	wantCalls(t, e.svc, "Status")
+	wantCalls(t, e.svc, "Status", "Status")
 	if e.lock.Held() {
 		t.Error("lock kept after a failure")
 	}
@@ -215,7 +215,7 @@ func TestReinstall(t *testing.T) {
 		e.deps.Version = v
 		res := Run(e.deps, Request{})
 		wantCode(t, res, codes.Installed)
-		wantCalls(t, e.svc, "Status", "Stop", "Start")
+		wantCalls(t, e.svc, "Status", "Status", "Stop", "Start")
 		if st, _ := e.svc.Status(); st != port.ServiceRunning {
 			t.Errorf("%s: service %s", v, st)
 		}
@@ -231,7 +231,7 @@ func TestReinstall(t *testing.T) {
 	e.deps.Service = e.svc
 	e.deps.Version = "1.3.0"
 	wantCode(t, Run(e.deps, Request{}), codes.Installed)
-	wantCalls(t, e.svc, "Status", "Start")
+	wantCalls(t, e.svc, "Status", "Status", "Start")
 
 	// The same version again still trims: current and, since current was
 	// already 1.3.0, the highest other version.
@@ -278,7 +278,7 @@ func TestPrepareFailureRestartsDaemon(t *testing.T) {
 	e.priv.FailWrite(root+"/versions/2.0.0/remotecc", errors.New("disk full"), false)
 	res := Run(e.deps, Request{})
 	wantCode(t, res, codes.InternalError)
-	wantCalls(t, e.svc, "Status", "Stop", "Start")
+	wantCalls(t, e.svc, "Status", "Status", "Stop", "Start")
 	if !strings.Contains(res.Detail, "started again") {
 		t.Errorf("detail %q", res.Detail)
 	}
@@ -301,7 +301,7 @@ func TestPrepareFailureAfterSwitchKeepsDaemonStopped(t *testing.T) {
 		e.priv.FailWrite(root+failing, errors.New("disk full"), false)
 		res := Run(e.deps, Request{})
 		wantCode(t, res, codes.InternalError)
-		wantCalls(t, e.svc, "Status", "Stop")
+		wantCalls(t, e.svc, "Status", "Status", "Stop")
 		if st, _ := e.svc.Status(); st != port.ServiceStopped {
 			t.Errorf("%s: service %s", failing, st)
 		}
@@ -346,7 +346,7 @@ func TestPrepareLockHeld(t *testing.T) {
 	if !strings.Contains(res.Detail, "another install") {
 		t.Errorf("detail %q", res.Detail)
 	}
-	wantCalls(t, e.svc)
+	wantCalls(t, e.svc, "Status")
 	if _, err := e.priv.Lstat(root + "/wg.key"); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("wg.key: %v", err)
 	}
@@ -367,7 +367,7 @@ func TestPrepareRechecksVersionUnderLock(t *testing.T) {
 		t.Fatal("prepare went on")
 		return Result{}
 	}), codes.InstallDowngradeRejected)
-	wantCalls(t, e.svc)
+	wantCalls(t, e.svc, "Status")
 }
 
 func TestTrimVersions(t *testing.T) {

@@ -414,6 +414,34 @@ func TestValidationOrder(t *testing.T) {
 	must(t, e.priv.Chmod("/Library", 0o777))
 	must(t, e.home.Chown(home, 502, 20))
 	wantCode(t, e.runFailing(Request{}), codes.InstallPathUnsafe)
+
+	// Steps 10 and 11: a failure of step 9 wins over both conflicts, which
+	// are not looked at then; TUNNEL_CONFLICT wins over ROUTE_CONFLICT.
+	e = newTestEnv(t)
+	b := okBase(t)
+	info := e.withLegacy()
+	info.PublicKey = "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY="
+	e.legacy.Tunnels[b.Root.TunnelName] = info
+	e.hold(b.Root.Gateway, "utun9")
+	must(t, e.home.Chown(home, 502, 20))
+	wantCode(t, e.runFailing(Request{}), codes.StatePathUnsafe)
+	if len(e.legacy.Found) != 0 || e.legacy.Queries() != 0 {
+		t.Errorf("Find %q, Occupants %d after a failure of step 9", e.legacy.Found, e.legacy.Queries())
+	}
+	must(t, e.home.Chown(home, 501, 20))
+	wantCode(t, e.runFailing(Request{}), codes.TunnelConflict)
+	if e.legacy.Queries() != 0 {
+		t.Error("the addresses were checked after a tunnel conflict")
+	}
+
+	// A development build refused comes before the addresses too.
+	e = newTestEnv(t)
+	e.deps.Version = buildinfo.DevVersion
+	e.hold(b.Root.Gateway, "utun9")
+	wantCode(t, e.runFailing(Request{}), codes.DevBuildRefused)
+	if e.legacy.Queries() != 0 || len(e.svc.Calls()) != 0 {
+		t.Error("steps 10 and 11 ran after an earlier failure")
+	}
 }
 
 // install has no port that changes the network: validation cannot touch

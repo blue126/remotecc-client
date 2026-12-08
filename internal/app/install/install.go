@@ -66,6 +66,10 @@ type Deps struct {
 	UserFS func(u port.User) (port.UserFS, error)
 	// Service is the LaunchDaemon of the daemon.
 	Service port.Service
+	// Legacy finds a running tunnel of the bundle's tunnel name and reads
+	// which interfaces hold the workspace and device addresses. install
+	// only reads through it.
+	Legacy port.LegacyTunnel
 	// Lock is the lock of paths.InstallLockFile, which install and
 	// uninstall hold while they change the install directory.
 	Lock port.InstanceLock
@@ -101,6 +105,16 @@ type plan struct {
 	technical []string
 	// log gathers the lines of install.log.
 	log *installLog
+	// logLines are lines for install.log that validate found, written once
+	// log exists.
+	logLines []string
+	// legacy is the running legacy tunnel confirmed as this device's, which
+	// the migration takes down (Story 3.2), or nil.
+	legacy *port.LegacyInfo
+	// routesDeferred is set when validate found the daemon running and
+	// left the check of the addresses to prepare, after the daemon, whose
+	// interface holds them, is stopped.
+	routesDeferred bool
 }
 
 // Run installs: it validates without changing anything, and only when every
@@ -117,6 +131,9 @@ func Run(deps Deps, req Request) Result {
 	p.log.add("install %s for %s, device %s", deps.Version, p.user.Name, p.bundle.DeviceID)
 	for _, w := range p.warnings {
 		p.log.add("%s", w)
+	}
+	for _, l := range p.logLines {
+		p.log.add("%s", l)
 	}
 	out := prepare(deps, p, func(prior port.ServiceStatus) Result { return finish(deps, p, prior) })
 	p.log.add("result %s", out.Code)
@@ -168,8 +185,10 @@ func (p *plan) detail(d string) string {
 
 // validate runs the checks of install in their order and returns the first
 // failure. It changes nothing: it reads the install directory through
-// PrivFS and the files of the employee through UserFS, and calls neither
-// the service manager nor a write.
+// PrivFS, the files of the employee through UserFS and the network through
+// the read-only calls of LegacyTunnel, and asks the service manager once for
+// the state of the daemon service, which it does not change. It writes
+// nothing and does not take the install lock.
 func validate(deps Deps, req Request) (*plan, *Result) {
 	p := &plan{fields: map[string]any{}}
 	// 1. Elevated.
@@ -239,6 +258,23 @@ func validate(deps Deps, req Request) (*plan, *Result) {
 	}
 	if res := p.checkStateDir(ufs); res != nil {
 		return nil, res
+	}
+	// 10. A running tunnel of the bundle's tunnel name must be this
+	// device's.
+	if res := p.checkLegacy(deps); res != nil {
+		return nil, res
+	}
+	// 11. No other interface may hold the workspace or the device address.
+	// A running daemon holds them itself: then prepare checks once it is
+	// stopped.
+	status, err := deps.Service.Status()
+	if err != nil {
+		return nil, p.fail(codes.InternalError, "cannot read the state of the daemon service: "+err.Error())
+	}
+	if status == port.ServiceRunning {
+		p.routesDeferred = true
+	} else if code, d := p.checkRoutes(deps); code != "" {
+		return nil, p.fail(code, d)
 	}
 	return p, nil
 }

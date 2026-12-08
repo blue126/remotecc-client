@@ -76,6 +76,11 @@ var bundleAPI = []string{
 	"field FilesSHA256.ClientKey string `json:\"client-key\"`",
 	"field FilesSHA256.KnownHosts string `json:\"known_hosts\"`",
 	"field FilesSHA256.WGKey string `json:\"wg.key\"`",
+	`field LegacyManifest.Address netip.Prefix`,
+	`field LegacyManifest.DeviceID string`,
+	`field LegacyManifest.Gateway netip.Addr`,
+	`field LegacyManifest.PeerPublicKey string`,
+	`field LegacyManifest.PublicKey string`,
 	"field ManifestV3.AccessMode string `json:\"access_mode\"`",
 	"field ManifestV3.ClientWireGuardPublicKey string `json:\"client_wireguard_public_key\"`",
 	"field ManifestV3.DesktopURL string `json:\"desktop_url\"`",
@@ -107,6 +112,7 @@ var bundleAPI = []string{
 	`func InnerFileNames() []string`,
 	`func NewSecret(data []byte) Secret`,
 	`func Open(zipData, digest []byte, keys trust.BundleKeys) (*Bundle, error)`,
+	`func ParseLegacyManifest(raw []byte) (LegacyManifest, error)`,
 	`func TunnelName(deviceID string) string`,
 	`func ValidEndpointName(name string) bool`,
 	`method (e *Error) Error() string`,
@@ -125,9 +131,11 @@ var bundleAPI = []string{
 	`type Error struct`,
 	`type FilesSHA256 struct`,
 	`type Layer int`,
+	`type LegacyManifest struct`,
 	`type ManifestV3 struct`,
 	`type RootPart struct`,
 	`type Secret struct`,
+	`var ErrLegacyManifest = errors.New("legacy manifest")`,
 }
 
 // trustAPI is the whole exported API of core/trust.

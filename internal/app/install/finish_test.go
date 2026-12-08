@@ -87,7 +87,7 @@ func TestInstalled(t *testing.T) {
 	if res.LogPath != installLogPath {
 		t.Errorf("log path %q", res.LogPath)
 	}
-	wantCalls(t, e.svc, "Status", "Install", "Start")
+	wantCalls(t, e.svc, "Status", "Status", "Install", "Start")
 
 	// The employee state directory and its files: modes and owner.
 	for p, mode := range map[string]fs.FileMode{
@@ -194,7 +194,7 @@ func TestSSHConfigPrepended(t *testing.T) {
 	if slices.Contains(e.ufs.writes, "WriteFileAtomic "+sshConfig) {
 		t.Errorf("rewritten: %q", e.ufs.writes)
 	}
-	wantCalls(t, e.svc, "Status", "Stop", "Start")
+	wantCalls(t, e.svc, "Status", "Status", "Stop", "Start")
 }
 
 // R6: a failed write leaves ~/.ssh/config as it was; the rest completes.
@@ -210,7 +210,7 @@ func TestSSHConfigWriteFailed(t *testing.T) {
 	if got := e.readHome(sshConfig); got != "Host a\n" {
 		t.Errorf("~/.ssh/config %q", got)
 	}
-	wantCalls(t, e.svc, "Status", "Install", "Start")
+	wantCalls(t, e.svc, "Status", "Status", "Install", "Start")
 	if len(e.procs.Calls) != 1 {
 		t.Error("verify did not run")
 	}
@@ -250,7 +250,7 @@ func TestSSHConfigUnsafe(t *testing.T) {
 					t.Errorf("wrote %s", w)
 				}
 			}
-			wantCalls(t, e.svc, "Status", "Install", "Start")
+			wantCalls(t, e.svc, "Status", "Status", "Install", "Start")
 			if !strings.Contains(res.Detail, "Include") {
 				t.Errorf("detail %q", res.Detail)
 			}
@@ -296,7 +296,7 @@ func TestFirstInstallRolledBack(t *testing.T) {
 		e.deps.Service = startFails{e.svc}
 		res := Run(e.deps, Request{})
 		wantCode(t, res, codes.InstallRolledBack)
-		wantCalls(t, e.svc, "Status", "Install", "Start", "Stop", "Status", "Uninstall")
+		wantCalls(t, e.svc, "Status", "Status", "Install", "Start", "Stop", "Status", "Uninstall")
 		if st, _ := e.svc.Status(); st != port.ServiceNotInstalled {
 			t.Errorf("service %s", st)
 		}
@@ -327,7 +327,7 @@ func TestFirstInstallRolledBack(t *testing.T) {
 		if waited := e.clock.Now().Sub(start); waited < TunnelWait || waited > TunnelWait+2*statusInterval {
 			t.Errorf("waited %s", waited)
 		}
-		wantCalls(t, e.svc, "Status", "Install", "Start", "Status", "Stop", "Uninstall")
+		wantCalls(t, e.svc, "Status", "Status", "Install", "Start", "Status", "Stop", "Uninstall")
 		if st, _ := e.svc.Status(); st != port.ServiceNotInstalled {
 			t.Errorf("service %s", st)
 		}
@@ -418,7 +418,7 @@ func TestFirstInstallRolledBack(t *testing.T) {
 		// again.
 		wantCode(t, res, codes.InstalledVerifyFailed)
 		wantInstalledFields(t, res, codes.DaemonNotRunning)
-		wantCalls(t, e.svc, "Status", "Stop", "Start")
+		wantCalls(t, e.svc, "Status", "Status", "Stop", "Start")
 		if st, _ := e.svc.Status(); st != port.ServiceRunning {
 			t.Errorf("service %s", st)
 		}
@@ -471,7 +471,7 @@ func TestStateDirMode(t *testing.T) {
 	}
 	// The daemon was not started, and the new service was removed again so
 	// that it does not come up at the next boot.
-	wantCalls(t, e.svc, "Status", "Install", "Uninstall")
+	wantCalls(t, e.svc, "Status", "Status", "Install", "Uninstall")
 	if st, _ := e.svc.Status(); st != port.ServiceNotInstalled {
 		t.Errorf("service status %v after a failed first install", st)
 	}

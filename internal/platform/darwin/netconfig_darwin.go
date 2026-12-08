@@ -3,7 +3,10 @@ package darwin
 import (
 	"context"
 	"net/netip"
+	"slices"
 	"strconv"
+
+	"github.com/blue126/remotecc-client/internal/port"
 )
 
 // The system tools, by absolute path.
@@ -22,8 +25,12 @@ func (n *Net) tool(ctx context.Context, kind error, path string, args ...string)
 }
 
 // read lists the interfaces and the IPv4 routing table.
-func (n *Net) read(ctx context.Context) (*snapshot, error) {
-	out, err := n.tool(ctx, ErrRead, ifconfigPath, "-a")
+func (n *Net) read(ctx context.Context) (*snapshot, error) { return readSnapshot(ctx, n.run) }
+
+// readSnapshot lists the interfaces and the IPv4 routing table with run.
+// Every failure is ErrRead.
+func readSnapshot(ctx context.Context, run port.ProcRunner) (*snapshot, error) {
+	out, err := runTool(ctx, run, ErrRead, ifconfigPath, "-a")
 	if err != nil {
 		return nil, err
 	}
@@ -31,7 +38,7 @@ func (n *Net) read(ctx context.Context) (*snapshot, error) {
 	if err != nil {
 		return nil, fail(ErrRead, nil)
 	}
-	out, err = n.tool(ctx, ErrRead, netstatPath, "-rn", "-f", "inet")
+	out, err = runTool(ctx, run, ErrRead, netstatPath, "-rn", "-f", "inet")
 	if err != nil {
 		return nil, err
 	}
@@ -40,6 +47,35 @@ func (n *Net) read(ctx context.Context) (*snapshot, error) {
 		return nil, fail(ErrRead, nil)
 	}
 	return &snapshot{ifaces: ifaces, routes: routes}, nil
+}
+
+// occupants returns the names of the interfaces, other than those in
+// exclude, that have gateway or device as their local address or as the
+// address of the other end, or through which a route to gateway/32 goes, of
+// any scope: what Configure of the daemon (inspect) counts as a conflict.
+// Routes to device do not count. They are sorted and appear once.
+func (s *snapshot) occupants(gateway, device netip.Addr, exclude []string) []string {
+	found := map[string]bool{}
+	for name, i := range s.ifaces {
+		for _, a := range i.inet {
+			if a.local == gateway || a.dest == gateway || a.local == device || a.dest == device {
+				found[name] = true
+			}
+		}
+	}
+	for _, r := range s.routes {
+		if r.dest == netip.PrefixFrom(gateway, 32) {
+			found[r.netif] = true
+		}
+	}
+	out := make([]string, 0, len(found))
+	for name := range found {
+		if !slices.Contains(exclude, name) {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // hostRoutes counts the host routes to peer via ifname, of any scope.
