@@ -127,7 +127,7 @@ Answered from what `wsctl` really does. All agree with the contract; no conflict
 ### Decided
 
 - 2026-12-07, the project owner: the employee-side bootstrap (`onboarding/`) is not upgraded to v3. Existing employees do not bootstrap again; employees who need to connect use the v3 client.
-- 2026-12-07, the project owner: one dedicated signing key signs every device bundle, shared with no release, SSH or TLS key. `wsctl` generates it on the executor and the private key lives in BWS (record `OCI_HUB_BUNDLE_SIGNING_V1`). A one-off script, `create-bundle-signing-key.py` (not a wsctl action), creates it and prints its public key; bundling only reads it.
+- 2026-12-07, the project owner: one dedicated signing key signs every device bundle, shared with no release, SSH or TLS key. `wsctl` generates it on the executor and the private key lives in the issuer's secret store. A one-off script, `create-bundle-signing-key.py` (not a wsctl action), creates it and prints its public key; bundling only reads it.
 - 2026-12-07: `wsctl` with v3 issuing is deployed (cf59544). `create-bundle-signing-key.py` created the production key on the executor, key id `A02AEA0A9D7907C6`, and the client's `embeddedBundleKeys` holds its public key.
 - 2026-12-07, the project owner: the v2 bundles already on the executor are rebuilt as v3. When `wsctl reissue` finds a v2 bundle it rebuilds it from the same bundle request (same keys, addresses and pins) and replaces the old bundle only after the approval.
 
@@ -135,4 +135,4 @@ Answered from what `wsctl` really does. All agree with the contract; no conflict
 
 These need the project owner; the private side has not done them:
 
-- The first client release. On 2026-12-07 the project owner decided that the client is distributed through GitHub Releases of `blue126/remotecc-client` (`remotecc_darwin_<arch>` and `SHA256SUMS`), and the client README now tells the employee's assistant how to install from there. The real-Mac acceptance is done except the login-window check after a reboot; no release is published yet, and no v3 bundle goes to an employee before one is.
+- The first client release. On 2026-12-07 the project owner decided that the client is distributed through GitHub Releases of `blue126/remotecc-client` (`remotecc_darwin_<arch>` and `SHA256SUMS`), and the client README now tells the employee's assistant how to install from there. The real-Mac acceptance is done except the login-window check after a reboot. Release `v0.1.0` (macOS arm64 and amd64) was published on 2026-12-07.
