@@ -14,30 +14,26 @@ remotecc 把你的电脑接入 RemoteCC 工作区：用管理员发给你的设�
 - 员工的账号是这台 Mac 的管理员（能用 `sudo`）。
 - 不要让员工把设备包、私钥、验证码或授权链接发给任何人，也不要把它们贴进聊天。
 
-## 1. 下载程序
+## 1. 下载并放好程序
 
-从 [GitHub Releases](https://github.com/blue126/remotecc-client/releases/latest) 下载与芯片对应的程序和校验文件：
-
-```sh
-arch=$(uname -m); [ "$arch" = x86_64 ] && arch=amd64
-cd "$(mktemp -d)"
-curl -fLO "https://github.com/blue126/remotecc-client/releases/latest/download/remotecc_darwin_${arch}"
-curl -fLO "https://github.com/blue126/remotecc-client/releases/latest/download/SHA256SUMS"
-grep " remotecc_darwin_${arch}\$" SHA256SUMS | shasum -a 256 -c -
-```
-
-最后一行必须输出 `OK`，否则停下，不要继续。
-
-## 2. 放到只有管理员能改的目录
-
-程序必须从只有 root 能改的目录运行，否则安装会拒绝（`BINARY_SIGNATURE_INVALID`）：
+下面整段作为一条命令运行：它从 [GitHub Releases](https://github.com/blue126/remotecc-client/releases/latest) 下载与芯片对应的程序，用 `SHA256SUMS` 核对，再放进只有管理员能改的 `/usr/local/bin`。不要拆开分几次跑：后面几行要用前面设的变量和所在目录。
 
 ```sh
-sudo mkdir -p /usr/local/bin
-sudo install -m 0755 "remotecc_darwin_${arch}" /usr/local/bin/remotecc
+(
+  set -e
+  arch=$(uname -m); [ "$arch" = x86_64 ] && arch=amd64
+  cd "$(mktemp -d)"
+  curl -fsSLO "https://github.com/blue126/remotecc-client/releases/latest/download/remotecc_darwin_${arch}"
+  curl -fsSLO "https://github.com/blue126/remotecc-client/releases/latest/download/SHA256SUMS"
+  grep " remotecc_darwin_${arch}\$" SHA256SUMS | shasum -a 256 -c -
+  sudo mkdir -p /usr/local/bin
+  sudo install -m 0755 "remotecc_darwin_${arch}" /usr/local/bin/remotecc
+)
 ```
 
-## 3. 安装
+核对那一行必须输出 `OK`；不是 `OK` 时整段会在放置程序之前停下，你也停下，不要继续。程序必须从只有 root 能改的目录运行，放在别处安装会拒绝（`BINARY_SIGNATURE_INVALID`）。
+
+## 2. 安装
 
 ```sh
 sudo remotecc install --json
@@ -49,7 +45,7 @@ sudo remotecc install --json
 
 结果是 `INSTALLED` 就装好了。安装会在 `~/.ssh/config` 顶部加一段由 remotecc 管理的配置，原有内容不变。
 
-## 4. 检查与使用
+## 3. 检查与使用
 
 ```sh
 remotecc verify --json   # 检查守护进程、隧道、握手、证书指纹和 ssh；通过时是 CONNECTION_VERIFIED
@@ -75,7 +71,7 @@ remotecc                 # 进入工作区（需要在员工自己的终端窗�
 | `BUNDLE_NOT_FOUND` | 让员工从“我的工作区”下载设备包，或把路径放在 install 后面。 |
 | `BUNDLE_AMBIGUOUS` | `~/Downloads` 里有多个设备包：选输出列出的其中一个，把路径放在 install 后面。 |
 | `BUNDLE_SIGNATURE_INVALID` | 设备包损坏或被改动：不要用它，重新下载；仍然失败就联系管理员。 |
-| `BINARY_SIGNATURE_INVALID` | 程序不在只有管理员能改的目录：按第 2 步放好再装。 |
+| `BINARY_SIGNATURE_INVALID` | 程序不在只有管理员能改的目录：按第 1 步放好再装。 |
 | `INSTALL_ROLLED_BACK` | 两分钟内没连上 Hub，安装已撤销、电脑恢复原样：检查网络后重装，仍然失败把输出交给管理员。 |
 | `INSTALLED_VERIFY_FAILED` | 已装好但检查没过：看输出里 `verify` 的结果码处理，然后重装。 |
 | `SSH_CONFIG_UNSAFE` | `~/.ssh/config` 是链接或特殊文件，remotecc 没动它：换成普通文件后重装。 |

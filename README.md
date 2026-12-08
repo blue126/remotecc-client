@@ -14,30 +14,26 @@ Only macOS is supported for now (Apple silicon and Intel).
 - The employee's account is an administrator of this Mac (can use `sudo`).
 - Do not let the employee send the device bundle, private keys, verification codes or authorization links to anyone, and do not paste them into a chat.
 
-## 1. Download the program
+## 1. Download and place the program
 
-Download the program for the Mac's chip and the checksum file from [GitHub Releases](https://github.com/blue126/remotecc-client/releases/latest):
-
-```sh
-arch=$(uname -m); [ "$arch" = x86_64 ] && arch=amd64
-cd "$(mktemp -d)"
-curl -fLO "https://github.com/blue126/remotecc-client/releases/latest/download/remotecc_darwin_${arch}"
-curl -fLO "https://github.com/blue126/remotecc-client/releases/latest/download/SHA256SUMS"
-grep " remotecc_darwin_${arch}\$" SHA256SUMS | shasum -a 256 -c -
-```
-
-The last line must print `OK`. If it does not, stop here.
-
-## 2. Put it in a directory only administrators can change
-
-The program must run from a directory only root can change; otherwise install refuses (`BINARY_SIGNATURE_INVALID`):
+Run this as one command: it downloads the program for the Mac's chip from [GitHub Releases](https://github.com/blue126/remotecc-client/releases/latest), checks it against `SHA256SUMS`, and puts it in `/usr/local/bin`, a directory only administrators can change. Do not split it: the later lines need the variable and the directory the earlier ones set.
 
 ```sh
-sudo mkdir -p /usr/local/bin
-sudo install -m 0755 "remotecc_darwin_${arch}" /usr/local/bin/remotecc
+(
+  set -e
+  arch=$(uname -m); [ "$arch" = x86_64 ] && arch=amd64
+  cd "$(mktemp -d)"
+  curl -fsSLO "https://github.com/blue126/remotecc-client/releases/latest/download/remotecc_darwin_${arch}"
+  curl -fsSLO "https://github.com/blue126/remotecc-client/releases/latest/download/SHA256SUMS"
+  grep " remotecc_darwin_${arch}\$" SHA256SUMS | shasum -a 256 -c -
+  sudo mkdir -p /usr/local/bin
+  sudo install -m 0755 "remotecc_darwin_${arch}" /usr/local/bin/remotecc
+)
 ```
 
-## 3. Install
+The check line must print `OK`; if it does not, the command stops before anything is placed, and you stop too. The program has to run from a directory only root can change; from anywhere else install refuses (`BINARY_SIGNATURE_INVALID`).
+
+## 2. Install
 
 ```sh
 sudo remotecc install --json
@@ -49,7 +45,7 @@ Install registers the system service, brings up the tunnel, waits for the first 
 
 A result of `INSTALLED` means it is done. Install adds a block managed by remotecc at the top of `~/.ssh/config`; the existing content is left as it was.
 
-## 4. Check and use
+## 3. Check and use
 
 ```sh
 remotecc verify --json   # checks the daemon, tunnel, handshake, certificate pin and ssh; CONNECTION_VERIFIED when it passes
@@ -75,7 +71,7 @@ Common result codes:
 | `BUNDLE_NOT_FOUND` | Have the employee download the device bundle from "我的工作区" (My workspace), or give its path after install. |
 | `BUNDLE_AMBIGUOUS` | `~/Downloads` holds several device bundles: pick one of those the output lists and give its path after install. |
 | `BUNDLE_SIGNATURE_INVALID` | The device bundle is damaged or was changed: do not use it, download it again; if it still fails, contact the administrator. |
-| `BINARY_SIGNATURE_INVALID` | The program is not in a directory only administrators can change: place it as in step 2 and install again. |
+| `BINARY_SIGNATURE_INVALID` | The program is not in a directory only administrators can change: place it as in step 1 and install again. |
 | `INSTALL_ROLLED_BACK` | No connection to the Hub within two minutes; install was undone and the computer is as it was: check the network and install again; if it still fails, give the output to the administrator. |
 | `INSTALLED_VERIFY_FAILED` | Installed, but the check failed: handle the `verify` result code in the output, then install again. |
 | `SSH_CONFIG_UNSAFE` | `~/.ssh/config` is a link or a special file and remotecc left it alone: make it a regular file and install again. |
