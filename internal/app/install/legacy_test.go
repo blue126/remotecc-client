@@ -1,6 +1,9 @@
 package install
 
 import (
+	"bytes"
+	"crypto/ecdh"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/netip"
@@ -18,10 +21,52 @@ const (
 	legacyDir      = legacyRoot + "/" + deviceID
 	legacyManifest = legacyDir + "/manifest.json"
 	legacyIface    = "utun5"
-	// The keys of the bootstrap bundle: the device's and the Hub's.
-	oldClientKey = "uZwXbVz9mV1k+fYQ3e2jJ0b0z9X6l4c2gk8nKqfQGxA="
-	oldHubKey    = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+	// oldHubKey is the Hub's key of the bootstrap bundle.
+	oldHubKey = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+	// oldEndpoint is the endpoint of its wg-quick configuration.
+	oldEndpoint = "hub.example.net:51824"
 )
+
+var (
+	// oldPrivate is the private key of the bootstrap bundle, and
+	// oldClientKey its public key, the device's.
+	oldPrivate   = bytes.Repeat([]byte{0x33}, 32)
+	oldClientKey = publicOf(oldPrivate)
+	// legacyTools are the programs the fake finds to restore the tunnel.
+	legacyTools = port.LegacyTools{
+		WG: "/opt/homebrew/bin/wg", WGQuick: "/opt/homebrew/bin/wg-quick",
+		WireGuardGo: "/opt/homebrew/bin/wireguard-go", Bash: "/opt/homebrew/bin/bash",
+	}
+)
+
+func publicOf(priv []byte) string {
+	k, err := ecdh.X25519().NewPrivateKey(priv)
+	if err != nil {
+		panic(err)
+	}
+	return base64.StdEncoding.EncodeToString(k.PublicKey().Bytes())
+}
+
+// legacyConfPath is the wg-quick configuration of the bootstrap tunnel.
+func legacyConfPath(t *testing.T) string {
+	return legacyDir + "/" + okBase(t).Root.TunnelName + ".conf"
+}
+
+// legacyConfText is the wg-quick configuration the bootstrap script wrote
+// for the device, with each old string replaced by the new one after it.
+func legacyConfText(t *testing.T, replace ...string) []byte {
+	t.Helper()
+	b := okBase(t)
+	text := "[Interface]\nPrivateKey = " + base64.StdEncoding.EncodeToString(oldPrivate) + "\nAddress = " + b.Root.DeviceAddress.String() + "\n\n" +
+		"[Peer]\nPublicKey = " + oldHubKey + "\nEndpoint = " + oldEndpoint + "\nAllowedIPs = " + b.Root.Gateway.String() + "/32\nPersistentKeepalive = 15\n"
+	for i := 0; i+1 < len(replace); i += 2 {
+		if !strings.Contains(text, replace[i]) {
+			t.Fatalf("no %q in the configuration", replace[i])
+		}
+		text = strings.Replace(text, replace[i], replace[i+1], 1)
+	}
+	return []byte(text)
+}
 
 // okBase is the accepted bundle ok-base.
 func okBase(t *testing.T) *bundle.Bundle {
@@ -72,7 +117,9 @@ func (e *testEnv) withLegacy() port.LegacyInfo {
 		AllowedIPs:    []netip.Prefix{netip.PrefixFrom(b.Root.Gateway, 32)},
 		Addresses:     []netip.Prefix{b.Root.DeviceAddress},
 	}
+	info.Name = b.Root.TunnelName
 	e.legacy.Tunnels = map[string]port.LegacyInfo{b.Root.TunnelName: info}
+	e.legacy.Tools = legacyTools
 	e.hold(b.Root.Gateway, legacyIface)
 	e.hold(b.Root.DeviceAddress.Addr(), legacyIface)
 	must(e.t, e.home.MkdirAll(legacyDir, 0o700))
@@ -81,6 +128,7 @@ func (e *testEnv) withLegacy() port.LegacyInfo {
 	}
 	e.writeLegacy(legacyRoot+"/.workspace-onboarding", []byte("1\n"))
 	e.writeLegacy(legacyManifest, legacyManifestJSON(e.t, b, nil))
+	e.writeLegacy(legacyConfPath(e.t), legacyConfText(e.t))
 	return info
 }
 
@@ -100,7 +148,8 @@ func (e *testEnv) hold(addr netip.Addr, iface string) {
 }
 
 // R1: the bootstrap tunnel of this device is recognised, does not count as
-// a conflict, is not touched and is recorded in install.log.
+// a conflict and is recorded in install.log; the migration takes it down
+// (see rollback_test.go for the switch-over itself).
 func TestLegacyTunnelConfirmed(t *testing.T) {
 	e := newTestEnv(t)
 	e.withLegacy()
@@ -116,11 +165,11 @@ func TestLegacyTunnelConfirmed(t *testing.T) {
 	if c := e.legacy.Asked[0]; c.Gateway != b.Root.Gateway || c.Device != b.Root.DeviceAddress.Addr() {
 		t.Errorf("Occupants of %v, %v", c.Gateway, c.Device)
 	}
-	if stops, restores := e.legacy.Calls(); stops != 0 || restores != 0 {
+	if stops, restores := e.legacy.Calls(); stops != 1 || restores != 0 {
 		t.Errorf("legacy stopped %d, restored %d", stops, restores)
 	}
 	log := e.read(installLogPath)
-	if !strings.Contains(log, "legacy tunnel "+b.Root.TunnelName+" on "+legacyIface+" is this device's") {
+	if !strings.Contains(log, "legacy tunnel "+b.Root.TunnelName+" on "+legacyIface+" is this device's and can be restored") {
 		t.Errorf("install.log %q", log)
 	}
 	if strings.Contains(log, oldClientKey) || strings.Contains(res.Detail, oldClientKey) {
@@ -196,6 +245,7 @@ func TestLegacyTunnelUnverifiable(t *testing.T) {
 		"no marker":   func(e *testEnv) { must(t, e.home.Remove(legacyRoot+"/.workspace-onboarding")) },
 		"no manifest": func(e *testEnv) { must(t, e.home.Remove(legacyManifest)) },
 		"no legacy state directory": func(e *testEnv) {
+			must(t, e.home.Remove(legacyConfPath(t)))
 			must(t, e.home.Remove(legacyManifest))
 			must(t, e.home.Remove(legacyDir))
 		},
@@ -206,12 +256,13 @@ func TestLegacyTunnelUnverifiable(t *testing.T) {
 			e.writeLegacy(legacyManifest, legacyManifestJSON(t, okBase(t), map[string]any{"ssh_gateway": "hub"}))
 		},
 		"manifest not json":  func(e *testEnv) { e.writeLegacy(legacyManifest, []byte("{")) },
-		"manifest too large": func(e *testEnv) { e.writeLegacy(legacyManifest, make([]byte, maxLegacyManifest+1)) },
+		"manifest too large": func(e *testEnv) { e.writeLegacy(legacyManifest, make([]byte, maxLegacyFile+1)) },
 		"manifest is a link": func(e *testEnv) {
 			must(t, e.home.Remove(legacyManifest))
 			must(t, e.home.Symlink("/etc/hosts", legacyManifest))
 		},
 		"device directory is a link": func(e *testEnv) {
+			must(t, e.home.Remove(legacyConfPath(t)))
 			must(t, e.home.Remove(legacyManifest))
 			must(t, e.home.Remove(legacyDir))
 			must(t, e.home.Symlink("/Users/bob/x", legacyDir))
@@ -489,4 +540,91 @@ func TestLegacyReadFailures(t *testing.T) {
 		}
 		wantCalls(t, e.svc, "Status", "Status", "Stop", "Start")
 	})
+}
+
+// R1: a confirmed tunnel whose wg-quick configuration is missing, unsafe,
+// or not exactly what the bootstrap script wrote for it cannot be restored:
+// TUNNEL_CONFLICT at validation, with nothing changed.
+func TestLegacyConfUnrestorable(t *testing.T) {
+	other := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x44}, 32))
+	newTestEnv(t) // the keys of the bundle
+	b := okBase(t)
+	conf := legacyConfPath(t)
+	for name, tc := range map[string]struct {
+		edit func(e *testEnv)
+		why  string
+	}{
+		"missing":       {func(e *testEnv) { must(t, e.home.Remove(conf)) }, "does not exist"},
+		"a link":        {func(e *testEnv) { must(t, e.home.Remove(conf)); must(t, e.home.Symlink("/etc/hosts", conf)) }, "symbolic link"},
+		"another owner": {func(e *testEnv) { must(t, e.home.Chown(conf, 502, 20)) }, "owned by uid 502"},
+		"a directory": {func(e *testEnv) {
+			must(t, e.home.Remove(conf))
+			must(t, e.home.MkdirAll(conf, 0o700))
+			must(t, e.home.Chown(conf, 501, 20))
+		}, "not a plain file"},
+		"too large":   {func(e *testEnv) { e.writeLegacy(conf, make([]byte, maxLegacyFile+1)) }, "too large"},
+		"PostUp":      {func(e *testEnv) { e.writeLegacy(conf, legacyConfText(t, "\n\n[Peer]", "\nPostUp = id\n\n[Peer]")) }, "PostUp"},
+		"DNS":         {func(e *testEnv) { e.writeLegacy(conf, legacyConfText(t, "\n\n[Peer]", "\nDNS = 1.1.1.1\n\n[Peer]")) }, "DNS"},
+		"SaveConfig":  {func(e *testEnv) { e.writeLegacy(conf, append(legacyConfText(t), "SaveConfig = true\n"...)) }, "SaveConfig"},
+		"key twice":   {func(e *testEnv) { e.writeLegacy(conf, append(legacyConfText(t), "Endpoint = "+oldEndpoint+"\n"...)) }, "appears twice"},
+		"key missing": {func(e *testEnv) { e.writeLegacy(conf, legacyConfText(t, "PersistentKeepalive = 15\n", "")) }, "missing"},
+		"private key": {func(e *testEnv) {
+			e.writeLegacy(conf, legacyConfText(t, base64.StdEncoding.EncodeToString(oldPrivate), other))
+		}, "private key"},
+		"peer": {func(e *testEnv) { e.writeLegacy(conf, legacyConfText(t, oldHubKey, other)) }, "peer public key"},
+		"address": {func(e *testEnv) {
+			e.writeLegacy(conf, legacyConfText(t, b.Root.DeviceAddress.String(), "192.0.2.98/32"))
+		}, "address"},
+		"allowed ips": {func(e *testEnv) {
+			e.writeLegacy(conf, legacyConfText(t, b.Root.Gateway.String()+"/32", "192.0.2.99/32"))
+		}, "allowed IPs"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newTestEnv(t)
+			e.withLegacy()
+			tc.edit(e)
+			res := e.runFailing(Request{})
+			wantCode(t, res, codes.TunnelConflict)
+			if !strings.Contains(res.Detail, tc.why) || !strings.Contains(res.Detail, legacyIface) {
+				t.Errorf("detail %q", res.Detail)
+			}
+			for _, k := range []string{base64.StdEncoding.EncodeToString(oldPrivate), other} {
+				if strings.Contains(res.Detail, k) {
+					t.Errorf("detail holds a key: %q", res.Detail)
+				}
+			}
+			if len(e.legacy.Checked) != 0 {
+				t.Error("the programs were looked for after a conflict")
+			}
+		})
+	}
+	t.Run("unreadable", func(t *testing.T) {
+		e := newTestEnv(t)
+		e.withLegacy()
+		e.ufs.failRead[conf] = errors.New("input/output error")
+		res := e.runFailing(Request{})
+		wantCode(t, res, codes.InternalError)
+		if !strings.Contains(res.Detail, conf) {
+			t.Errorf("detail %q", res.Detail)
+		}
+	})
+}
+
+// R1: without the programs that restore it, a confirmed tunnel is not taken
+// down: INTERNAL_ERROR at validation, with nothing changed.
+func TestLegacyToolsMissing(t *testing.T) {
+	e := newTestEnv(t)
+	e.withLegacy()
+	e.legacy.RestorableErr = errors.New("darwin: a program needed to restore the legacy tunnel is missing or unsafe: wg-quick is in none of /opt/homebrew/bin, /usr/local/bin")
+	res := e.runFailing(Request{})
+	wantCode(t, res, codes.InternalError)
+	if !strings.Contains(res.Detail, "nothing was changed") || !strings.Contains(res.Detail, "wg-quick") {
+		t.Errorf("detail %q", res.Detail)
+	}
+	if len(e.legacy.Checked) != 2 || e.legacy.Checked[0] != alice.UID {
+		t.Errorf("Restorable %v", e.legacy.Checked)
+	}
+	if !e.legacy.Running(okBase(t).Root.TunnelName) {
+		t.Error("the legacy tunnel does not run")
+	}
 }

@@ -300,6 +300,9 @@ func TestFirstInstallRolledBack(t *testing.T) {
 		if st, _ := e.svc.Status(); st != port.ServiceNotInstalled {
 			t.Errorf("service %s", st)
 		}
+		if slices.Contains(e.ufs.writes, "WriteFileAtomic "+sshConfig) {
+			t.Errorf("~/.ssh/config written: %q", e.ufs.writes)
+		}
 		if len(e.procs.Calls) != 0 {
 			t.Error("verify ran")
 		}
@@ -336,6 +339,10 @@ func TestFirstInstallRolledBack(t *testing.T) {
 		}
 		if log := e.read(installLogPath); !strings.Contains(log, "INSTALL_ROLLED_BACK") {
 			t.Errorf("install.log %q", log)
+		}
+		// The Include is written only once the tunnel is up.
+		if _, err := e.home.Lstat(sshConfig); !errors.Is(err, fs.ErrNotExist) || slices.Contains(e.ufs.writes, "WriteFileAtomic "+sshConfig) {
+			t.Errorf("~/.ssh/config written: %v, %q", err, e.ufs.writes)
 		}
 	})
 	t.Run("tunnel comes up late", func(t *testing.T) {
@@ -411,6 +418,10 @@ func TestFirstInstallRolledBack(t *testing.T) {
 		e.svc = fake.NewInstalledService(true)
 		e.deps.Service = e.svc
 		e.deps.Control = &fake.ControlDialer{}
+		// The Include of the first install was taken out meanwhile: this
+		// run, whose tunnel does not come up, does not write it again.
+		must(t, e.home.Remove(sshConfig))
+		e.ufs.writes = nil
 		stop := e.advanceWhileWaiting()
 		res := Run(e.deps, Request{})
 		stop()
@@ -421,6 +432,9 @@ func TestFirstInstallRolledBack(t *testing.T) {
 		wantCalls(t, e.svc, "Status", "Status", "Stop", "Start")
 		if st, _ := e.svc.Status(); st != port.ServiceRunning {
 			t.Errorf("service %s", st)
+		}
+		if _, err := e.home.Lstat(sshConfig); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("~/.ssh/config written again: %v", err)
 		}
 	})
 }

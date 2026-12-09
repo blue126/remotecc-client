@@ -66,9 +66,9 @@ type Deps struct {
 	UserFS func(u port.User) (port.UserFS, error)
 	// Service is the LaunchDaemon of the daemon.
 	Service port.Service
-	// Legacy finds a running tunnel of the bundle's tunnel name and reads
-	// which interfaces hold the workspace and device addresses. install
-	// only reads through it.
+	// Legacy finds a running tunnel of the bundle's tunnel name, reads
+	// which interfaces hold the workspace and device addresses, and stops
+	// and restores a confirmed legacy tunnel during the migration.
 	Legacy port.LegacyTunnel
 	// Lock is the lock of paths.InstallLockFile, which install and
 	// uninstall hold while they change the install directory.
@@ -109,8 +109,15 @@ type plan struct {
 	// log exists.
 	logLines []string
 	// legacy is the running legacy tunnel confirmed as this device's, which
-	// the migration takes down (Story 3.2), or nil.
-	legacy *port.LegacyInfo
+	// the migration takes down, or nil. legacyConf is its configuration and
+	// legacyTools the programs that stop and restore it; both are set
+	// whenever legacy is. Run clears legacyConf at its end.
+	legacy      *port.LegacyInfo
+	legacyConf  *port.LegacyConf
+	legacyTools port.LegacyTools
+	// legacyStopped is set once the legacy tunnel is being taken down: from
+	// then on every failure rolls back (see rollback).
+	legacyStopped bool
 	// routesDeferred is set when validate found the daemon running and
 	// left the check of the addresses to prepare, after the daemon, whose
 	// interface holds them, is stopped.
@@ -127,6 +134,7 @@ func Run(deps Deps, req Request) Result {
 	if res != nil {
 		return *res
 	}
+	defer p.clearSecrets()
 	p.log = newInstallLog(deps.Clock)
 	p.log.add("install %s for %s, device %s", deps.Version, p.user.Name, p.bundle.DeviceID)
 	for _, w := range p.warnings {
@@ -183,14 +191,34 @@ func (p *plan) detail(d string) string {
 	return joinLines(append([]string{d}, p.technical...)...)
 }
 
+// clearSecrets overwrites the private key of the legacy tunnel that the
+// plan holds (AD-12).
+func (p *plan) clearSecrets() {
+	if p.legacyConf != nil {
+		p.legacyConf.Clear()
+	}
+}
+
 // validate runs the checks of install in their order and returns the first
-// failure. It changes nothing: it reads the install directory through
-// PrivFS, the files of the employee through UserFS and the network through
-// the read-only calls of LegacyTunnel, and asks the service manager once for
-// the state of the daemon service, which it does not change. It writes
-// nothing and does not take the install lock.
+// failure; see checks. A plan that fails holds no secret afterwards.
 func validate(deps Deps, req Request) (*plan, *Result) {
 	p := &plan{fields: map[string]any{}}
+	out, res := p.checks(deps, req)
+	if res != nil {
+		p.clearSecrets()
+	}
+	return out, res
+}
+
+// checks runs the checks of install in their order and returns the first
+// failure. It changes nothing: it reads the install directory through
+// PrivFS, the files of the employee through UserFS and the network through
+// Find and Occupants of LegacyTunnel; for a confirmed legacy tunnel it calls
+// Restorable, which looks for the programs that restore it and runs
+// <bash> --version as root. It asks the service manager once for the state
+// of the daemon service, which it does not change. It writes nothing and
+// does not take the install lock.
+func (p *plan) checks(deps Deps, req Request) (*plan, *Result) {
 	// 1. Elevated.
 	if !deps.Env.Elevated() {
 		cmd := sudoCommand(req.Args)
@@ -260,7 +288,7 @@ func validate(deps Deps, req Request) (*plan, *Result) {
 		return nil, res
 	}
 	// 10. A running tunnel of the bundle's tunnel name must be this
-	// device's.
+	// device's, and one that can be restored.
 	if res := p.checkLegacy(deps); res != nil {
 		return nil, res
 	}

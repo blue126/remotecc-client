@@ -194,6 +194,7 @@ func TestLegacyFind(t *testing.T) {
 		t.Fatalf("found %v, err %v", found, err)
 	}
 	want := port.LegacyInfo{
+		Name:          ltName,
 		Interface:     ltIface,
 		PublicKey:     ltPublic(t),
 		PeerPublicKey: base64.StdEncoding.EncodeToString(ltPeer),
@@ -415,15 +416,11 @@ func TestLegacyOccupants(t *testing.T) {
 	}
 }
 
-func TestLegacyStopRestoreUnsupported(t *testing.T) {
+func TestLegacyDefaults(t *testing.T) {
 	lt := NewLegacyTunnel(&fake.ProcRunner{})
-	if lt.dir != wireguardRunDir || lt.owner != 0 || lt.timeout != uapiTimeout {
+	if lt.dir != wireguardRunDir || lt.owner != 0 || lt.timeout != uapiTimeout ||
+		!slices.Equal(lt.toolDirs, []string{"/opt/homebrew/bin", "/usr/local/bin"}) || lt.tmpParent != "/private/tmp" ||
+		lt.wgQuickTimeout != 60*time.Second || lt.addrWait != 10*time.Second || lt.addrPoll <= 0 {
 		t.Errorf("defaults %+v", lt)
-	}
-	if err := lt.Stop(port.LegacyInfo{}); !errors.Is(err, ErrLegacyUnsupported) {
-		t.Errorf("Stop: %v", err)
-	}
-	if err := lt.Restore(port.LegacyInfo{}); !errors.Is(err, ErrLegacyUnsupported) {
-		t.Errorf("Restore: %v", err)
 	}
 }

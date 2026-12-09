@@ -217,6 +217,8 @@ type daemonStub struct {
 	// nil means none. Unset, it is the clock's now (a fresh handshake).
 	handshake func(n int) *time.Time
 	now       func() time.Time
+	// onQuery, when set, runs on each status query.
+	onQuery func()
 }
 
 func (d *daemonStub) handle(conn net.Conn) {
@@ -235,6 +237,9 @@ func (d *daemonStub) handle(conn net.Conn) {
 	var req control.Request
 	if json.Unmarshal(line, &req) != nil || req.Cmd != control.CmdStatus {
 		return
+	}
+	if d.onQuery != nil {
+		d.onQuery()
 	}
 	d.mu.Lock()
 	d.queries++

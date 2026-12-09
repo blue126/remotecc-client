@@ -60,10 +60,13 @@ func layoutOf(roots paths.Roots, version string) (layout, error) {
 //  4. The binary goes to versions/<version>/remotecc and current is switched
 //     to it; wg.key is created, kept or replaced; Commit writes
 //     antirollback.json, device.json and state.json.
-//  5. The LaunchDaemon is registered when it is not yet; versions/ is
+//  5. A confirmed legacy tunnel is taken down (see stopLegacy): the
+//     switch-over starts, and from here on every failure rolls back (see
+//     rollback). Nothing before this step touches the legacy tunnel.
+//  6. The LaunchDaemon is registered when it is not yet; versions/ is
 //     trimmed to the current and the previous version; a daemon that was
 //     running is started again. A first install does not start it.
-//  6. Still under the lock, then continues with the state of the service
+//  7. Still under the lock, then continues with the state of the service
 //     before this run (see finish).
 //
 // A failure before current is switched starts a daemon that was running
@@ -180,8 +183,19 @@ func prepare(deps Deps, p *plan, then func(prior port.ServiceStatus) Result) Res
 		}
 		return incomplete("cannot write the state files: " + err.Error())
 	}
+	// The switch-over starts: a confirmed legacy tunnel holds the addresses
+	// the daemon needs, so it goes now, and every failure from here on
+	// rolls back.
+	if p.legacy != nil {
+		if res := p.stopLegacy(deps); res != nil {
+			return *res
+		}
+	}
 	if status == port.ServiceNotInstalled {
 		if err := deps.Service.Install(); err != nil {
+			if p.legacyStopped {
+				return p.rollback(deps, "cannot register the daemon service: "+err.Error())
+			}
 			return incomplete("cannot register the daemon service: " + err.Error())
 		}
 	}
@@ -189,6 +203,9 @@ func prepare(deps Deps, p *plan, then func(prior port.ServiceStatus) Result) Res
 	p.technical = append(p.technical, trimVersions(deps.PrivFS, l.versions, deps.Version, keep)...)
 	if running {
 		if err := deps.Service.Start(); err != nil {
+			if p.legacyStopped {
+				return p.rollback(deps, "the install directory is prepared, but the daemon could not be started again: "+err.Error())
+			}
 			return fail(codes.InternalError, "the install directory is prepared, but the daemon could not be started again: "+err.Error())
 		}
 	}

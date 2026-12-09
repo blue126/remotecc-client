@@ -226,6 +226,26 @@ func legacyManifest(goos, home, deviceID string) (string, error) {
 	return join(goos, dir, legacyManifestName), nil
 }
 
+// LegacyConf returns the wg-quick configuration that the bootstrap script
+// kept for a device: <root>/<deviceID>/<tunnelName>.conf. It is read only,
+// as the employee, to restore the legacy tunnel when a migration fails. It
+// returns ErrRoots, or ErrName for a device ID or a tunnel name that is not
+// a single path component.
+func LegacyConf(home, deviceID, tunnelName string) (string, error) {
+	return legacyConf(runtime.GOOS, home, deviceID, tunnelName)
+}
+
+func legacyConf(goos, home, deviceID, tunnelName string) (string, error) {
+	dir, err := legacyDeviceDir(goos, home, deviceID)
+	if err != nil {
+		return "", err
+	}
+	if !component(tunnelName) || !component(tunnelName+".conf") {
+		return "", ErrName
+	}
+	return join(goos, dir, tunnelName+".conf"), nil
+}
+
 // Modes of the files of the employee.
 const (
 	// EmployeeStateDirMode is the mode of the employee state directory.

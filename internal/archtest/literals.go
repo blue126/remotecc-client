@@ -34,6 +34,11 @@ var literalAllowlist = map[string]bool{
 	// The variable of the ssh agent socket, which mosh keeps when the
 	// employee enters the workspace (internal/app/cli).
 	"SSH_AUTH_SOCK": true,
+	// The variables with which the wg-quick of macOS is told to use
+	// wireguard-go and how often wg resolves an endpoint name, when a
+	// legacy tunnel is stopped or restored (internal/platform/darwin).
+	"WG_QUICK_USERSPACE_IMPLEMENTATION": true,
+	"WG_ENDPOINT_RESOLUTION_RETRIES":    true,
 }
 
 // LiteralViolation is one place outside internal/core/codes where

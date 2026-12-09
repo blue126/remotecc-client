@@ -36,6 +36,10 @@ var ErrCredInheritEnv = errors.New("command with credentials inherits the enviro
 // Stdin: an interactive child reads the terminal, not given bytes.
 var ErrInteractiveStdin = errors.New("interactive command has its own standard input")
 
+// ErrDetachedIO is returned when a Cmd sets Detached together with
+// Interactive or Stdin: a detached child reads and writes the null device.
+var ErrDetachedIO = errors.New("detached command has its own standard input or a terminal")
+
 // Cred is the account a child process runs as.
 type Cred struct {
 	// UID and GID are the numeric user and group IDs.
@@ -66,12 +70,21 @@ type Cmd struct {
 	// parent ignores SIGINT until the child exits, leaving the key to the
 	// child. Result then holds the exit code alone.
 	Interactive bool
+	// Detached runs the child so that what it leaves running outlives the
+	// run: its standard input, output and error are the null device, and
+	// the run waits for the child itself alone, not for its output to
+	// close. When ctx is done only the child is killed, never its process
+	// group, so descendants that it started, such as a daemon, survive.
+	// Result then holds the exit code alone. Stdin must be nil and
+	// Interactive false.
+	Detached bool
 }
 
 // Validate reports whether c can be run: an error wrapping ErrRelativePath
 // when Path is not absolute, else ErrEnvNUL when a variable of Env holds a
 // NUL byte, else ErrCredInheritEnv when Cred and InheritEnv are both set,
-// else ErrInteractiveStdin when Interactive and Stdin are both set.
+// else ErrInteractiveStdin when Interactive and Stdin are both set, else
+// ErrDetachedIO when Detached is set with Interactive or Stdin.
 func (c Cmd) Validate() error {
 	if !filepath.IsAbs(c.Path) {
 		return fmt.Errorf("%w: %q", ErrRelativePath, c.Path)
@@ -84,6 +97,9 @@ func (c Cmd) Validate() error {
 	}
 	if c.Interactive && c.Stdin != nil {
 		return ErrInteractiveStdin
+	}
+	if c.Detached && (c.Interactive || c.Stdin != nil) {
+		return ErrDetachedIO
 	}
 	return nil
 }

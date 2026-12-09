@@ -71,3 +71,16 @@ func (l *installLog) write(privFS port.PrivFS, roots paths.Roots) (written, warn
 	}
 	return f.Path, ""
 }
+
+// flush writes the lines gathered so far, like write, and drops them once
+// written, so that a later write appends only what came after. It is used
+// before a step after which the run may not get to its end, such as taking
+// the legacy tunnel down. It returns a warning when the lines could not be
+// written; they are kept for the next write then.
+func (l *installLog) flush(privFS port.PrivFS, roots paths.Roots) (warning string) {
+	written, warning := l.write(privFS, roots)
+	if written != "" {
+		l.lines = nil
+	}
+	return warning
+}

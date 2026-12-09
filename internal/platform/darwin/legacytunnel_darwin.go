@@ -42,9 +42,22 @@ var (
 	// ErrUAPI reports an answer on the control socket that did not come in
 	// time, is too long, reports an error or lacks what is needed.
 	ErrUAPI = errors.New("darwin: the answer of the tunnel on its control socket is not usable")
-	// ErrLegacyUnsupported reports Stop and Restore, which are not there
-	// yet.
-	ErrLegacyUnsupported = errors.New("darwin: stopping and restoring a legacy tunnel is not implemented")
+	// ErrLegacyTool reports a program needed to stop and restore a legacy
+	// tunnel that is missing or does not qualify. Its text names the
+	// program and why.
+	ErrLegacyTool = errors.New("darwin: a program needed to restore the legacy tunnel is missing or unsafe")
+	// ErrLegacyConf reports a configuration that cannot be rendered for
+	// wg-quick.
+	ErrLegacyConf = errors.New("darwin: the legacy tunnel configuration is not usable")
+	// ErrWGQuick reports a run of wg-quick that failed or did not finish in
+	// time.
+	ErrWGQuick = errors.New("darwin: wg-quick failed")
+	// ErrLegacyHeld reports that the addresses of the legacy tunnel were
+	// still held by an interface some time after it was taken down.
+	ErrLegacyHeld = errors.New("darwin: the addresses of the legacy tunnel are still held")
+	// ErrLegacyNotRestored reports that, after wg-quick up, no tunnel of
+	// the name runs as it ran before, or one runs that differs.
+	ErrLegacyNotRestored = errors.New("darwin: the legacy tunnel does not run as before")
 )
 
 const (
@@ -58,7 +71,35 @@ const (
 	maxUAPIReply = 64 << 10
 	// maxNameFile is the longest interface name file that is read.
 	maxNameFile = 64
+	// wgQuickTimeout is the time limit of one run of wg-quick.
+	wgQuickTimeout = 60 * time.Second
+	// addrWait is how long Stop waits for the addresses of the tunnel to
+	// be free, and addrPoll the time between two looks.
+	addrWait = 10 * time.Second
+	addrPoll = 250 * time.Millisecond
+	// legacyTmpParent is where the configuration handed to wg-quick is
+	// written, in a directory of its own.
+	legacyTmpParent = "/private/tmp"
+	// endpointRetries is WG_ENDPOINT_RESOLUTION_RETRIES for wg: few tries
+	// on a name that does not resolve, so that a run ends in time.
+	endpointRetries = "2"
+	// minBashMajor is the oldest bash that the wg-quick of macOS runs on.
+	minBashMajor = 4
 )
+
+// The variables of wg-quick that are set for it.
+const (
+	envUserspace = "WG_QUICK_USERSPACE_IMPLEMENTATION"
+	envRetries   = "WG_ENDPOINT_RESOLUTION_RETRIES"
+)
+
+// legacyToolDirs are the directories where Homebrew installs wireguard-tools,
+// wireguard-go and bash, in the order they are searched: Apple silicon,
+// then Intel. The system bash, 3.2, is too old for wg-quick.
+var legacyToolDirs = []string{"/opt/homebrew/bin", "/usr/local/bin"}
+
+// systemPATH follows the directories of the tools in the PATH of wg-quick.
+const systemPATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 
 // tunnelNameRE is a name wg-quick accepts for an interface, which it uses
 // as the name of the file in wireguardRunDir.
@@ -66,7 +107,8 @@ var tunnelNameRE = regexp.MustCompile(`^[a-zA-Z0-9_=+.-]{1,15}$`)
 
 // LegacyTunnel finds a running wg-quick tunnel by its name and reads it
 // through the control socket of wireguard-go, never through the wg tool.
-// It only reads: Stop and Restore are not implemented.
+// Stop and Restore run the wg-quick of Homebrew, as the bootstrap script
+// did, so that a restored tunnel outlives install like the original.
 type LegacyTunnel struct {
 	run port.ProcRunner
 	// dir is wireguardRunDir, and owner the user ID that must own it and
@@ -74,6 +116,12 @@ type LegacyTunnel struct {
 	dir     string
 	owner   uint32
 	timeout time.Duration
+	// toolDirs, tmpParent, wgQuickTimeout, addrWait and addrPoll are
+	// legacyToolDirs, legacyTmpParent and the constants, except in tests.
+	toolDirs           []string
+	tmpParent          string
+	wgQuickTimeout     time.Duration
+	addrWait, addrPoll time.Duration
 }
 
 var _ port.LegacyTunnel = (*LegacyTunnel)(nil)
@@ -81,7 +129,11 @@ var _ port.LegacyTunnel = (*LegacyTunnel)(nil)
 // NewLegacyTunnel returns a LegacyTunnel that runs ifconfig and netstat
 // with run.
 func NewLegacyTunnel(run port.ProcRunner) *LegacyTunnel {
-	return &LegacyTunnel{run: run, dir: wireguardRunDir, owner: 0, timeout: uapiTimeout}
+	return &LegacyTunnel{
+		run: run, dir: wireguardRunDir, owner: 0, timeout: uapiTimeout,
+		toolDirs: legacyToolDirs, tmpParent: legacyTmpParent, wgQuickTimeout: wgQuickTimeout,
+		addrWait: addrWait, addrPoll: addrPoll,
+	}
 }
 
 // Find looks up the running tunnel named tunnelName:
@@ -141,6 +193,7 @@ func (l *LegacyTunnel) Find(tunnelName string) (port.LegacyInfo, bool, error) {
 		return port.LegacyInfo{}, false, err
 	}
 	out := port.LegacyInfo{
+		Name:      tunnelName,
 		Interface: ifname,
 		PublicKey: base64.StdEncoding.EncodeToString(dev.publicKey[:]),
 	}
@@ -371,9 +424,3 @@ func (l *LegacyTunnel) Occupants(gateway, device netip.Addr, exclude []string) (
 	}
 	return snap.occupants(gateway, device, exclude), nil
 }
-
-// Stop is not implemented yet: it returns ErrLegacyUnsupported.
-func (l *LegacyTunnel) Stop(port.LegacyInfo) error { return ErrLegacyUnsupported }
-
-// Restore is not implemented yet: it returns ErrLegacyUnsupported.
-func (l *LegacyTunnel) Restore(port.LegacyInfo) error { return ErrLegacyUnsupported }

@@ -188,6 +188,9 @@ func (p *ProcRunner) Run(ctx context.Context, c port.Cmd) (port.Result, error) {
 	if c.Interactive {
 		return runInteractive(ctx, c, env)
 	}
+	if c.Detached {
+		return runDetached(ctx, c, env)
+	}
 
 	var out, errOut stream
 	var pw [2]*os.File
@@ -385,6 +388,40 @@ func runInteractive(ctx context.Context, c port.Cmd, env []string) (port.Result,
 	signal.Notify(interrupts, os.Interrupt, syscall.SIGQUIT) // the keys that signal the foreground group
 	defer signal.Stop(interrupts)
 
+	if err := cmd.Start(); err != nil {
+		if ctx.Err() != nil {
+			return port.Result{}, ctx.Err()
+		}
+		return port.Result{}, fmt.Errorf("darwin: cannot start the command: %w", err)
+	}
+	waitErr := cmd.Wait()
+	if ctx.Err() != nil {
+		return port.Result{}, ctx.Err()
+	}
+	var exit *exec.ExitError
+	switch {
+	case errors.As(waitErr, &exit):
+		return port.Result{ExitCode: exit.ExitCode()}, nil // -1 after a signal
+	case waitErr != nil:
+		return port.Result{}, fmt.Errorf("darwin: cannot wait for the command: %w", waitErr)
+	}
+	return port.Result{}, nil
+}
+
+// runDetached runs c, which is detached: the child reads and writes the
+// null device, runs in a process group of its own, so that the keys of the
+// terminal do not reach it, and only the child itself is waited for. What
+// it leaves running, such as a daemon that inherited its output, is no
+// concern of the run. When ctx is done the child alone is killed with
+// SIGKILL; its process group is never signalled, so its descendants
+// survive.
+func runDetached(ctx context.Context, c port.Cmd, env []string) (port.Result, error) {
+	// exec.CommandContext kills cmd.Process alone when ctx is done, and with
+	// no Stdin, Stdout or Stderr set os/exec gives the child the null device
+	// and starts no copying goroutine that Wait would wait for.
+	cmd := exec.CommandContext(ctx, c.Path, c.Args...)
+	cmd.Env = env
+	cmd.SysProcAttr = sysProcAttr(c, true)
 	if err := cmd.Start(); err != nil {
 		if ctx.Err() != nil {
 			return port.Result{}, ctx.Err()

@@ -13,9 +13,9 @@ import (
 	"github.com/blue126/remotecc-client/internal/port"
 )
 
-// maxLegacyManifest is the largest legacy manifest.json that is read, the
-// limit of a file of a device bundle.
-const maxLegacyManifest = 64 << 10
+// maxLegacyFile is the largest legacy manifest.json or wg-quick
+// configuration that is read, the limit of a file of a device bundle.
+const maxLegacyFile = 64 << 10
 
 // checkLegacy is step 10. When a tunnel of the bundle's tunnel name runs,
 // it must be the tunnel the bootstrap script set up for this device: its
@@ -23,9 +23,15 @@ const maxLegacyManifest = 64 << 10
 // of the manifest.json in the legacy state directory of the device, whose
 // device_id must be the bundle's. Only then is that directory read, as the
 // employee; with no such tunnel running, whatever it holds does not matter.
-// A tunnel that cannot be confirmed is TUNNEL_CONFLICT; one that is
-// confirmed is kept in p.legacy for the migration (Story 3.2). It changes
-// nothing.
+// A tunnel that cannot be confirmed is TUNNEL_CONFLICT.
+//
+// A confirmed tunnel is taken down by the migration, so it must be one that
+// can be brought back should the migration fail: its wg-quick configuration
+// in the legacy state directory must hold exactly what the bootstrap script
+// writes, with the keys, the address and the allowed IPs just confirmed
+// (else TUNNEL_CONFLICT), and the programs that stop and restore it must be
+// there (else INTERNAL_ERROR). The tunnel, its configuration and the
+// programs are kept in the plan. It changes nothing.
 func (p *plan) checkLegacy(deps Deps) *Result {
 	name := p.bundle.Root.TunnelName
 	info, found, err := deps.Legacy.Find(name)
@@ -61,9 +67,71 @@ func (p *plan) checkLegacy(deps Deps) *Result {
 	if len(differ) > 0 {
 		return conflict("its " + strings.Join(differ, ", ") + " differ from the legacy manifest.json of " + p.bundle.DeviceID)
 	}
-	p.legacy = &info
-	p.logLines = append(p.logLines, fmt.Sprintf("legacy tunnel %s on %s is this device's; it is not stopped yet", name, info.Interface))
+	conf, res := p.readLegacyConf(info, m, conflict)
+	if res != nil {
+		return res
+	}
+	tools, err := deps.Legacy.Restorable(p.user.UID)
+	if err != nil {
+		conf.Clear()
+		return p.fail(codes.InternalError, "the legacy tunnel could not be restored should the migration fail, so nothing was changed: "+err.Error())
+	}
+	p.legacy, p.legacyConf, p.legacyTools = &info, &conf, tools
+	p.logLines = append(p.logLines, fmt.Sprintf("legacy tunnel %s on %s is this device's and can be restored; it is stopped once the install directory is prepared", name, info.Interface))
 	return nil
+}
+
+// readLegacyConf reads, as the employee, the wg-quick configuration of the
+// confirmed tunnel info from the legacy state directory, checks it like the
+// legacy manifest.json, parses it strictly and compares it with what was
+// confirmed: the public key of its private key, its peer, its address and
+// its allowed IPs. What is missing, does not qualify or differs is a
+// conflict; what cannot be read is INTERNAL_ERROR. The bytes read are
+// cleared; the private key stays only in the returned configuration.
+func (p *plan) readLegacyConf(info port.LegacyInfo, m bundle.LegacyManifest, conflict func(string) *Result) (port.LegacyConf, *Result) {
+	var none port.LegacyConf
+	file, err := paths.LegacyConf(p.user.Home, p.bundle.DeviceID, p.bundle.Root.TunnelName)
+	if err != nil {
+		return none, conflict(fmt.Sprintf("no wg-quick configuration of %s below %q: %v", p.bundle.DeviceID, p.user.Home, err))
+	}
+	if res := p.inspectLegacy(file, false, conflict); res != nil {
+		return none, res
+	}
+	raw, res := p.readLegacyFile(file, conflict)
+	defer clear(raw)
+	if res != nil {
+		return none, res
+	}
+	c, err := bundle.ParseLegacyConf(raw)
+	if err != nil {
+		return none, conflict(file + " is not as the bootstrap script wrote it: " + err.Error())
+	}
+	var differ []string
+	if c.PublicKey != info.PublicKey || c.PublicKey != m.PublicKey {
+		differ = append(differ, "private key")
+	}
+	if c.PeerPublicKey != info.PeerPublicKey || c.PeerPublicKey != m.PeerPublicKey {
+		differ = append(differ, "peer public key")
+	}
+	if c.Address != m.Address {
+		differ = append(differ, "address")
+	}
+	if c.AllowedIPs != netip.PrefixFrom(m.Gateway, 32) {
+		differ = append(differ, "allowed IPs")
+	}
+	if len(differ) > 0 {
+		return none, conflict("the " + strings.Join(differ, ", ") + " of " + file + " differ from the running tunnel")
+	}
+	key := c.PrivateKey.Reveal()
+	defer clear(key)
+	return port.LegacyConf{
+		PrivateKey:          port.NewSecret(key),
+		Address:             c.Address,
+		PeerPublicKey:       c.PeerPublicKey,
+		Endpoint:            c.Endpoint,
+		AllowedIPs:          c.AllowedIPs,
+		PersistentKeepalive: c.PersistentKeepalive,
+	}, nil
 }
 
 // samePrefixes reports whether got is want and nothing else.
@@ -94,40 +162,64 @@ func (p *plan) readLegacyManifest(conflict func(string) *Result) (bundle.LegacyM
 		path string
 		dir  bool
 	}{{root, true}, {marker, false}, {dir, true}, {manifest, false}} {
-		st, err := p.ufs.Inspect(f.path)
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			return none, conflict(f.path + " does not exist")
-		case errors.Is(err, port.ErrSymlink):
-			return none, conflict(f.path + " is or passes through a symbolic link")
-		case err != nil:
-			return none, p.fail(codes.InternalError, fmt.Sprintf("cannot describe %s as %s: %v", f.path, p.user.Name, err))
-		case f.dir && !st.Mode.IsDir():
-			return none, conflict(f.path + " is not a directory")
-		case !f.dir && !st.Mode.IsRegular():
-			return none, conflict(f.path + " is not a plain file")
-		case st.UID != p.user.UID:
-			return none, conflict(fmt.Sprintf("%s is owned by uid %d, not by %s (uid %d)", f.path, st.UID, p.user.Name, p.user.UID))
-		case f.path == manifest && st.Size > maxLegacyManifest:
-			return none, conflict(f.path + " is too large")
+		if res := p.inspectLegacy(f.path, f.dir, conflict); res != nil {
+			return none, res
 		}
 	}
-	raw, err := p.ufs.ReadFile(manifest)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return none, conflict(manifest + " does not exist")
-	case errors.Is(err, port.ErrSymlink):
-		return none, conflict(manifest + " is or passes through a symbolic link")
-	case err != nil:
-		return none, p.fail(codes.InternalError, fmt.Sprintf("cannot read %s as %s: %v", manifest, p.user.Name, err))
-	case len(raw) > maxLegacyManifest:
-		return none, conflict(manifest + " is too large")
+	raw, res := p.readLegacyFile(manifest, conflict)
+	if res != nil {
+		return none, res
 	}
 	m, err := bundle.ParseLegacyManifest(raw)
 	if err != nil {
 		return none, conflict(manifest + ": " + err.Error())
 	}
 	return m, nil
+}
+
+// inspectLegacy describes path of the legacy state directory as the
+// employee: it must be a directory (dir) or a plain file of at most
+// maxLegacyFile bytes, owned by the employee, and neither a symbolic link
+// nor below one. What is missing or does not qualify is a conflict; what
+// cannot be described is INTERNAL_ERROR.
+func (p *plan) inspectLegacy(path string, dir bool, conflict func(string) *Result) *Result {
+	st, err := p.ufs.Inspect(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return conflict(path + " does not exist")
+	case errors.Is(err, port.ErrSymlink):
+		return conflict(path + " is or passes through a symbolic link")
+	case err != nil:
+		return p.fail(codes.InternalError, fmt.Sprintf("cannot describe %s as %s: %v", path, p.user.Name, err))
+	case dir && !st.Mode.IsDir():
+		return conflict(path + " is not a directory")
+	case !dir && !st.Mode.IsRegular():
+		return conflict(path + " is not a plain file")
+	case st.UID != p.user.UID:
+		return conflict(fmt.Sprintf("%s is owned by uid %d, not by %s (uid %d)", path, st.UID, p.user.Name, p.user.UID))
+	case !dir && st.Size > maxLegacyFile:
+		return conflict(path + " is too large")
+	}
+	return nil
+}
+
+// readLegacyFile reads path, a plain file of the legacy state directory
+// that inspectLegacy passed, as the employee, refusing more than
+// maxLegacyFile bytes.
+func (p *plan) readLegacyFile(path string, conflict func(string) *Result) ([]byte, *Result) {
+	raw, err := p.ufs.ReadFile(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, conflict(path + " does not exist")
+	case errors.Is(err, port.ErrSymlink):
+		return nil, conflict(path + " is or passes through a symbolic link")
+	case err != nil:
+		return nil, p.fail(codes.InternalError, fmt.Sprintf("cannot read %s as %s: %v", path, p.user.Name, err))
+	case len(raw) > maxLegacyFile:
+		clear(raw)
+		return nil, conflict(path + " is too large")
+	}
+	return raw, nil
 }
 
 // checkRoutes is step 11: no interface but a confirmed legacy tunnel may

@@ -30,7 +30,10 @@ var (
 type Service struct {
 	mu sync.Mutex
 	// Err, when set, is returned by every method.
-	Err       error
+	Err error
+	// Errs, when it has an entry for a method name such as "Install", makes
+	// that method return the error without a change. Err comes first.
+	Errs      map[string]error
 	installed bool
 	running   bool
 	// Restarts counts RestartSelf calls.
@@ -51,6 +54,15 @@ func (s *Service) Calls() []string {
 	return slices.Clone(s.calls)
 }
 
+// fail returns the error that method is to return, or nil. The caller
+// holds s.mu.
+func (s *Service) fail(method string) error {
+	if s.Err != nil {
+		return s.Err
+	}
+	return s.Errs[method]
+}
+
 // call records a call. The caller holds s.mu.
 func (s *Service) call(name string) { s.calls = append(s.calls, name) }
 
@@ -59,8 +71,8 @@ func (s *Service) Install() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.call("Install")
-	if s.Err != nil {
-		return s.Err
+	if err := s.fail("Install"); err != nil {
+		return err
 	}
 	if s.installed {
 		return ErrInstalled
@@ -74,8 +86,8 @@ func (s *Service) Uninstall() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.call("Uninstall")
-	if s.Err != nil {
-		return s.Err
+	if err := s.fail("Uninstall"); err != nil {
+		return err
 	}
 	s.installed, s.running = false, false
 	return nil
@@ -86,8 +98,8 @@ func (s *Service) Start() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.call("Start")
-	if s.Err != nil {
-		return s.Err
+	if err := s.fail("Start"); err != nil {
+		return err
 	}
 	if !s.installed {
 		return ErrNotInstalled
@@ -104,8 +116,8 @@ func (s *Service) Stop() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.call("Stop")
-	if s.Err != nil {
-		return s.Err
+	if err := s.fail("Stop"); err != nil {
+		return err
 	}
 	if !s.installed {
 		return ErrNotInstalled
@@ -122,8 +134,8 @@ func (s *Service) Status() (port.ServiceStatus, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.call("Status")
-	if s.Err != nil {
-		return port.ServiceUnknown, s.Err
+	if err := s.fail("Status"); err != nil {
+		return port.ServiceUnknown, err
 	}
 	switch {
 	case !s.installed:
@@ -140,8 +152,8 @@ func (s *Service) RestartSelf() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.call("RestartSelf")
-	if s.Err != nil {
-		return s.Err
+	if err := s.fail("RestartSelf"); err != nil {
+		return err
 	}
 	s.Restarts++
 	return nil

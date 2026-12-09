@@ -51,21 +51,28 @@ const LoginItemsReminder = "Do not turn remotecc off under System Settings > Gen
 //  1. As the employee it creates the employee state directory (0700) and
 //     writes client-key, known_hosts and the ssh_config of the device
 //     (0600). A failure here stops the install before the daemon starts.
-//  2. It puts the managed block that includes that ssh_config at the top
-//     of ~/.ssh/config. A failure here is SSH_CONFIG_UNSAFE or
-//     SSH_CONFIG_WRITE_FAILED, but the rest goes on.
-//  3. It starts the daemon unless prepare restarted it, and waits up to
+//  2. It starts the daemon unless prepare restarted it, and waits up to
 //     TunnelWait for the tunnel to be up with a recent handshake: "up" alone
 //     only says the device is configured, so a Hub that cannot be reached
 //     would pass. When that fails on a first install, the service is
 //     stopped and removed again: INSTALL_ROLLED_BACK.
+//  3. Once the tunnel is up, it puts the managed block that includes that
+//     ssh_config at the top of ~/.ssh/config. A failure here is
+//     SSH_CONFIG_UNSAFE or SSH_CONFIG_WRITE_FAILED, but the rest goes on.
 //  4. It runs current/remotecc verify as the employee, without the
 //     environment of install, and checks the install directory once more.
+//
+// When prepare took a legacy tunnel down, a failure of step 1 or 2 rolls
+// back instead (see rollback), on a reinstall too; a failed verify keeps the
+// new tunnel.
 func finish(deps Deps, p *plan, prior port.ServiceStatus) Result {
 	// A first install that stops before the daemon is started must not
 	// leave its new service registered: the plist runs at load, so the
 	// tunnel would come up at the next boot of a failed install.
 	unregister := func(res *Result) Result {
+		if p.legacyStopped {
+			return p.rollback(deps, string(res.Code)+": "+p.reason(res))
+		}
 		if prior == port.ServiceNotInstalled {
 			if err := deps.Service.Uninstall(); err != nil {
 				res.Detail += "; the new service could not be removed: " + err.Error()
@@ -83,22 +90,30 @@ func finish(deps Deps, p *plan, prior port.ServiceStatus) Result {
 		return unregister(res)
 	}
 	p.log.add("employee files written to %s", p.stateDir)
-	sshCode, sshDetail := p.updateSSHConfig(files.SSHConfig)
-	if sshCode != "" {
-		p.fields["ssh_config"] = sshCode
-		p.log.add("ssh config: %s: %s", sshCode, sshDetail)
-	}
 
 	if prior != port.ServiceRunning {
 		if err := deps.Service.Start(); err != nil {
+			if p.legacyStopped {
+				return p.rollback(deps, "the daemon could not be started: "+err.Error())
+			}
 			return p.notUp(deps, prior, codes.DaemonNotRunning, "the daemon could not be started: "+err.Error())
 		}
 		p.log.add("daemon started")
 	}
 	if code, d := waitTunnel(deps, p); code != "" {
+		if p.legacyStopped {
+			return p.rollback(deps, string(code)+": "+d)
+		}
 		return p.notUp(deps, prior, code, d)
 	}
 	p.log.add("tunnel up")
+	// Only now does the alias of the employee lead to the new tunnel: a
+	// rollback before leaves ~/.ssh/config as it was.
+	sshCode, sshDetail := p.updateSSHConfig(files.SSHConfig)
+	if sshCode != "" {
+		p.fields["ssh_config"] = sshCode
+		p.log.add("ssh config: %s: %s", sshCode, sshDetail)
+	}
 
 	verified, vd := runVerify(deps, p)
 	p.log.add("verify %s", verified)

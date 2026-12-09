@@ -137,6 +137,23 @@ func TestLegacyPaths(t *testing.T) {
 			t.Errorf("device dir %q: %v", id, err)
 		}
 	}
+	if got, err := legacyConf("darwin", "/Users/alice", "demo", "wh-12345678"); err != nil || got != legacy+"/demo/wh-12345678.conf" {
+		t.Errorf("conf: %q, %v", got, err)
+	}
+	if got, err := legacyConf("windows", `C:\Users\alice`, "demo", "wh-1"); err != nil || got != `C:\Users\alice\EmployeeWorkspace\devices\oci-hub\demo\wh-1.conf` {
+		t.Errorf("windows conf: %q, %v", got, err)
+	}
+	if _, err := legacyConf("darwin", "Users/alice", "demo", "wh-1"); !errors.Is(err, ErrRoots) {
+		t.Errorf("conf of a relative home: %v", err)
+	}
+	for _, c := range [][2]string{{"..", "wh-1"}, {"demo", ""}, {"demo", "a/b"}, {"demo", ".."}, {"demo", `a\b`}} {
+		if _, err := legacyConf("darwin", "/Users/alice", c[0], c[1]); !errors.Is(err, ErrName) {
+			t.Errorf("conf of %q: %v", c, err)
+		}
+	}
+	if got, err := LegacyConf("/Users/alice", "demo", "wh-1"); err != nil || got == "" {
+		t.Errorf("LegacyConf: %q, %v", got, err)
+	}
 	// The public functions are those of this system.
 	if got, err := LegacyManifest("/Users/alice", "demo"); err != nil || got == "" {
 		t.Errorf("LegacyManifest: %q, %v", got, err)
