@@ -23,7 +23,8 @@ import (
 const UserFSRole = "__userfs"
 
 // The operations of the child, its second argument. The third is the path;
-// write and mkdirall take the permission bits in octal as a fourth.
+// write and mkdirall take the permission bits in octal as a fourth, rename
+// the absolute destination.
 const (
 	opRead     = "read"
 	opWrite    = "write"
@@ -33,6 +34,7 @@ const (
 	opLstat    = "lstat"
 	opOwner    = "owner"
 	opInspect  = "inspect"
+	opRename   = "rename"
 )
 
 // The exit codes of the child. UserFS maps them back to errors. They stay
@@ -106,7 +108,14 @@ func userFSChild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	op, p := args[0], path.Clean(args[1])
 	var perm uint32
+	var to string
 	switch op {
+	case opRename:
+		if len(args) != 3 || !strings.HasPrefix(args[2], "/") {
+			fmt.Fprintln(stderr, "userfs: missing absolute destination")
+			return exitUsage
+		}
+		to = path.Clean(args[2])
 	case opWrite, opMkdirAll:
 		if len(args) != 3 {
 			fmt.Fprintln(stderr, "userfs: missing permission")
@@ -145,6 +154,8 @@ func userFSChild(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = childOwner(p, stdout)
 	case opInspect:
 		err = childInspect(p, stdout)
+	case opRename:
+		err = childRename(p, to)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "userfs: %s: %v\n", op, err)
@@ -372,6 +383,42 @@ func childRemove(p string) error {
 	}
 	// unlinkat never follows a link, should name have become one.
 	return unix.Unlinkat(dirfd, name, flags)
+}
+
+// childRename moves the directory p to to, which must not exist.
+func childRename(p, to string) error {
+	fromfd, from, err := openParent(p)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fromfd)
+	if from == "." {
+		return unix.EINVAL
+	}
+	st, err := lstatAt(fromfd, from)
+	if err != nil {
+		return err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+		return unix.ENOTDIR
+	}
+	tofd, name, err := openParent(to)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(tofd)
+	if name == "." {
+		return unix.EEXIST
+	}
+	// renameatx_np moves the entry from itself, never what a link there
+	// points to; RENAME_EXCL refuses any entry at name.
+	if err := unix.RenameatxNp(fromfd, from, tofd, name, unix.RENAME_EXCL); err != nil {
+		return err
+	}
+	// Best effort: the directory has moved, so a failed flush must not
+	// make the move look failed.
+	_, _ = unix.FcntlInt(uintptr(tofd), unix.F_FULLFSYNC, 0)
+	return nil
 }
 
 func childMkdirAll(p string, perm uint32) error {

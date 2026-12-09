@@ -159,6 +159,20 @@ func (u *UserFS) Remove(path string) error {
 	return err
 }
 
+// Rename implements port.UserFS. The child opens the parents of both paths
+// without following a link, refuses a source that is a link or not a
+// directory, and renames it with renameatx_np(RENAME_EXCL), so that a
+// destination that exists, whatever it is, fails with EEXIST. It then
+// flushes the destination directory as best it can: once the rename is
+// done, a failed flush is not an error.
+func (u *UserFS) Rename(from, to string) error {
+	if !strings.HasPrefix(to, "/") {
+		return &fs.PathError{Op: opRename, Path: to, Err: fs.ErrInvalid}
+	}
+	_, err := u.do(opRename, from, nil, to)
+	return err
+}
+
 // Lstat implements port.UserFS. Sys of the result is nil.
 func (u *UserFS) Lstat(path string) (fs.FileInfo, error) {
 	out, err := u.do(opLstat, path, nil)

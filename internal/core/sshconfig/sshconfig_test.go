@@ -96,3 +96,35 @@ func TestBlockAndPrepend(t *testing.T) {
 		t.Errorf("unsafe include: %v", err)
 	}
 }
+
+func TestRemoveIncludeLine(t *testing.T) {
+	const target = "/Users/alice/EmployeeWorkspace/devices/oci-hub/demo/ssh_config"
+	inc := `Include "` + target + `"`
+	for name, tc := range map[string]struct {
+		in, want string
+		removed  bool
+	}{
+		"first":          {inc + "\nHost a\n", "Host a\n", true},
+		"middle":         {"Host a\n" + inc + "\nHost b\n", "Host a\nHost b\n", true},
+		"last no LF":     {"Host a\n" + inc, "Host a\n", true},
+		"CRLF":           {"Host a\r\n" + inc + "\r\nHost b\r\n", "Host a\r\nHost b\r\n", true},
+		"several":        {inc + "\nHost a\n" + inc + "\n\n" + inc + "\r\n", "Host a\n\n", true},
+		"only":           {inc + "\n", "", true},
+		"none":           {"Host a\n", "Host a\n", false},
+		"empty":          {"", "", false},
+		"indented":       {"  " + inc + "\n", "  " + inc + "\n", false},
+		"trailing space": {inc + " \n", inc + " \n", false},
+		"unquoted":       {"Include " + target + "\n", "Include " + target + "\n", false},
+		"lower case":     {`include "` + target + "\"\n", `include "` + target + "\"\n", false},
+		"other target":   {`Include "` + target + `.bak"` + "\n", `Include "` + target + `.bak"` + "\n", false},
+		"other bytes":    {"Host a\n\tUser x \r\n# " + inc + "\n" + inc + "\n", "Host a\n\tUser x \r\n# " + inc + "\n", true},
+	} {
+		got, removed := RemoveIncludeLine([]byte(tc.in), target)
+		if string(got) != tc.want || removed != tc.removed {
+			t.Errorf("%s: %q, %v; want %q, %v", name, got, removed, tc.want, tc.removed)
+		}
+	}
+	if got, removed := RemoveIncludeLine([]byte("Include \"\"\n"), ""); removed || string(got) != "Include \"\"\n" {
+		t.Errorf("empty target: %q, %v", got, removed)
+	}
+}

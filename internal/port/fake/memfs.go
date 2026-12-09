@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/blue126/remotecc-client/internal/port"
@@ -220,6 +221,59 @@ func (m *memFS) remove(p string) error {
 		}
 	}
 	delete(m.nodes, c)
+	return nil
+}
+
+// rename moves the directory from, with everything below it, to to; the
+// parent of to must exist. Anything at to, a symbolic link included, is
+// fs.ErrExist, and a source that is not a directory syscall.ENOTDIR. Links
+// are not followed: with noFollow a link on the way to either path, or at
+// from itself, is port.ErrSymlink; from must not be a link either way.
+func (m *memFS) rename(from, to string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	src, err := m.key("rename", from, false)
+	if err != nil {
+		return err
+	}
+	// Only the parent of to is resolved: its final component is never
+	// followed, so a link there counts as an entry that exists.
+	ct, err := clean("rename", to)
+	if err != nil {
+		return err
+	}
+	parentKey, err := m.resolve("rename", to, path.Dir(ct), true)
+	if err != nil {
+		return err
+	}
+	dst := path.Join(parentKey, path.Base(ct))
+	n, ok := m.nodes[src]
+	switch {
+	case !ok:
+		return m.pathErr("rename", from, fs.ErrNotExist)
+	case n.mode&fs.ModeSymlink != 0:
+		return m.pathErr("rename", from, port.ErrSymlink)
+	case !n.mode.IsDir():
+		return m.pathErr("rename", from, syscall.ENOTDIR)
+	case src == "/" || dst == src || strings.HasPrefix(dst, src+"/"):
+		return m.pathErr("rename", to, fs.ErrInvalid)
+	}
+	if parent, ok := m.nodes[path.Dir(dst)]; !ok || !parent.mode.IsDir() {
+		return m.pathErr("rename", to, fs.ErrNotExist)
+	}
+	if _, ok := m.nodes[dst]; ok {
+		return m.pathErr("rename", to, fs.ErrExist)
+	}
+	moved := map[string]*memNode{}
+	for name, node := range m.nodes {
+		if name == src || strings.HasPrefix(name, src+"/") {
+			moved[dst+strings.TrimPrefix(name, src)] = node
+			delete(m.nodes, name)
+		}
+	}
+	for name, node := range moved {
+		m.nodes[name] = node
+	}
 	return nil
 }
 

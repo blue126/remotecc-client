@@ -125,6 +125,11 @@ func (r *recUserFS) MkdirAll(p string, perm fs.FileMode) error {
 	return r.UserFS.MkdirAll(p, perm)
 }
 
+func (r *recUserFS) Rename(from, to string) error {
+	r.wrote("Rename", from+" -> "+to)
+	return r.UserFS.Rename(from, to)
+}
+
 func (r *recUserFS) Remove(p string) error {
 	r.wrote("Remove", p)
 	return r.UserFS.Remove(p)

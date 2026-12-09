@@ -135,15 +135,30 @@ pgrep -fl wireguard-go > "$E/wireguard-go" || true
 sudo launchctl list "$LABEL" > "$E/launchd" 2>&1 || true
 ```
 
-保留 install 的 `--json` 输出与 `sudo cat "$ROOT/logs/install.log"`。每项结束都核对：`install.log` 与保存的输出中没有旧私钥（`sudo grep -cFf <old>/wg.key "$ROOT/logs/install.log"` 与 `grep -cFf <old>/wg.key <保存的输出文件>` 均为 0，私钥不上命令行）；`sudo ls -d /private/tmp/remotecc-legacy-*` 找不到（交给 wg-quick 的临时配置已删）；`<old>` 的 `ls -laR` 与 `shasum` 与运行前相同（本 story 不归档、不删旧 Include）。
+保留 install 的 `--json` 输出与 `sudo cat "$ROOT/logs/install.log"`。每项结束都核对：`install.log` 与保存的输出中没有旧私钥（`sudo grep -cFf <old>/wg.key "$ROOT/logs/install.log"` 与 `grep -cFf <old>/wg.key <保存的输出文件>` 均为 0，私钥不上命令行）；`sudo ls -d /private/tmp/remotecc-legacy-*` 找不到（交给 wg-quick 的临时配置已删）；`<old>` 的 `ls -laR` 与 `shasum` 与运行前相同（失败各项不归档、不删旧 Include；迁移成功后的归档与 Include 清理见下一节 3.3）。
 
 | 项 | 做法 | 核对 |
 | --- | --- | --- |
-| 迁移成功 | 旧隧道运行中，运行 `sudo bin/remotecc install --allow-dev-build --json` | `INSTALLED`；`install.log` 依次有 `stopping legacy tunnel <tunnel> on utunN`、`legacy tunnel stopped`、`daemon started`、`tunnel up`；`/var/run/wireguard/<tunnel>.name` 已不在，`utunN` 不在 `ifconfig` 中，守护进程的 utun 持有设备地址；`~/.ssh/config` 首部是 remotecc 托管段，其后原样是旧内容（含旧 Include）；`ssh <alias>` 进入工作区；`remotecc verify` 得 `CONNECTION_VERIFIED` |
+| 迁移成功 | 旧隧道运行中，运行 `sudo bin/remotecc install --allow-dev-build --json` | `INSTALLED`；`install.log` 依次有 `stopping legacy tunnel <tunnel> on utunN`、`legacy tunnel stopped`、`daemon started`、`tunnel up`；`/var/run/wireguard/<tunnel>.name` 已不在，`utunN` 不在 `ifconfig` 中，守护进程的 utun 持有设备地址；`~/.ssh/config` 首部是 remotecc 托管段，其后是旧内容，只少了旧 Include（3.3）；`ssh <alias>` 进入工作区；`remotecc verify` 得 `CONNECTION_VERIFIED` |
 | 工具不合格则不开始 | 旧隧道运行中，`sudo chmod g+w "$(readlink -f /opt/homebrew/bin/wg-quick)"`（Intel 为 `/usr/local/bin`），运行 install；之后 `chmod g-w` 恢复 | `INTERNAL_ERROR`，detail（`--verbose`）写 `could not be restored should the migration fail, so nothing was changed` 与 `wg-quick`；旧隧道仍在 `utunN` 上运行，安装目录不存在或不变，未注册服务，员工文件与 `~/.ssh/config` 不变 |
 | 旧配置被改过 | 备份 `<old>/<tunnel>.conf`，在 `[Interface]` 段末加一行 `PostUp = /usr/bin/true`，运行 install；之后恢复备份 | `TUNNEL_CONFLICT`，detail 写 `<tunnel>.conf` 与 `PostUp`，不含任何密钥；其余同上一项（零改动），`/usr/bin/true` 未以 root 运行（install 从不把原文件交给 wg-quick） |
 | 新隧道起不来时恢复旧隧道 | 旧隧道运行中，用 pf 锚点挡住到 Hub 端点 UDP 51824 的出站（同 1.13 回滚测试的 `com.apple/remotecc-test`），运行 install；等它返回后立即清掉 pf 规则 | 约 2 分钟后 `INSTALL_ROLLED_BACK`；detail 依次写 `TUNNEL_DOWN`、`the daemon service was stopped and removed`、`the legacy tunnel <tunnel> was restored`；`install.log` 有 `stopping legacy tunnel`、`rolling back`、`legacy tunnel <tunnel> restored`；`sudo launchctl list "$LABEL"` 找不到，plist 不在；`/var/run/wireguard/<tunnel>.name` 又在，install 退出后 `pgrep -fl wireguard-go` 仍有旧隧道的 wireguard-go；清掉 pf 后 30 s 内 `sudo "$(command -v wg)" show "$(sudo cat /var/run/wireguard/<tunnel>.name)" latest-handshakes` 有新握手，`ssh <alias>` 进入工作区；`netstat -rn -f inet` 与运行前一致（utun 编号变了时，只有该编号不同）；`cmp ~/.ssh/config "$E/ssh_config"` 无差异 |
 | 停旧隧道后 install 被强杀 | 同上一项挡住 Hub，install 的 `install.log` 写出 `stopping legacy tunnel` 后（另开终端 `sudo tail -f "$ROOT/logs/install.log"`），`sudo pkill -9 -f 'remotecc install'`；清掉 pf 规则 | 此时旧隧道已停、新服务可能已注册。恢复方法任选其一并核对能 `ssh <alias>`：（1）再次运行 `sudo remotecc install`：旧隧道已不在运行，按无旧隧道安装，得 `INSTALLED`；（2）回到旧隧道：先 `sudo launchctl bootout system/$LABEL` 并删掉 `/Library/LaunchDaemons/$LABEL.plist`（卸载命令是 Story 3.4），再运行 bootstrap 的 `connect`。旧状态目录与旧配置不变，两种方法都可用。强杀若落在 wg-quick 运行期间，`sudo ls -d /private/tmp/remotecc-legacy-*` 可能还有一个含私钥的临时目录：下一次运行 wg-quick 的 install（再遇到要停或要恢复的旧隧道时）会先删除它；方法 1 时旧隧道已不在运行，install 不运行 wg-quick，不会删除，此时核对它在并手工 `sudo rm -rf /private/tmp/remotecc-legacy-*`，之后该命令找不到 |
+
+## 一（再续）、归档旧状态与 Include 清理（3.3）
+
+与 3.1、3.2 同一台 Mac、同一 bootstrap 旧隧道与 v3 测试包，可与 3.2 的“迁移成功”一项合并做（同一次 install）。`<old>`、`<alias>` 同上节，`<archive>` 是 `~/EmployeeWorkspace/devices/oci-hub/.archive`。运行前除 3.2 的快照外再存：
+
+```sh
+ls -la <old> > "$E/old-ls"; ls -la <archive> > "$E/archive-ls" 2>&1 || true
+```
+
+| 项 | 做法 | 核对 |
+| --- | --- | --- |
+| 迁移成功后归档 | 旧隧道运行中，运行 `sudo bin/remotecc install --allow-dev-build --json` | `INSTALLED`；`<old>` 已不在；`ls -la <archive>` 多了一个 `<device_id>-<YYYYMMDD-HHMMSS>`（UTC 时间，与 install 结束时刻相差不超过几分钟），`drwx------`、属员工；`ls -la <archive>/<device_id>-<时间>` 不含 `client-key`、`wg.key`、`<tunnel>.conf`，其余文件（`manifest.json`、`known_hosts`、`ssh_config`、`bundle.sha256`，有则 `endpoint`）与 `$E/legacy-shasum` 中同名文件的 `shasum` 相同；`grep -rl 'PRIVATE KEY-----' <archive>` 与 `grep -rli '^[[:space:]]*privatekey[[:space:]]*=' <archive>` 都没有本设备归档里的文件；`diff "$E/ssh_config" ~/.ssh/config` 只有文件开头的一处改动：原第 1 行 `Include "<old>/ssh_config"`（bootstrap 总把它放在首行）被换成 remotecc 托管段的三行，其后各行不变；旧状态根目录与 `.workspace-onboarding` 仍在；`install.log` 有 `legacy Include of <old>/ssh_config removed`、各个 `removed <old>/…`、`archived to <archive>/<device_id>-<时间>`；`ssh <alias>` 仍进入工作区（别名已由托管段提供） |
+| 以前换发留下的旧归档 | 若 `<archive>` 里本来就有本设备以前换发留下的 `<device_id>-<时间>`（bootstrap 的 `reissued`），运行前记下其 `ls -la`；没有则跳过 | 运行后该目录仍在，`client-key`、`wg.key`、旧 `.conf` 已删，其余文件不变；别的设备 ID 的归档 `ls -la` 不变 |
+| 再次运行 | 上一项之后再运行一次 install | `INSTALLED`；`~/.ssh/config` 与上一项结束时相同（`cmp`），`<archive>` 的条目不变 |
+| verify 失败不归档 | 与 3.2 的 verify 失败做法相同（若做） | `INSTALLED_VERIFY_FAILED`；`<old>` 的 `ls -la` 与 `shasum` 与运行前相同，旧 Include 仍在 |
 
 ## 二、安装后的守护进程
 
@@ -239,6 +254,7 @@ ifconfig <新 utun>
 | 一（补）、重装另一版本时先停后启 | 2026-12-08 | 27.2.1 | 发布版 v0.1.0 → d073018 的 `make build VERSION=0.1.1` | 通过：0.1.1 放在 `/usr/local/bin/remotecc-0.1.1`，守护进程运行 30 分钟后从那里 `sudo … install` 得 `INSTALLED`；launchd 日志先 `signaled service: Terminated: 15`、`removing service`（旧 pid 57182，`exit(0)`），再 `spawned`（新 pid 60043）；daemon.log 为 `tunnel_down`/`daemon_stopped` 后 `daemon_started`、`first_handshake`；`versions/` 只剩 `0.1.0` 与 `0.1.1`，`current` → `versions/0.1.1` | 本工作区 `.realmac-evidence/run2/`（不入库） 2-reinstall-0.1.1-* |
 | 一（再续）、旧隧道发现与归属核对（3.1） |  |  |  | 未做：与 3.2 一起在老员工 Mac 上验（需 v3 设备包与 bootstrap 旧隧道） |  |
 | 一（再续）、迁移安装与失败回滚（3.2） |  |  |  | 未做：同上 |  |
+| 一（再续）、归档旧状态与 Include 清理（3.3） |  |  |  | 未做：同上，与 3.2 的迁移成功一项一起做 |  |
 | 二、1 被杀后重新可连 | 2026-12-07 | 27.2.1 | 6a28797 | 通过：0.284 s，新 pid，无 `ALREADY_RUNNING`、无 `.stage-*` 残留 | 负责人开发机 `.realmac-evidence/`（不入库） daemon-checks-* |
 | 二、2 登录前握手 | 2026-12-08 |  |  | 不要求，未做（负责人 2026-12-08 决定：员工总是登录后才用 remotecc，登录后很快连上即可） |  |
 | 二、3 lsof | 2026-12-07 | 27.2.1 | 6a28797 | 通过：只有 UDP，无 TCP、无 LISTEN；本地只有控制端点（lsof 显示其绑定时的 `run/.stage-…/remotecc.sock` 路径，`run/` 下无残留） | 负责人开发机 `.realmac-evidence/`（不入库） daemon-checks-* |

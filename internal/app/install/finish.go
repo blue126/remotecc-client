@@ -61,6 +61,9 @@ const LoginItemsReminder = "Do not turn remotecc off under System Settings > Gen
 //     SSH_CONFIG_UNSAFE or SSH_CONFIG_WRITE_FAILED, but the rest goes on.
 //  4. It runs current/remotecc verify as the employee, without the
 //     environment of install, and checks the install directory once more.
+//  5. Once verify passed and the managed block is in place, it archives
+//     the legacy state directory of the bootstrap script, if there is one
+//     (see archiveLegacy). A failure here is the result, not INSTALLED.
 //
 // When prepare took a legacy tunnel down, a failure of step 1 or 2 rolls
 // back instead (see rollback), on a reinstall too; a failed verify keeps the
@@ -129,10 +132,37 @@ func finish(deps Deps, p *plan, prior port.ServiceStatus) Result {
 		}
 		return *p.fail(codes.InstalledVerifyFailed, joinLines(d+"; run install again to retry", sshDetail))
 	case sshCode != "":
+		// Without the managed block, the legacy Include may be the only
+		// way in that the employee has: the legacy state stays.
+		if p.legacyStatePresent() {
+			sshDetail = joinLines(sshDetail, "the legacy state was not archived: run install again once ~/.ssh/config is fixed")
+		}
 		return *p.fail(sshCode, sshDetail)
+	}
+	if code, d := p.archiveLegacy(deps, files.SSHConfig); code != "" {
+		return *p.fail(code, d)
 	}
 	return Result{Code: codes.Installed, Fields: p.fields,
 		Notes: p.notes(LoginItemsReminder), Detail: p.detail("")}
+}
+
+// legacyStatePresent reports whether the legacy state directory of the
+// device or the archive directory of the bootstrap script may be there: a
+// path that cannot be described counts as there.
+func (p *plan) legacyStatePresent() bool {
+	for _, f := range []func() (string, error){
+		func() (string, error) { return paths.LegacyDeviceDir(p.user.Home, p.bundle.DeviceID) },
+		func() (string, error) { return paths.LegacyArchiveDir(p.user.Home) },
+	} {
+		file, err := f()
+		if err != nil {
+			continue
+		}
+		if _, err := p.ufs.Inspect(file); !errors.Is(err, fs.ErrNotExist) {
+			return true
+		}
+	}
+	return false
 }
 
 // setResultFields adds the fields of an installed result.
@@ -232,40 +262,14 @@ func (p *plan) updateSSHConfig(deviceConfig string) (codes.Code, string) {
 	if err != nil {
 		return unsafe("cannot include " + deviceConfig + ": " + err.Error())
 	}
-	dir := path.Dir(cfg)
-	switch st, err := p.ufs.Inspect(dir); {
-	case errors.Is(err, fs.ErrNotExist):
-		if err := p.ufs.MkdirAll(dir, paths.SSHDirMode); err != nil {
-			return failed(err)
-		}
-	case errors.Is(err, port.ErrSymlink):
-		return unsafe("is in a directory that is or passes through a symbolic link")
-	case err != nil:
-		return failed(err)
-	case !st.Mode.IsDir():
-		return unsafe("is in " + dir + ", which is not a directory")
-	}
-	var old []byte
-	perm := paths.EmployeeFileMode
-	st, err := p.ufs.Inspect(cfg)
+	f, why, err := p.loadSSHConfig(cfg, true)
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
-	case errors.Is(err, port.ErrSymlink):
-		return unsafe("is a symbolic link")
+	case why != "":
+		return unsafe(why)
 	case err != nil:
 		return failed(err)
-	case !st.Mode.IsRegular():
-		return unsafe("is not a regular file")
-	case st.Links != 1:
-		return unsafe(fmt.Sprintf("has %d hard links", st.Links))
-	case st.UID != p.user.UID:
-		return unsafe(fmt.Sprintf("is owned by uid %d, not by %s", st.UID, p.user.Name))
-	default:
-		perm = st.Mode.Perm()
-		if old, err = p.ufs.ReadFile(cfg); err != nil {
-			return failed(err)
-		}
 	}
+	old, perm := f.data, f.perm
 	out, changed := sshconfig.Prepend(old, block)
 	if !changed {
 		return "", ""
@@ -274,6 +278,62 @@ func (p *plan) updateSSHConfig(deviceConfig string) (codes.Code, string) {
 		return failed(err)
 	}
 	return "", ""
+}
+
+// sshConfigFile is ~/.ssh/config as loadSSHConfig found it.
+type sshConfigFile struct {
+	// exists is false when there is no file.
+	exists bool
+	// data is its content and perm its permission bits, which a rewrite
+	// keeps; perm is paths.EmployeeFileMode for a new file.
+	data []byte
+	perm fs.FileMode
+}
+
+// loadSSHConfig reads ~/.ssh/config at cfg through UserFS for a rewrite:
+// ~/.ssh must be a directory, created with paths.SSHDirMode when it is
+// missing and create is set, and the file, when it exists, a regular file
+// with one link owned by the employee, neither of them a symbolic link nor
+// below one. It returns why the file may not be rewritten, or the error
+// that kept it from being read.
+func (p *plan) loadSSHConfig(cfg string, create bool) (sshConfigFile, string, error) {
+	none := sshConfigFile{perm: paths.EmployeeFileMode}
+	dir := path.Dir(cfg)
+	switch st, err := p.ufs.Inspect(dir); {
+	case errors.Is(err, fs.ErrNotExist):
+		if !create {
+			return none, "", nil
+		}
+		if err := p.ufs.MkdirAll(dir, paths.SSHDirMode); err != nil {
+			return none, "", err
+		}
+	case errors.Is(err, port.ErrSymlink):
+		return none, "is in a directory that is or passes through a symbolic link", nil
+	case err != nil:
+		return none, "", err
+	case !st.Mode.IsDir():
+		return none, "is in " + dir + ", which is not a directory", nil
+	}
+	st, err := p.ufs.Inspect(cfg)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return none, "", nil
+	case errors.Is(err, port.ErrSymlink):
+		return none, "is a symbolic link", nil
+	case err != nil:
+		return none, "", err
+	case !st.Mode.IsRegular():
+		return none, "is not a regular file", nil
+	case st.Links != 1:
+		return none, fmt.Sprintf("has %d hard links", st.Links), nil
+	case st.UID != p.user.UID:
+		return none, fmt.Sprintf("is owned by uid %d, not by %s", st.UID, p.user.Name), nil
+	}
+	data, err := p.ufs.ReadFile(cfg)
+	if err != nil {
+		return none, "", err
+	}
+	return sshConfigFile{exists: true, data: data, perm: st.Mode.Perm()}, "", nil
 }
 
 // waitTunnel asks the daemon for its status as root until its tunnel is up

@@ -6,6 +6,7 @@ import (
 	"path"
 	"runtime"
 	"strings"
+	"time"
 )
 
 // ErrName reports a version, device ID or account directory that cannot be
@@ -167,6 +168,10 @@ const (
 	legacyProfileDirName = "oci-hub"
 	legacyMarkerName     = ".workspace-onboarding"
 	legacyManifestName   = "manifest.json"
+	legacyArchiveDirName = ".archive"
+	// legacyArchiveTime is the time in the name of an archive, as the
+	// bootstrap script writes it with date +%Y%m%d-%H%M%S.
+	legacyArchiveTime = "20060102-150405"
 )
 
 // LegacyStateRoot returns the root of the legacy state directories of the
@@ -244,6 +249,62 @@ func legacyConf(goos, home, deviceID, tunnelName string) (string, error) {
 		return "", ErrName
 	}
 	return join(goos, dir, tunnelName+".conf"), nil
+}
+
+// LegacyArchiveDir returns the directory the bootstrap script, and install
+// after a migration, move the legacy state directories of earlier bundles
+// to: <root>/.archive. It returns ErrRoots.
+func LegacyArchiveDir(home string) (string, error) { return legacyArchiveDir(runtime.GOOS, home) }
+
+func legacyArchiveDir(goos, home string) (string, error) {
+	root, err := legacyStateRoot(goos, home)
+	if err != nil {
+		return "", err
+	}
+	return join(goos, root, legacyArchiveDirName), nil
+}
+
+// LegacyArchiveTarget returns where the legacy state directory of a device
+// is archived at t: <root>/.archive/<deviceID>-<YYYYMMDD-HHMMSS>, the time
+// in UTC. It returns ErrRoots or ErrName.
+func LegacyArchiveTarget(home, deviceID string, t time.Time) (string, error) {
+	return legacyArchiveTarget(runtime.GOOS, home, deviceID, t)
+}
+
+func legacyArchiveTarget(goos, home, deviceID string, t time.Time) (string, error) {
+	dir, err := legacyArchiveDir(goos, home)
+	if err != nil {
+		return "", err
+	}
+	if !component(deviceID) {
+		return "", ErrName
+	}
+	return join(goos, dir, deviceID+"-"+t.UTC().Format(legacyArchiveTime)), nil
+}
+
+// IsLegacyArchiveOf reports whether name, an entry of the archive
+// directory, is an archive of deviceID: exactly <deviceID>-<8 digits>-<6
+// digits>, so that the archives of "alice" do not take in those of
+// "alice-mac". The time is not checked further: the bootstrap script wrote
+// local time.
+func IsLegacyArchiveOf(name, deviceID string) bool {
+	if !component(deviceID) {
+		return false
+	}
+	rest, ok := strings.CutPrefix(name, deviceID+"-")
+	if !ok || len(rest) != len(legacyArchiveTime) {
+		return false
+	}
+	for i, r := range rest {
+		if i == 8 {
+			if r != '-' {
+				return false
+			}
+		} else if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // Modes of the files of the employee.

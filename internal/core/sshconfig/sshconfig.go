@@ -109,6 +109,38 @@ func Prepend(config, block []byte) ([]byte, bool) {
 	return append(out, config...), true
 }
 
+// RemoveIncludeLine returns config without each line that is exactly
+// Include "<target>", the form the bootstrap script wrote, and whether there
+// was one. A line ends with LF or CRLF, which go with it, or is the last of
+// config. Every other byte follows as it is; a line that differs in any
+// way, even by a space, stays.
+func RemoveIncludeLine(config []byte, target string) ([]byte, bool) {
+	if target == "" {
+		return config, false
+	}
+	want := []byte("Include \"" + target + "\"")
+	out := make([]byte, 0, len(config))
+	removed := false
+	for rest := config; len(rest) > 0; {
+		line, next := rest, []byte(nil)
+		if i := bytes.IndexByte(rest, '\n'); i >= 0 {
+			line, next = rest[:i+1], rest[i+1:]
+		}
+		rest = next
+		body := bytes.TrimSuffix(line, []byte("\n"))
+		body = bytes.TrimSuffix(body, []byte("\r"))
+		if bytes.Equal(body, want) {
+			removed = true
+			continue
+		}
+		out = append(out, line...)
+	}
+	if !removed {
+		return config, false
+	}
+	return out, true
+}
+
 // quote returns p as an argument of ssh_config: in double quotes when it
 // holds a space.
 func quote(p string) (string, error) {

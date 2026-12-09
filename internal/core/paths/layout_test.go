@@ -4,6 +4,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestVersionPaths(t *testing.T) {
@@ -150,6 +151,46 @@ func TestLegacyPaths(t *testing.T) {
 		if _, err := legacyConf("darwin", "/Users/alice", c[0], c[1]); !errors.Is(err, ErrName) {
 			t.Errorf("conf of %q: %v", c, err)
 		}
+	}
+	if got, err := legacyArchiveDir("darwin", "/Users/alice"); err != nil || got != legacy+"/.archive" {
+		t.Errorf("archive dir: %q, %v", got, err)
+	}
+	at := time.Date(2026, 12, 9, 1, 2, 3, 0, time.FixedZone("CST", 8*3600)) // 2026-12-08 17:02:03 UTC
+	if got, err := legacyArchiveTarget("darwin", "/Users/alice", "demo", at); err != nil || got != legacy+"/.archive/demo-20261208-170203" {
+		t.Errorf("archive target: %q, %v", got, err)
+	}
+	if _, err := legacyArchiveTarget("darwin", "Users/alice", "demo", at); !errors.Is(err, ErrRoots) {
+		t.Errorf("archive target of a relative home: %v", err)
+	}
+	for _, id := range []string{"", "..", "a/b"} {
+		if _, err := legacyArchiveTarget("darwin", "/Users/alice", id, at); !errors.Is(err, ErrName) {
+			t.Errorf("archive target of %q: %v", id, err)
+		}
+	}
+	if got, err := LegacyArchiveTarget("/Users/alice", "demo", at); err != nil || got == "" {
+		t.Errorf("LegacyArchiveTarget: %q, %v", got, err)
+	}
+	if got, err := LegacyArchiveDir("/Users/alice"); err != nil || got == "" {
+		t.Errorf("LegacyArchiveDir: %q, %v", got, err)
+	}
+	for name, want := range map[string]bool{
+		"alice-20250101-120000":     true,
+		"alice-99999999-999999":     true,
+		"alice-mac-20250101-120000": false,
+		"alice-20250101-12000":      false,
+		"alice-20250101-1200000":    false,
+		"alice-20250101_120000":     false,
+		"alice-2025010a-120000":     false,
+		"alice20250101-120000":      false,
+		"bob-20250101-120000":       false,
+		"alice-20250101-120000/x":   false,
+	} {
+		if got := IsLegacyArchiveOf(name, "alice"); got != want {
+			t.Errorf("IsLegacyArchiveOf(%q, alice) = %v", name, got)
+		}
+	}
+	if IsLegacyArchiveOf("..-20250101-120000", "..") {
+		t.Error("a device ID that is not a component")
 	}
 	if got, err := LegacyConf("/Users/alice", "demo", "wh-1"); err != nil || got == "" {
 		t.Errorf("LegacyConf: %q, %v", got, err)

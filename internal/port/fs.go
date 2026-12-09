@@ -84,6 +84,13 @@ type UserFS interface {
 	// with what Lstat leaves out: its owner and its number of hard links.
 	// The child describes path as the employee and reports it back.
 	Inspect(path string) (FileStat, error)
+	// Rename moves the directory at from to to, which must not exist:
+	// when anything, a link included, is at to, it fails with an error that
+	// matches fs.ErrExist and changes nothing. Neither path is resolved
+	// through a symbolic link, and from itself must not be one. A source
+	// that is not a directory fails with ENOTDIR. Once the directory has
+	// moved it returns nil: flushing the move to disk is best effort.
+	Rename(from, to string) error
 }
 
 // FileStat is what UserFS.Inspect reports of a file.

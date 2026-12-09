@@ -3,6 +3,7 @@ package install
 import (
 	"bytes"
 	"errors"
+	"io/fs"
 	"net/netip"
 	"slices"
 	"strings"
@@ -109,7 +110,6 @@ func (e *testEnv) wantRolledBack(res Result, code codes.Code, why string, legacy
 func TestMigrationInstalled(t *testing.T) {
 	e := newTestEnv(t)
 	e.withMigration()
-	legacyBefore := e.legacySnapshot()
 	b := okBase(t)
 	e.legacy.OnStop = func() {
 		if c := e.svc.Calls(); !slices.Equal(c, []string{"Status", "Status"}) {
@@ -135,11 +135,13 @@ func TestMigrationInstalled(t *testing.T) {
 		t.Error("the legacy tunnel still runs")
 	}
 	wantCalls(t, e.svc, "Status", "Status", "Install", "Start")
-	if got := e.readHome(sshConfig); got != block+sshBefore {
+	// Once verify passed, the legacy Include went and the legacy state
+	// directory was archived without its keys (see archive_test.go).
+	if got := e.readHome(sshConfig); got != block+"Host work\n" {
 		t.Errorf("~/.ssh/config %q", got)
 	}
-	if after := e.legacySnapshot(); !slices.Equal(after, legacyBefore) {
-		t.Errorf("legacy state changed:\n%q\n%q", legacyBefore, after)
+	if _, err := e.home.Lstat(legacyDir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("legacy state directory not archived: %v", err)
 	}
 	// The key was cleared at the end of the run (AD-12).
 	if k := e.legacy.StopCalls[0].Conf.PrivateKey.Reveal(); k != nil {
@@ -353,12 +355,22 @@ func TestMigrationVerifyFailed(t *testing.T) {
 		t.Errorf("~/.ssh/config %q", got)
 	}
 
-	// Again: the legacy tunnel no longer runs, its directory is not read.
+	// Again: the legacy tunnel no longer runs, so validation does not read
+	// its directory; once verify passes, the directory is archived (R3).
 	e.ufs.reads, e.ufs.inspects = map[string]int{}, map[string]int{}
 	e.procs.Handler = verifyAnswer(codes.ConnectionVerified)
-	wantCode(t, Run(e.deps, Request{}), codes.Installed)
+	if _, res := validate(e.deps, Request{}); res != nil {
+		t.Fatalf("validate: %s", res.Code)
+	}
 	if e.ufs.touched(legacyRoot) {
 		t.Errorf("legacy state read: %v %v", e.ufs.reads, e.ufs.inspects)
+	}
+	wantCode(t, Run(e.deps, Request{}), codes.Installed)
+	if _, err := e.home.Lstat(legacyDir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("legacy state directory not archived: %v", err)
+	}
+	if got := e.readHome(sshConfig); got != block+"Host work\n" {
+		t.Errorf("~/.ssh/config %q", got)
 	}
 	if stops, _ := e.legacy.Calls(); stops != 1 {
 		t.Errorf("legacy stopped %d times", stops)

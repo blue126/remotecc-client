@@ -6,7 +6,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
@@ -156,7 +158,9 @@ func TestLegacyTunnelConfirmed(t *testing.T) {
 	b := okBase(t)
 	res := Run(e.deps, Request{})
 	wantCode(t, res, codes.Installed)
-	if len(e.legacy.Found) != 1 || e.legacy.Found[0] != b.Root.TunnelName {
+	// Validation looks for it, and the archive again before it removes
+	// the configuration.
+	if !slices.Equal(e.legacy.Found, []string{b.Root.TunnelName, b.Root.TunnelName}) {
 		t.Errorf("Find %q", e.legacy.Found)
 	}
 	if len(e.legacy.Asked) != 1 || len(e.legacy.Asked[0].Exclude) != 1 || e.legacy.Asked[0].Exclude[0] != legacyIface {
@@ -177,14 +181,10 @@ func TestLegacyTunnelConfirmed(t *testing.T) {
 	}
 	// Validate and prepare each read the state of the service once.
 	wantCalls(t, e.svc, "Status", "Status", "Install", "Start")
-	// Nothing in the legacy state directory changed.
-	if len(e.ufs.writes) == 0 {
-		t.Fatal("no employee writes at all")
-	}
-	for _, w := range e.ufs.writes {
-		if strings.Contains(w, legacyRoot) {
-			t.Errorf("legacy write %q", w)
-		}
+	// Once verify passed, the legacy state directory was archived (see
+	// archive_test.go).
+	if _, err := e.home.Lstat(legacyDir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("legacy state directory not archived: %v", err)
 	}
 }
 
@@ -293,27 +293,34 @@ func TestLegacyTunnelUnverifiable(t *testing.T) {
 	}
 }
 
-// R1: with no running tunnel of the name, the legacy state directory is not
-// read, whatever it holds, and nothing is a conflict.
+// R1: with no running tunnel of the name, validation does not read the
+// legacy state directory, whatever it holds, and nothing is a conflict.
+// What it holds matters only to the archive once verify passed (R3).
 func TestNoLegacyTunnel(t *testing.T) {
-	for name, edit := range map[string]func(e *testEnv){
-		"no legacy state":       func(e *testEnv) {},
-		"broken legacy state":   func(e *testEnv) { e.withLegacy(); e.writeLegacy(legacyManifest, []byte("{")) },
-		"unsafe legacy state":   func(e *testEnv) { e.withLegacy(); must(t, e.home.Chown(legacyRoot, 502, 20)) },
-		"unreadable legacy dir": func(e *testEnv) { e.withLegacy(); e.ufs.failRead[legacyManifest] = errors.New("EIO") },
+	for name, tc := range map[string]struct {
+		edit func(e *testEnv)
+		want codes.Code
+	}{
+		"no legacy state":       {func(e *testEnv) {}, codes.Installed},
+		"broken legacy state":   {func(e *testEnv) { e.withLegacy(); e.writeLegacy(legacyManifest, []byte("{")) }, codes.Installed},
+		"unsafe legacy state":   {func(e *testEnv) { e.withLegacy(); must(t, e.home.Chown(legacyRoot, 502, 20)) }, codes.StatePathUnsafe},
+		"unreadable legacy dir": {func(e *testEnv) { e.withLegacy(); e.ufs.failRead[legacyManifest] = errors.New("EIO") }, codes.InternalError},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newTestEnv(t)
-			edit(e)
+			tc.edit(e)
 			e.legacy.Tunnels = nil
 			e.legacy.Holders = nil
-			wantCode(t, Run(e.deps, Request{}), codes.Installed)
+			if _, res := validate(e.deps, Request{}); res != nil {
+				t.Fatalf("validate: %s %s", res.Code, res.Detail)
+			}
 			if e.ufs.touched(legacyRoot) {
 				t.Errorf("legacy state read: %v %v", e.ufs.reads, e.ufs.inspects)
 			}
 			if len(e.legacy.Found) != 1 {
 				t.Errorf("Find %q", e.legacy.Found)
 			}
+			wantCode(t, Run(e.deps, Request{}), tc.want)
 		})
 	}
 }

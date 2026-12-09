@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"syscall"
 	"testing"
 
 	"github.com/blue126/remotecc-client/internal/port"
@@ -70,6 +71,67 @@ func TestUserFSRefusesSymlinks(t *testing.T) {
 	ents, err := f.ReadDir("/home/e")
 	if err != nil || len(ents) != 2 || ents[0].Name() != "link" || ents[0].Type() != fs.ModeSymlink {
 		t.Errorf("ReadDir lists %v, %v", ents, err)
+	}
+}
+
+func TestUserFSRename(t *testing.T) {
+	f := NewUserFS()
+	for _, d := range []string{"/h/state/sub", "/h/archive", "/h/other"} {
+		if err := f.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.WriteFileAtomic("/h/state/sub/f", []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.WriteFileAtomic("/h/file", []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Symlink("/h/archive", "/h/link"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Symlink("/h/nowhere", "/h/archive/dangling"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		from, to string
+		want     error
+	}{
+		{"/h/state", "/h/other", fs.ErrExist},
+		{"/h/state", "/h/link", fs.ErrExist},
+		{"/h/state", "/h/archive/dangling", fs.ErrExist},
+		{"/h/state", "/h/file", fs.ErrExist},
+		{"/h/file", "/h/archive/file", syscall.ENOTDIR},
+		{"/h/state", "/h/link/x", port.ErrSymlink},
+		{"/h/link", "/h/archive/x", port.ErrSymlink},
+		{"/h/missing", "/h/archive/x", fs.ErrNotExist},
+		{"/h/state", "/h/none/x", fs.ErrNotExist},
+		{"/h/state", "/h/state/sub/x", fs.ErrInvalid},
+		{"/h/state", "rel", fs.ErrInvalid},
+	} {
+		if err := f.Rename(tc.from, tc.to); !errors.Is(err, tc.want) {
+			t.Errorf("Rename(%s, %s): %v, want %v", tc.from, tc.to, err, tc.want)
+		}
+	}
+	if err := f.Rename("/h/state", "/h/archive/state"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.ReadFile("/h/archive/state/sub/f"); err != nil || string(got) != "x" {
+		t.Errorf("moved file: %q, %v", got, err)
+	}
+	if _, err := f.Lstat("/h/state/sub"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the old place: %v", err)
+	}
+	f.Errs = map[string]error{"Rename": fs.ErrPermission}
+	if err := f.Rename("/h/archive/state", "/h/state"); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("injected: %v", err)
+	}
+	if _, err := f.Lstat("/h/archive/state"); err != nil {
+		t.Errorf("a failed rename moved: %v", err)
+	}
+	w := f.Writes()
+	if len(w) == 0 || w[len(w)-1] != "Rename /h/archive/state -> /h/state" {
+		t.Errorf("writes %q", w)
 	}
 }
 

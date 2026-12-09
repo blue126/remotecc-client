@@ -293,6 +293,78 @@ func TestUserFSRefusesSymlinks(t *testing.T) {
 	}
 }
 
+func TestUserFSRename(t *testing.T) {
+	u, run := newTestUserFS(t)
+	dir := realTempDir(t)
+	state := filepath.Join(dir, "state")
+	archive := filepath.Join(dir, ".archive")
+	for _, d := range []string{filepath.Join(state, "sub"), archive, filepath.Join(dir, "protected")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(state, "f"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "file"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "protected"), filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(state, filepath.Join(dir, "statelink")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(archive, "taken"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		from, to string
+		want     error
+	}{
+		{state, filepath.Join(archive, "taken"), fs.ErrExist},
+		{state, archive, fs.ErrExist},
+		{state, filepath.Join(dir, "link"), fs.ErrExist},
+		{state, filepath.Join(dir, "link", "x"), port.ErrSymlink},
+		{filepath.Join(dir, "statelink"), filepath.Join(archive, "x"), port.ErrSymlink},
+		{filepath.Join(dir, "statelink", "sub"), filepath.Join(archive, "x"), port.ErrSymlink},
+		{filepath.Join(dir, "file"), filepath.Join(archive, "x"), syscall.ENOTDIR},
+		{filepath.Join(dir, "missing"), filepath.Join(archive, "x"), fs.ErrNotExist},
+		{state, filepath.Join(dir, "none", "x"), fs.ErrNotExist},
+	} {
+		if err := u.Rename(tc.from, tc.to); !errors.Is(err, tc.want) {
+			t.Errorf("Rename(%s, %s): %v, want %v", tc.from, tc.to, err, tc.want)
+		}
+	}
+	wantOnly(t, filepath.Join(dir, "protected"))
+	wantOnly(t, archive, "taken")
+	n := len(run.calls)
+	if err := u.Rename(state, "rel"); !errors.Is(err, fs.ErrInvalid) {
+		t.Errorf("relative destination: %v", err)
+	}
+	if err := u.Rename("rel", archive); !errors.Is(err, fs.ErrInvalid) {
+		t.Errorf("relative source: %v", err)
+	}
+	if len(run.calls) != n {
+		t.Error("a relative path started a child")
+	}
+	target := filepath.Join(archive, "demo-20261209-100000")
+	if err := u.Rename(state, target); err != nil {
+		t.Fatal(err)
+	}
+	wantFile(t, filepath.Join(target, "f"), []byte("x"), 0o600)
+	if fi, err := os.Lstat(target); err != nil || fi.Mode() != fs.ModeDir|0o700 {
+		t.Errorf("moved directory: %v, %v", fi, err)
+	}
+	if _, err := os.Lstat(state); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the old place: %v", err)
+	}
+	last := run.calls[len(run.calls)-1]
+	if !slices.Equal(last.Args, []string{UserFSRole, opRename, state, target}) {
+		t.Errorf("arguments %q", last.Args)
+	}
+}
+
 func TestUserFSChildUsage(t *testing.T) {
 	for _, args := range [][]string{
 		nil,
@@ -303,6 +375,9 @@ func TestUserFSChildUsage(t *testing.T) {
 		{opWrite, "/x", "1777"},
 		{opWrite, "/x", "rw"},
 		{opRead, "/x", "600"},
+		{opRename, "/x"},
+		{opRename, "/x", "y"},
+		{opRename, "/x", "/y", "/z"},
 	} {
 		var out, errOut bytes.Buffer
 		if code := userFSChild(args, bytes.NewReader(nil), &out, &errOut); code != exitUsage || out.Len() != 0 {
