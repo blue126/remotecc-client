@@ -49,6 +49,19 @@ type Result struct {
 	// LogPath is the install.log this run was recorded in, or "" when it
 	// was not recorded.
 	LogPath string
+	// Legacy, set by uninstall when the device has legacy state, is what a
+	// person is told of the legacy tunnel; the field legacy_tunnel names
+	// the case for scripts, and the detail says both too.
+	Legacy *LegacyAdvice
+}
+
+// LegacyAdvice is what uninstall tells a person of the legacy tunnel of the
+// device, in English.
+type LegacyAdvice struct {
+	// Situation is one line on what became of the legacy tunnel.
+	Situation string
+	// NextStep says how the employee connects to the workspace again.
+	NextStep string
 }
 
 // Deps are the ports of install.

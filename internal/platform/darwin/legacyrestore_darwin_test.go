@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/netip"
 	"os"
@@ -466,7 +467,9 @@ func TestLegacyRemovesStaleConfiguration(t *testing.T) {
 
 	// A directory of another owner is left alone.
 	r.lt.owner = uint32(os.Getuid()) + 1
-	r.lt.removeStale()
+	if removed, err := r.lt.RemoveStaleConfigs(); err != nil || len(removed) != 0 {
+		t.Errorf("removed %q, %v", removed, err)
+	}
 	if _, err := os.Lstat(stale); err != nil {
 		t.Fatalf("a directory of another owner was removed: %v", err)
 	}
@@ -483,4 +486,63 @@ func TestLegacyRemovesStaleConfiguration(t *testing.T) {
 			t.Errorf("%s removed: %v", p, err)
 		}
 	}
+}
+
+// R4: uninstall removes what a killed run left through the port: it
+// reports each directory it removed, and names each it could not remove.
+func TestLegacyRemoveStaleConfigs(t *testing.T) {
+	r := newWGRig(t)
+	if removed, err := r.lt.RemoveStaleConfigs(); err != nil || len(removed) != 0 {
+		t.Errorf("nothing left: removed %q, %v", removed, err)
+	}
+	var stale []string
+	for _, n := range []string{"remotecc-legacy-1", "remotecc-legacy-2"} {
+		d := filepath.Join(r.tmp, n)
+		ltMust(t, os.Mkdir(d, 0o700))
+		ltMust(t, os.WriteFile(filepath.Join(d, ltName+".conf"), []byte(wantConfText()), 0o600))
+		stale = append(stale, d)
+	}
+	file := filepath.Join(r.tmp, "remotecc-legacy-file")
+	ltMust(t, os.WriteFile(file, []byte("x"), 0o600))
+	removed, err := r.lt.RemoveStaleConfigs()
+	if err != nil || !slices.Equal(removed, stale) {
+		t.Errorf("removed %q, %v; want %q", removed, err, stale)
+	}
+	for _, d := range stale {
+		if _, err := os.Lstat(d); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s left: %v", d, err)
+		}
+	}
+	if _, err := os.Lstat(file); err != nil {
+		t.Errorf("a file of the name was removed: %v", err)
+	}
+
+	t.Run("cannot be removed", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root removes a directory it cannot write to")
+		}
+		r := newWGRig(t)
+		locked := filepath.Join(r.tmp, "remotecc-legacy-3")
+		ltMust(t, os.Mkdir(locked, 0o700))
+		ltMust(t, os.WriteFile(filepath.Join(locked, ltName+".conf"), []byte(wantConfText()), 0o600))
+		ltMust(t, os.Chmod(locked, 0o500))
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+		free := filepath.Join(r.tmp, "remotecc-legacy-4")
+		ltMust(t, os.Mkdir(free, 0o700))
+		removed, err := r.lt.RemoveStaleConfigs()
+		var se *port.StaleConfigsError
+		if !errors.Is(err, ErrLegacyStale) || !strings.Contains(err.Error(), locked) ||
+			!errors.As(err, &se) || !slices.Equal(se.Left, []string{locked}) {
+			t.Errorf("err %v", err)
+		}
+		if strings.Contains(fmt.Sprint(err), "PrivateKey") {
+			t.Errorf("err holds the configuration: %v", err)
+		}
+		if !slices.Equal(removed, []string{free}) {
+			t.Errorf("removed %q", removed)
+		}
+		if _, err := os.Lstat(locked); err != nil {
+			t.Errorf("%s: %v", locked, err)
+		}
+	})
 }

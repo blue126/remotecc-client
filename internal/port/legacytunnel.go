@@ -54,8 +54,9 @@ type LegacyTools struct {
 	WG, WGQuick, WireGuardGo, Bash string
 }
 
-// LegacyTunnel discovers, stops and restores a legacy tunnel, and reads
-// which interfaces hold given addresses. Find, Occupants and Restorable
+// LegacyTunnel discovers, stops and restores a legacy tunnel, reads which
+// interfaces hold given addresses, and removes the temporary configurations
+// that a killed Stop or Restore left behind. Find, Occupants and Restorable
 // only read.
 type LegacyTunnel interface {
 	// Find looks up the running tunnel named tunnelName. found is false
@@ -82,4 +83,22 @@ type LegacyTunnel interface {
 	// Afterwards the running tunnel must have the keys, the allowed IPs and
 	// the address of info, or it is an error.
 	Restore(info LegacyInfo, conf LegacyConf, tools LegacyTools) error
+	// RemoveStaleConfigs removes the temporary configurations that Stop or
+	// Restore wrote for the tool and that a run killed meanwhile left
+	// behind: they hold the private key of the legacy tunnel. Anything else
+	// is left alone. removed lists the paths it removed; err, a
+	// *StaleConfigsError, names each path that is left. Stop and Restore
+	// remove such leftovers too before they write their own.
+	RemoveStaleConfigs() (removed []string, err error)
 }
+
+// StaleConfigsError is the error of RemoveStaleConfigs: Left lists the
+// paths of the temporary configurations that are left, and Err says why.
+type StaleConfigsError struct {
+	Left []string
+	Err  error
+}
+
+func (e *StaleConfigsError) Error() string { return e.Err.Error() }
+
+func (e *StaleConfigsError) Unwrap() error { return e.Err }

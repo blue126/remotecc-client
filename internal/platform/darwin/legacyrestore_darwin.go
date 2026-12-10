@@ -183,8 +183,10 @@ func wgQuickEnv(tools port.LegacyTools) []string {
 // wgQuick runs bash wg-quick verb <file> on a configuration rendered from
 // conf into a file of its own, named after the tunnel, in a new directory
 // below l.tmpParent that only root can enter. The file is removed when
-// wg-quick returns; what a killed run left is removed first (removeStale). The run is detached, so that the wireguard-go and the
-// route monitor that wg-quick up leaves running survive it.
+// wg-quick returns; what a killed run left is removed first
+// (RemoveStaleConfigs, whose failure does not stop the run: it goes on in a
+// directory of its own). The run is detached, so that the wireguard-go and
+// the route monitor that wg-quick up leaves running survive it.
 func (l *LegacyTunnel) wgQuick(verb, name string, conf port.LegacyConf, tools port.LegacyTools) error {
 	if !tunnelNameRE.MatchString(name) || name == "." || name == ".." {
 		return ErrLegacyName
@@ -199,7 +201,7 @@ func (l *LegacyTunnel) wgQuick(verb, name string, conf port.LegacyConf, tools po
 		return err
 	}
 	defer clear(text)
-	l.removeStale()
+	_, _ = l.RemoveStaleConfigs()
 	dir, err := os.MkdirTemp(l.tmpParent, tmpPrefix)
 	if err != nil {
 		return fmt.Errorf("%w: cannot make a directory for the configuration: %w", ErrWGQuick, err)
@@ -233,26 +235,48 @@ func (l *LegacyTunnel) wgQuick(verb, name string, conf port.LegacyConf, tools po
 // l.tmpParent.
 const tmpPrefix = "remotecc-legacy-"
 
-// removeStale removes what an earlier run that was killed during wg-quick
-// left below l.tmpParent: the directories named tmpPrefix* that are
-// directories, not links, owned by l.owner (root), and so hold a
-// configuration with a private key. Anything else of the name is left
-// alone. Failures are ignored: the run goes on in a directory of its own.
-func (l *LegacyTunnel) removeStale() {
+// RemoveStaleConfigs implements port.LegacyTunnel: it removes what an
+// earlier run that was killed during wg-quick left below l.tmpParent: the
+// entries named tmpPrefix* that are directories, not links, owned by
+// l.owner (root), and so hold a configuration with a private key. Anything
+// else of the name is left alone, and so is an entry gone meanwhile. It
+// returns the directories it removed, in the order of their names; the
+// error, a *port.StaleConfigsError, lists in Left and names in its text each
+// directory that could not be described or removed, which may then be
+// partly removed.
+func (l *LegacyTunnel) RemoveStaleConfigs() ([]string, error) {
 	matches, err := filepath.Glob(filepath.Join(l.tmpParent, tmpPrefix+"*"))
 	if err != nil {
-		return
+		return nil, &port.StaleConfigsError{Err: fmt.Errorf("%w: %w", ErrLegacyStale, err)}
 	}
+	var removed, left []string
+	var errs []error
 	for _, m := range matches {
 		info, err := os.Lstat(m)
-		if err != nil || !info.IsDir() {
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			continue
+		case err != nil:
+			errs = append(errs, fmt.Errorf("%w: %s cannot be described: %w", ErrLegacyStale, m, err))
+			left = append(left, m)
+			continue
+		case !info.IsDir():
 			continue
 		}
 		if st, ok := info.Sys().(*syscall.Stat_t); !ok || st.Uid != l.owner {
 			continue
 		}
-		_ = os.RemoveAll(m)
+		if err := os.RemoveAll(m); err != nil {
+			errs = append(errs, fmt.Errorf("%w: %s: %w", ErrLegacyStale, m, err))
+			left = append(left, m)
+			continue
+		}
+		removed = append(removed, m)
 	}
+	if len(errs) > 0 {
+		return removed, &port.StaleConfigsError{Left: left, Err: errors.Join(errs...)}
+	}
+	return removed, nil
 }
 
 // writeExclusive creates file, which must not exist, with mode 0600 and

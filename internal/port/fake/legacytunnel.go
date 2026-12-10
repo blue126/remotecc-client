@@ -13,7 +13,8 @@ var _ port.LegacyTunnel = (*LegacyTunnel)(nil)
 // LegacyTunnel serves running tunnels from a map by name, answers
 // Occupants from a map by address, and records every call. Stop takes the
 // tunnel out of Tunnels and its interface out of Holders, as wg-quick down
-// does; Restore puts back what Stop took.
+// does; Restore puts back what Stop took. RemoveStaleConfigs removes the
+// paths of Stale.
 type LegacyTunnel struct {
 	mu sync.Mutex
 	// Tunnels maps a tunnel name to its running tunnel.
@@ -27,6 +28,12 @@ type LegacyTunnel struct {
 	// set, are returned by the methods; a failed Stop or Restore changes
 	// nothing.
 	FindErr, OccupantsErr, RestorableErr, StopErr, RestoreErr error
+	// Stale are the temporary configurations left behind. RemoveStaleConfigs
+	// returns them as removed and empties Stale; with StaleErr set it
+	// returns StaleRemoved as removed and StaleErr, and leaves Stale as it
+	// is.
+	Stale, StaleRemoved []string
+	StaleErr            error
 	// Found lists the names passed to Find.
 	Found []string
 	// Asked lists the calls of Occupants.
@@ -197,6 +204,26 @@ func (l *LegacyTunnel) Restore(info port.LegacyInfo, conf port.LegacyConf, tools
 	}
 	delete(l.taken, info.Name)
 	return nil
+}
+
+// RemoveStaleConfigs implements port.LegacyTunnel.
+func (l *LegacyTunnel) RemoveStaleConfigs() ([]string, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.Events = append(l.Events, "RemoveStaleConfigs")
+	if l.StaleErr != nil {
+		return slices.Clone(l.StaleRemoved), l.StaleErr
+	}
+	removed := l.Stale
+	l.Stale = nil
+	return removed, nil
+}
+
+// History returns a copy of Events.
+func (l *LegacyTunnel) History() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.Events)
 }
 
 // Running reports whether the tunnel named name runs.

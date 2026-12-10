@@ -56,17 +56,25 @@ type uninstallFacts struct {
 //  4. It stops and removes the daemon service (see removeService). The
 //     daemon takes its interface and routes down as it exits. When the
 //     service cannot be removed, nothing else is changed (INTERNAL_ERROR).
-//  5. As the registered employee it removes the managed block from the top
-//     of ~/.ssh/config, then archives the employee state directory without
-//     its private keys. Every call of UserFS happens here, before anything
-//     in versions/ is removed: the child of UserFS runs the program file in
-//     versions/.
+//     Then it removes the temporary configurations of the legacy tunnel
+//     that a run of wg-quick killed during a migration left behind
+//     (Legacy.RemoveStaleConfigs): they hold its private key.
+//  5. As the registered employee it looks, without changing anything, at
+//     the legacy state of the device (see findLegacy): the result tells
+//     what became of the legacy tunnel and how to connect again. Then it
+//     removes the managed block from the top of ~/.ssh/config, and archives
+//     the employee state directory without its private keys. Every call of
+//     UserFS happens here, before anything in versions/ is removed: the
+//     child of UserFS runs the program file in versions/.
 //  6. It removes the entries of paths.UninstallEntries, in their order;
 //     state.json and device.json only once the employee side is done or
-//     there is none, so that running uninstall again completes it.
-//     antirollback.json, the lock files and the roots stay.
+//     there is none and the temporary configurations are gone, so that
+//     running uninstall again completes what failed. antirollback.json,
+//     the lock files and the roots stay.
 //
-// A failed employee step does not keep step 6 from running; the result is
+// The legacy tunnel, its state directory, its archives and its Include in
+// ~/.ssh/config are never changed. A temporary configuration that stays or
+// a failed employee step does not keep step 6 from running; the result is
 // the code of the first step that failed. The detail lists what became of
 // each step, with paths and reasons only, never the content of a file.
 func Uninstall(deps Deps) Result {
@@ -210,8 +218,26 @@ func removeInstallation(deps Deps, f *uninstallFacts) Result {
 		lines = append(lines, "service: was not registered")
 	}
 
-	// The employee side, before anything in versions/ goes.
 	var code codes.Code
+	// What a run of wg-quick killed during a migration left: the private
+	// key of the legacy tunnel in a temporary directory of root. Should one
+	// stay, the state files stay too, so that running uninstall again
+	// tries once more.
+	staleLeft := false
+	var staleKept []string
+	stale, err := deps.Legacy.RemoveStaleConfigs()
+	if len(stale) > 0 {
+		lines = append(lines, "temporary configurations of the legacy tunnel: removed "+strings.Join(stale, ", "))
+	}
+	if err != nil {
+		staleLeft, code = true, codes.InternalError
+		lines = append(lines, "temporary configurations of the legacy tunnel: not removed: "+flat(err))
+		if se := (*port.StaleConfigsError)(nil); errors.As(err, &se) {
+			staleKept = se.Left
+		}
+	}
+
+	// The employee side, before anything in versions/ goes.
 	employeeDone := true
 	failed := func(c codes.Code, line string) {
 		if code == "" {
@@ -220,12 +246,23 @@ func removeInstallation(deps Deps, f *uninstallFacts) Result {
 		employeeDone = false
 		lines = append(lines, line)
 	}
+	var advice *LegacyAdvice
 	if f.noEmployee != "" {
 		lines = append(lines, "employee side: "+f.noEmployee)
 	} else if ufs, err := deps.UserFS(f.user); err != nil {
 		failed(codes.InternalError, fmt.Sprintf("employee side: cannot act as %s: %v", f.user.Name, err))
 	} else {
 		e := &employeeFS{user: f.user, ufs: ufs}
+		// Looked at before anything of the employee changes; whatever it
+		// finds, or fails to, leaves the result code as it is.
+		switch found, why := e.findLegacy(deps.Legacy, f.deviceID, f.tunnel); {
+		case why != "":
+			lines = append(lines, "legacy tunnel: the legacy state of device "+f.deviceID+" cannot be checked, so nothing is said of it; it was not touched: "+why)
+		case found != nil:
+			fields["legacy_tunnel"] = found.state
+			advice = &found.advice
+			lines = append(lines, "legacy tunnel: "+found.found+"; next step: "+found.advice.NextStep)
+		}
 		if c, line := e.removeManagedBlock(f.stateDir); c != "" {
 			failed(c, line)
 		} else {
@@ -244,13 +281,14 @@ func removeInstallation(deps Deps, f *uninstallFacts) Result {
 
 	files, err := paths.StateFiles(deps.Roots)
 	if err != nil {
-		return Result{Code: codes.InternalError, Fields: fields, Detail: joinLines(append(lines, err.Error())...)}
+		return Result{Code: codes.InternalError, Fields: fields, Detail: joinLines(append(lines, err.Error())...), Legacy: advice}
 	}
+	keepState := !employeeDone || staleLeft
 	var left, kept []string
 	known := map[string]bool{}
 	for _, e := range f.entries {
 		known[e.Path] = true
-		if !employeeDone && (e.Path == files.State.Path || e.Path == files.Device.Path) {
+		if keepState && (e.Path == files.State.Path || e.Path == files.Device.Path) {
 			if _, err := deps.PrivFS.Lstat(e.Path); err == nil {
 				kept = append(kept, path.Base(e.Path))
 			}
@@ -264,7 +302,19 @@ func removeInstallation(deps Deps, f *uninstallFacts) Result {
 		lines = append(lines, "install directory: removed")
 	}
 	if len(kept) > 0 {
-		lines = append(lines, strings.Join(kept, " and ")+" kept, so that running sudo remotecc uninstall again completes the employee side")
+		lines = append(lines, strings.Join(kept, " and ")+" kept, so that running sudo remotecc uninstall again completes what failed")
+	}
+	// With neither state file kept, running uninstall again finds nothing
+	// installed and does not reach the temporary configurations: the
+	// person is told, in a note a terminal shows, how to remove them.
+	var notes []string
+	if staleLeft && len(kept) == 0 {
+		remove := "remove them yourself as named above"
+		if len(staleKept) > 0 {
+			remove = "remove them yourself: sudo rm -rf " + strings.Join(staleKept, " ")
+		}
+		lines = append(lines, "neither state.json nor device.json was kept, so running uninstall again does not retry the temporary configurations of the legacy tunnel; they hold its private key: "+remove)
+		notes = append(notes, "A temporary configuration holding the private key of the legacy tunnel could not be removed, and running uninstall again does not retry it; "+remove)
 	}
 	lines = append(lines, "kept: antirollback.json and the lock files")
 	if outside := outsideTable(deps, known); len(outside) > 0 {
@@ -278,7 +328,140 @@ func removeInstallation(deps Deps, f *uninstallFacts) Result {
 		code = codes.OK
 		fields["stage"] = UninstalledStage
 	}
-	return Result{Code: code, Fields: fields, Detail: joinLines(lines...)}
+	return Result{Code: code, Fields: fields, Detail: joinLines(lines...), Notes: notes, Legacy: advice}
+}
+
+// Values of the field legacy_tunnel of uninstall: what became of the legacy
+// tunnel of the device, which the bootstrap script set up.
+const (
+	// LegacyRunning: the legacy tunnel runs.
+	LegacyRunning = "running"
+	// LegacyStopped: it does not run, and its legacy state directory is
+	// there.
+	LegacyStopped = "stopped"
+	// LegacyMigrated: its legacy state directory is not there, but archives
+	// of it are.
+	LegacyMigrated = "migrated"
+)
+
+// The next steps of LegacyAdvice, worded like reconnectHint.
+const (
+	legacyKeepConnecting = "The legacy tunnel still runs; you can keep connecting the old way."
+	legacyConnectOldWay  = "To connect the old way, run the connect command of the bootstrap script, or install remotecc again with the device bundle."
+	legacyInstallAgain   = "To connect again, install remotecc again with the device bundle, or ask the administrator for a new one."
+)
+
+// legacyFinding is what uninstall found of the legacy tunnel of the device.
+type legacyFinding struct {
+	// state is the value of the field legacy_tunnel.
+	state string
+	// found says what was found, with paths, for the detail.
+	found  string
+	advice LegacyAdvice
+}
+
+// findLegacy looks, as the employee and without changing anything, at what
+// the bootstrap script left for the device deviceID, whose tunnel name is
+// tunnel. The first case that holds counts:
+//
+//   - the legacy state directory of the device is there and legacy.Find
+//     finds the tunnel running (LegacyRunning): the employee can keep
+//     connecting the old way;
+//   - the legacy state directory is there (LegacyStopped): the connect
+//     command of the bootstrap script can bring the tunnel back only while
+//     the directory still holds <tunnel>.conf, which archiving removes
+//     first; otherwise only a new install can;
+//   - the legacy archive directory holds archives of the device
+//     (LegacyMigrated): the keys of the legacy tunnel are gone, so only a
+//     new install can.
+//
+// legacy.Find is called only when the legacy state directory is there. It
+// returns nil when none of the cases holds, and why with a nil finding when
+// what is there cannot be checked.
+func (e *employeeFS) findLegacy(legacy port.LegacyTunnel, deviceID, tunnel string) (*legacyFinding, string) {
+	home := e.user.Home
+	dir, err1 := paths.LegacyDeviceDir(home, deviceID)
+	conf, err2 := paths.LegacyConf(home, deviceID, tunnel)
+	if err := errors.Join(err1, err2); err != nil {
+		return nil, fmt.Sprintf("no legacy state directory of %s below %q: %v", deviceID, home, err)
+	}
+	st, err := e.ufs.Inspect(dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return e.findLegacyArchives(deviceID)
+	case err != nil:
+		return nil, e.pathStep("describe", dir, err).why
+	case !st.Mode.IsDir():
+		return nil, dir + " is not a directory"
+	}
+	info, running, err := legacy.Find(tunnel)
+	switch {
+	case err != nil:
+		return nil, fmt.Sprintf("cannot look for a running tunnel %s: %v", tunnel, err)
+	case running:
+		return &legacyFinding{
+			state:  LegacyRunning,
+			found:  fmt.Sprintf("the legacy tunnel %s runs on %s and was not touched", tunnel, info.Interface),
+			advice: LegacyAdvice{Situation: "Legacy tunnel: still running; uninstall left it as it was.", NextStep: legacyKeepConnecting},
+		}, ""
+	}
+	haveConf := false
+	switch cst, err := e.ufs.Inspect(conf); {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return nil, e.pathStep("describe", conf, err).why
+	default:
+		haveConf = cst.Mode.IsRegular()
+	}
+	if haveConf {
+		return &legacyFinding{
+			state:  LegacyStopped,
+			found:  fmt.Sprintf("the legacy tunnel %s does not run; its legacy state directory %s is there with %s", tunnel, dir, path.Base(conf)),
+			advice: LegacyAdvice{Situation: "Legacy tunnel: stopped; its files from the bootstrap script are still there.", NextStep: legacyConnectOldWay},
+		}, ""
+	}
+	return &legacyFinding{
+		state:  LegacyStopped,
+		found:  fmt.Sprintf("the legacy tunnel %s does not run; its legacy state directory %s is there without %s", tunnel, dir, path.Base(conf)),
+		advice: LegacyAdvice{Situation: "Legacy tunnel: stopped, and its configuration is no longer there.", NextStep: legacyInstallAgain},
+	}, ""
+}
+
+// findLegacyArchives is findLegacy once the legacy state directory of
+// deviceID is not there: it lists the archives of the device in the legacy
+// archive directory (paths.IsLegacyArchiveOf).
+func (e *employeeFS) findLegacyArchives(deviceID string) (*legacyFinding, string) {
+	archive, err := paths.LegacyArchiveDir(e.user.Home)
+	if err != nil {
+		return nil, fmt.Sprintf("no legacy archive directory below %q: %v", e.user.Home, err)
+	}
+	st, err := e.ufs.Inspect(archive)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, ""
+	case err != nil:
+		return nil, e.pathStep("describe", archive, err).why
+	case !st.Mode.IsDir():
+		return nil, archive + " is not a directory"
+	}
+	entries, err := e.ufs.ReadDir(archive)
+	if err != nil {
+		return nil, e.pathStep("list", archive, err).why
+	}
+	var mine []string
+	for _, x := range entries {
+		if paths.IsLegacyArchiveOf(x.Name(), deviceID) {
+			mine = append(mine, x.Name())
+		}
+	}
+	if len(mine) == 0 {
+		return nil, ""
+	}
+	return &legacyFinding{
+		state:  LegacyMigrated,
+		found:  fmt.Sprintf("the legacy state directory of %s is not there, but %s holds its archives %s", deviceID, archive, strings.Join(mine, ", ")),
+		advice: LegacyAdvice{Situation: "Legacy tunnel: replaced; only archives of its files remain.", NextStep: legacyInstallAgain},
+	}, ""
 }
 
 // outsideTable lists the entries of the roots that are neither in known,

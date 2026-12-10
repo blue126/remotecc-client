@@ -1,7 +1,9 @@
 package install
 
 import (
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"io/fs"
 	"path"
 	"slices"
@@ -10,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/blue126/remotecc-client/internal/core/codes"
+	"github.com/blue126/remotecc-client/internal/core/control"
 	"github.com/blue126/remotecc-client/internal/core/paths"
 	"github.com/blue126/remotecc-client/internal/port"
 	"github.com/blue126/remotecc-client/internal/port/fake"
@@ -518,7 +521,13 @@ func TestUninstallServiceNotRemoved(t *testing.T) {
 	e := installedEnv(t)
 	before := e.dataRoot()
 	e.svc.Errs = map[string]error{"Uninstall": errors.New("launchctl: still loaded")}
+	e.legacy.Stale = []string{"/private/tmp/remotecc-legacy-1"}
+	calls := len(e.legacy.History())
 	res, rec := e.uninstall(nil)
+	// Not even the temporary configurations of the legacy tunnel.
+	if c := e.legacy.History()[calls:]; len(c) != 0 {
+		t.Errorf("legacy tunnel calls %q", c)
+	}
 	wantCode(t, res, codes.InternalError)
 	if !strings.Contains(res.Detail, "still loaded") {
 		t.Errorf("detail %q", res.Detail)
@@ -881,4 +890,575 @@ func TestUninstallKeepsIssuedAt(t *testing.T) {
 	if err != nil || !seen || at.UTC().Format("2006-01-02T15:04:05Z") != issuedAt {
 		t.Errorf("issued at %v, %v, %v", at, seen, err)
 	}
+}
+
+// ---- Uninstall beside the legacy state of the device (Story 3.5) ----
+
+// legacyTree describes every entry below the legacy state root, the root
+// itself and the archives of .archive included, recursively: path, type,
+// mode, owner, links and the content of each file. With no root it is
+// empty.
+func (e *testEnv) legacyTree() []string {
+	e.t.Helper()
+	var out []string
+	describe := func(p string) string {
+		line := p
+		if st, err := e.home.Inspect(p); err == nil {
+			line += fmt.Sprintf(" %v %d:%d %d", st.Mode, st.UID, st.GID, st.Links)
+			if st.Mode.IsRegular() {
+				data, err := e.home.ReadFile(p)
+				must(e.t, err)
+				line += " " + string(data)
+			}
+		} else {
+			line += " " + err.Error()
+		}
+		return line
+	}
+	var walk func(dir string)
+	walk = func(dir string) {
+		entries, err := e.home.ReadDir(dir)
+		must(e.t, err)
+		for _, x := range entries {
+			p := dir + "/" + x.Name()
+			out = append(out, describe(p))
+			if x.IsDir() {
+				walk(p)
+			}
+		}
+	}
+	if _, err := e.home.Lstat(legacyRoot); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	out = append(out, describe(legacyRoot))
+	walk(legacyRoot)
+	return out
+}
+
+// uninstallBesideLegacy runs uninstall on a machine with legacy state and
+// checks that it changed none of it (R4, the old state unchanged): every
+// entry below the legacy state root, the archives included, stays as it
+// was byte for byte, and so does every byte of ~/.ssh/config but the
+// managed block at its top; the legacy tunnel is looked for at most, never
+// stopped nor restored, and runs or not as before.
+func (e *testEnv) uninstallBesideLegacy() Result {
+	e.t.Helper()
+	t := e.t
+	tunnel := okBase(t).Root.TunnelName
+	tree := e.legacyTree()
+	ssh := e.readHome(sshConfig)
+	calls := len(e.legacy.History())
+	running := e.legacy.Running(tunnel)
+	e.ufs.writes = nil
+	res, _ := e.uninstall(nil)
+	if got := e.legacyTree(); !slices.Equal(got, tree) {
+		t.Errorf("legacy state changed:\n%q\nwas\n%q", got, tree)
+	}
+	if got := e.readHome(sshConfig); got != strings.TrimPrefix(ssh, block) {
+		t.Errorf("~/.ssh/config %q, was %q", got, ssh)
+	}
+	for _, c := range e.legacy.History()[calls:] {
+		if c != "Find" && c != "RemoveStaleConfigs" {
+			t.Errorf("legacy tunnel calls during uninstall %q", e.legacy.History()[calls:])
+			break
+		}
+	}
+	if e.legacy.Running(tunnel) != running {
+		t.Errorf("the legacy tunnel ran %v, now %v", running, !running)
+	}
+	// Every write of the employee, the source and the target of a Rename
+	// both, stays out of the legacy state.
+	for _, w := range e.ufs.writes {
+		_, paths, _ := strings.Cut(w, " ")
+		from, to, _ := strings.Cut(paths, " -> ")
+		for _, p := range []string{from, to} {
+			if p == legacyRoot || strings.HasPrefix(p, legacyRoot+"/") {
+				t.Errorf("employee write in the legacy state: %s", w)
+			}
+		}
+	}
+	wantNoSecrets(t, e, res)
+	for _, key := range []string{oldClientKey, base64.StdEncoding.EncodeToString(oldPrivate)} {
+		if strings.Contains(res.Detail, key) || strings.Contains(fmt.Sprint(res.Fields), key) {
+			t.Error("the result holds a key of the legacy tunnel")
+		}
+	}
+	return res
+}
+
+// wantLegacy checks the field legacy_tunnel, what a person is told and the
+// detail line of the legacy tunnel.
+func wantLegacy(t *testing.T, res Result, state, nextStep, found string) {
+	t.Helper()
+	wantFields(t, res, map[string]any{"legacy_tunnel": state})
+	if res.Legacy == nil {
+		t.Fatalf("no advice; detail %q", res.Detail)
+	}
+	if res.Legacy.NextStep != nextStep || !strings.HasPrefix(res.Legacy.Situation, "Legacy tunnel: ") {
+		t.Errorf("advice %+v", *res.Legacy)
+	}
+	// The detail says what was found and the next step too.
+	if l := legacyLine(res.Detail); !strings.Contains(l, found) || !strings.HasSuffix(l, "; next step: "+nextStep) {
+		t.Errorf("detail lacks %q or the next step: %s", found, res.Detail)
+	}
+}
+
+// wantNoLegacy checks that the result says nothing of a legacy tunnel.
+func wantNoLegacy(t *testing.T, res Result) {
+	t.Helper()
+	if _, ok := res.Fields["legacy_tunnel"]; ok || res.Legacy != nil {
+		t.Errorf("legacy_tunnel %v, advice %+v", res.Fields["legacy_tunnel"], res.Legacy)
+	}
+	if l := legacyLine(res.Detail); l != "" {
+		t.Errorf("detail %q", res.Detail)
+	}
+}
+
+// lockFiles writes the lock files, which a real install leaves behind.
+func (e *testEnv) lockFiles() {
+	e.t.Helper()
+	must(e.t, e.priv.WriteFileAtomic(root+"/install.lock", nil, 0o600))
+	must(e.t, e.priv.WriteFileAtomic(root+"/daemon.lock", nil, 0o600))
+}
+
+// legacyLine returns the line of the detail about the legacy tunnel, or "".
+func legacyLine(detail string) string {
+	for _, l := range strings.Split(detail, "\n") {
+		if strings.HasPrefix(l, "legacy tunnel: ") {
+			return l
+		}
+	}
+	return ""
+}
+
+// rolledBackEnv is a machine where a migration rolled back because the new
+// tunnel did not come up: the files of the employee are written, the
+// service is gone and the legacy tunnel runs again.
+func rolledBackEnv(t *testing.T) *testEnv {
+	t.Helper()
+	e := newTestEnv(t)
+	e.withMigration()
+	e.daemon.tunnel = func(int) control.TunnelState { return control.TunnelStateConnecting }
+	stop := e.advanceWhileWaiting()
+	res := Run(e.deps, Request{})
+	stop()
+	wantCode(t, res, codes.InstallRolledBack)
+	if !e.legacy.Running(okBase(t).Root.TunnelName) {
+		t.Fatal("the legacy tunnel does not run")
+	}
+	e.lockFiles()
+	return e
+}
+
+// notRestoredEnv is a machine where a migration took the legacy tunnel
+// down and did not bring it back, as when install is killed after the
+// stop: the state files are written, the legacy state directory is as the
+// bootstrap script left it, and ~/.ssh/config still includes it.
+func notRestoredEnv(t *testing.T) *testEnv {
+	t.Helper()
+	e := newTestEnv(t)
+	e.withMigration()
+	e.svc.Errs = map[string]error{"Install": errors.New("launchctl: bootstrap failed")}
+	e.legacy.RestoreErr = errors.New("darwin: wg-quick failed")
+	wantCode(t, Run(e.deps, Request{}), codes.InternalError)
+	e.svc.Errs, e.legacy.RestoreErr = nil, nil
+	if e.legacy.Running(okBase(t).Root.TunnelName) {
+		t.Fatal("the legacy tunnel runs")
+	}
+	e.lockFiles()
+	return e
+}
+
+// verifyFailedEnv is a machine where a migration ended with
+// INSTALLED_VERIFY_FAILED: the new tunnel runs, the legacy one is down, its
+// state directory and its Include stay below the managed block.
+func verifyFailedEnv(t *testing.T) *testEnv {
+	t.Helper()
+	e := newTestEnv(t)
+	e.withMigration()
+	e.procs.Handler = verifyAnswer(codes.TLSPinFailed)
+	wantCode(t, Run(e.deps, Request{}), codes.InstalledVerifyFailed)
+	if got := e.readHome(sshConfig); got != block+sshBefore {
+		t.Fatalf("~/.ssh/config %q", got)
+	}
+	e.lockFiles()
+	return e
+}
+
+// migratedEnv is a machine where a migration succeeded: the legacy state
+// directory is archived without its keys, the legacy Include is gone.
+func migratedEnv(t *testing.T) *testEnv {
+	t.Helper()
+	e := newTestEnv(t)
+	e.withMigrationConfig(legacyInclude + "\nHost work\n")
+	wantCode(t, Run(e.deps, Request{}), codes.Installed)
+	e.wantArchived(keptFiles...)
+	e.lockFiles()
+	return e
+}
+
+// halfArchivedEnv is a machine where archiving the legacy state directory
+// removed its keys, its wg-quick configuration among them, but could not
+// move it.
+func halfArchivedEnv(t *testing.T) *testEnv {
+	t.Helper()
+	e := newTestEnv(t)
+	e.withMigrationConfig(legacyInclude + "\nHost work\n")
+	e.home.Errs = map[string]error{"Rename": errors.New("operation not permitted")}
+	res := Run(e.deps, Request{})
+	e.home.Errs = nil
+	wantCode(t, res, codes.InternalError)
+	if !strings.Contains(res.Detail, passedVerify) {
+		t.Fatalf("detail %q", res.Detail)
+	}
+	if got := e.names(legacyDir); !slices.Equal(got, keptFiles) {
+		t.Fatalf("legacy state directory %q", got)
+	}
+	e.lockFiles()
+	return e
+}
+
+// R4: a migration that rolled back, then uninstall: OK, the legacy tunnel
+// still runs and is reported so; the employee state directory is archived
+// without its keys; uninstall neither stops nor restores the legacy tunnel.
+func TestUninstallAfterRollback(t *testing.T) {
+	e := rolledBackEnv(t)
+	stops, restores := e.legacy.Calls()
+	res := e.uninstallBesideLegacy()
+	wantCode(t, res, codes.OK)
+	wantFields(t, res, map[string]any{"stage": UninstalledStage})
+	wantLegacy(t, res, LegacyRunning, legacyKeepConnecting, "runs on "+legacyIface+" and was not touched")
+	e.wantStateDirArchived(res, deviceID)
+	e.wantOnlyKept()
+	if s, r := e.legacy.Calls(); s != stops || r != restores {
+		t.Errorf("legacy stopped %d, restored %d times during uninstall", s-stops, r-restores)
+	}
+	if got := e.readHome(sshConfig); got != sshBefore {
+		t.Errorf("~/.ssh/config %q", got)
+	}
+}
+
+// R2: the legacy tunnel is down, its state directory with its wg-quick
+// configuration is there: OK, stopped, and the connect command of the
+// bootstrap script brings it back; the legacy Include stays.
+func TestUninstallLegacyStopped(t *testing.T) {
+	for name, env := range map[string]func(*testing.T) *testEnv{
+		"stopped by the migration and not restored": notRestoredEnv,
+		"after INSTALLED_VERIFY_FAILED":             verifyFailedEnv,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := env(t)
+			res := e.uninstallBesideLegacy()
+			wantCode(t, res, codes.OK)
+			wantLegacy(t, res, LegacyStopped, legacyConnectOldWay, "does not run; its legacy state directory "+legacyDir+" is there with ")
+			if got := e.readHome(sshConfig); got != sshBefore {
+				t.Errorf("~/.ssh/config %q, want the legacy Include kept", got)
+			}
+			e.wantOnlyKept()
+		})
+	}
+}
+
+// R4: after a migration that succeeded, only archives of the legacy state
+// directory remain: OK, migrated, and the next step is a new install; the
+// legacy tunnel is not looked for.
+func TestUninstallAfterMigration(t *testing.T) {
+	e := migratedEnv(t)
+	calls := len(e.legacy.History())
+	res := e.uninstallBesideLegacy()
+	wantCode(t, res, codes.OK)
+	wantLegacy(t, res, LegacyMigrated, legacyInstallAgain, legacyArchive+" holds its archives "+path.Base(archiveTarget))
+	if slices.Contains(e.legacy.History()[calls:], "Find") {
+		t.Errorf("legacy calls %q", e.legacy.History()[calls:])
+	}
+	e.wantStateDirArchived(res, deviceID)
+	e.wantOnlyKept()
+}
+
+// R4: whatever legacy state there is, uninstall leaves it as it was: the
+// legacy state directory, the archives, those of other devices included,
+// and ~/.ssh/config but the managed block (see uninstallBesideLegacy).
+func TestUninstallLeavesLegacyState(t *testing.T) {
+	for name, env := range map[string]func(*testing.T) *testEnv{
+		"rolled back":   rolledBackEnv,
+		"not restored":  notRestoredEnv,
+		"verify failed": verifyFailedEnv,
+		"migrated":      migratedEnv,
+		"half archived": halfArchivedEnv,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := env(t)
+			e.putArchive(legacyArchive+"/"+deviceID+"-20250101-120000", oldArchiveFiles())
+			e.putArchive(legacyArchive+"/demo-mac-20250101-120000", oldArchiveFiles())
+			res := e.uninstallBesideLegacy()
+			wantCode(t, res, codes.OK)
+			if _, ok := res.Fields["legacy_tunnel"]; !ok {
+				t.Errorf("no legacy_tunnel; detail %q", res.Detail)
+			}
+		})
+	}
+}
+
+// staleHook is a LegacyTunnel that runs before each RemoveStaleConfigs.
+type staleHook struct {
+	port.LegacyTunnel
+	before func()
+}
+
+func (h staleHook) RemoveStaleConfigs() ([]string, error) {
+	h.before()
+	return h.LegacyTunnel.RemoveStaleConfigs()
+}
+
+// R4: a new employee, or no state.json: nothing is said of a legacy
+// tunnel, it is not looked for, and the temporary configurations are
+// removed all the same.
+func TestUninstallWithoutLegacyState(t *testing.T) {
+	const stale = "/private/tmp/remotecc-legacy-1"
+	t.Run("new employee", func(t *testing.T) {
+		e := installedEnv(t)
+		e.legacy.Stale = []string{stale}
+		found := len(e.legacy.Found)
+		res, _ := e.uninstall(nil)
+		wantCode(t, res, codes.OK)
+		wantNoLegacy(t, res)
+		if len(e.legacy.Found) != found || len(e.legacy.Stale) != 0 {
+			t.Errorf("looked for %q, left %q", e.legacy.Found[found:], e.legacy.Stale)
+		}
+		if !strings.Contains(res.Detail, "temporary configurations of the legacy tunnel: removed "+stale) {
+			t.Errorf("detail %q", res.Detail)
+		}
+		e.wantStateDirArchived(res, deviceID)
+		e.wantOnlyKept()
+	})
+	t.Run("no state.json", func(t *testing.T) {
+		e := newTestEnv(t)
+		must(t, e.priv.MkdirAll(root+"/versions/1.2.3", 0o755))
+		must(t, e.priv.WriteFileAtomic(root+"/versions/1.2.3/remotecc", []byte(program), 0o755))
+		e.withLegacy()
+		e.legacy.Stale = []string{stale}
+		res, _ := e.uninstall(nil)
+		wantCode(t, res, codes.OK)
+		wantNoLegacy(t, res)
+		if len(e.legacy.Found) != 0 || len(e.legacy.Stale) != 0 || len(e.userFSFor) != 0 {
+			t.Errorf("looked for %q, left %q, UserFS for %v", e.legacy.Found, e.legacy.Stale, e.userFSFor)
+		}
+		if !strings.Contains(res.Detail, "removed "+stale) {
+			t.Errorf("detail %q", res.Detail)
+		}
+	})
+}
+
+// R4: the legacy state directory is there, but what is there cannot be
+// checked: the result code stays, the detail says so, and there is no
+// field.
+func TestUninstallLegacyUncheckable(t *testing.T) {
+	for name, tc := range map[string]struct {
+		// change breaks the check and returns what the detail says.
+		change func(e *testEnv) string
+		// find says whether legacy.Find is called.
+		find bool
+	}{
+		"Find fails": {func(e *testEnv) string {
+			e.legacy.FindErr = errors.New("darwin: the wireguard run directory is unsafe or unreadable")
+			return "cannot look for a running tunnel " + okBase(t).Root.TunnelName + ": darwin: the wireguard run directory"
+		}, true},
+		"the directory cannot be described": {func(e *testEnv) string {
+			e.ufs.failRead[legacyDir] = errors.New("input/output error")
+			return "cannot describe " + legacyDir
+		}, false},
+		"the configuration cannot be described": {func(e *testEnv) string {
+			delete(e.legacy.Tunnels, okBase(t).Root.TunnelName)
+			e.ufs.failRead[legacyConfPath(t)] = errors.New("input/output error")
+			return "cannot describe " + legacyConfPath(t)
+		}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := installedEnv(t)
+			e.withLegacy()
+			why := tc.change(e)
+			found := len(e.legacy.Found)
+			res := e.uninstallBesideLegacy()
+			wantCode(t, res, codes.OK)
+			if _, ok := res.Fields["legacy_tunnel"]; ok || res.Legacy != nil {
+				t.Errorf("legacy_tunnel %v, advice %+v", res.Fields["legacy_tunnel"], res.Legacy)
+			}
+			if l := legacyLine(res.Detail); !strings.Contains(l, "cannot be checked") || !strings.Contains(l, why) {
+				t.Errorf("detail %q", res.Detail)
+			}
+			if got := len(e.legacy.Found) > found; got != tc.find {
+				t.Errorf("Find called: %q", e.legacy.Found[found:])
+			}
+			e.wantStateDirArchived(res, deviceID)
+			e.wantOnlyKept()
+		})
+	}
+}
+
+// R4: with no legacy state directory of the device, Find is not called, so
+// a broken /var/run/wireguard says nothing; the archives of other devices
+// do not count.
+func TestUninstallNoLegacyDirectory(t *testing.T) {
+	e := installedEnv(t)
+	e.withLegacy()
+	e.putArchive(legacyArchive+"/demo-mac-20250101-120000", oldArchiveFiles())
+	e.putArchive(legacyArchive+"/demo2-20250101-120000", oldArchiveFiles())
+	for _, n := range e.names(legacyDir) {
+		must(t, e.home.Remove(legacyDir+"/"+n))
+	}
+	must(t, e.home.Remove(legacyDir))
+	e.legacy.FindErr = errors.New("darwin: the wireguard run directory is unsafe or unreadable")
+	found := len(e.legacy.Found)
+	res := e.uninstallBesideLegacy()
+	wantCode(t, res, codes.OK)
+	wantNoLegacy(t, res)
+	if len(e.legacy.Found) != found || strings.Contains(res.Detail, "cannot be checked") {
+		t.Errorf("looked for %q; detail %q", e.legacy.Found[found:], res.Detail)
+	}
+}
+
+// R4: what a killed run of wg-quick left is removed after the service, once,
+// and listed in the detail. What cannot be removed is INTERNAL_ERROR, the
+// first failure; the state files stay, and running uninstall again removes
+// it. With no state.json, the detail says to remove it by hand.
+func TestUninstallRemovesStaleConfigs(t *testing.T) {
+	const stale = "/private/tmp/remotecc-legacy-x"
+	staleErr := &port.StaleConfigsError{Left: []string{stale},
+		Err: errors.New("darwin: a temporary configuration of the legacy tunnel could not be removed: " + stale + ": operation not permitted")}
+	// wantNoManualRemoval checks that a result whose state files were kept
+	// does not tell to remove the configurations by hand.
+	wantNoManualRemoval := func(t *testing.T, res Result) {
+		t.Helper()
+		if len(res.Notes) != 0 || strings.Contains(res.Detail, "sudo rm -rf") {
+			t.Errorf("notes %q, detail %q", res.Notes, res.Detail)
+		}
+	}
+	// calledAfterService makes RemoveStaleConfigs check that the service is
+	// gone, and counts its calls.
+	calledAfterService := func(e *testEnv) *int {
+		n := 0
+		e.deps.Legacy = staleHook{LegacyTunnel: e.legacy, before: func() {
+			n++
+			if st, _ := e.svc.Status(); st != port.ServiceNotInstalled {
+				t.Errorf("temporary configurations removed while the service is %s", st)
+			}
+		}}
+		return &n
+	}
+	t.Run("removed", func(t *testing.T) {
+		e := installedEnv(t)
+		calls := calledAfterService(e)
+		e.legacy.Stale = []string{stale}
+		res, _ := e.uninstall(nil)
+		wantCode(t, res, codes.OK)
+		if *calls != 1 || len(e.legacy.Stale) != 0 {
+			t.Errorf("calls %d, left %q", *calls, e.legacy.Stale)
+		}
+		if !strings.Contains(res.Detail, "temporary configurations of the legacy tunnel: removed "+stale) {
+			t.Errorf("detail %q", res.Detail)
+		}
+		e.wantOnlyKept()
+	})
+	t.Run("cannot be removed, then again", func(t *testing.T) {
+		e := installedEnv(t)
+		calls := calledAfterService(e)
+		e.legacy.Stale, e.legacy.StaleErr = []string{stale}, staleErr
+		res, _ := e.uninstall(nil)
+		e.wantEmployeeFailed(res, codes.InternalError)
+		if *calls != 1 || !strings.Contains(res.Detail, "temporary configurations of the legacy tunnel: not removed: "+staleErr.Error()) {
+			t.Errorf("calls %d, detail %q", *calls, res.Detail)
+		}
+		wantNoManualRemoval(t, res)
+		// The employee side was done all the same.
+		e.wantStateDirArchived(res, deviceID)
+		if got := e.readHome(sshConfig); got != sshTail {
+			t.Errorf("~/.ssh/config %q", got)
+		}
+
+		e.legacy.StaleErr = nil
+		res, _ = e.uninstall(nil)
+		wantCode(t, res, codes.OK)
+		if *calls != 2 || len(e.legacy.Stale) != 0 || !strings.Contains(res.Detail, "removed "+stale) {
+			t.Errorf("calls %d, left %q, detail %q", *calls, e.legacy.Stale, res.Detail)
+		}
+		e.wantOnlyKept()
+	})
+	t.Run("the first failure decides the code", func(t *testing.T) {
+		e := installedEnv(t)
+		e.legacy.Stale, e.legacy.StaleErr = []string{stale}, staleErr
+		must(t, e.home.MkdirAll(stateDir+"/sub", 0o700))
+		res, _ := e.uninstall(nil)
+		e.wantEmployeeFailed(res, codes.InternalError)
+		if !strings.Contains(res.Detail, "was not archived") {
+			t.Errorf("detail %q", res.Detail)
+		}
+	})
+	t.Run("only device.json, then again", func(t *testing.T) {
+		// What an uninstall interrupted after state.json leaves: device.json
+		// alone is kept, and running uninstall again retries.
+		e := installedEnv(t)
+		device := e.read(root + "/device.json")
+		res, _ := e.uninstall(nil)
+		wantCode(t, res, codes.OK)
+		must(t, e.priv.WriteFileAtomic(root+"/device.json", []byte(device), 0o600))
+		e.legacy.Stale, e.legacy.StaleErr = []string{stale}, staleErr
+		res, _ = e.uninstall(nil)
+		wantCode(t, res, codes.InternalError)
+		e.wantOnlyKept("device.json")
+		if !strings.Contains(res.Detail, "device.json kept, so that running sudo remotecc uninstall again") {
+			t.Errorf("detail %q", res.Detail)
+		}
+		wantNoManualRemoval(t, res)
+
+		e.legacy.StaleErr = nil
+		res, _ = e.uninstall(nil)
+		wantCode(t, res, codes.OK)
+		if len(e.legacy.Stale) != 0 || !strings.Contains(res.Detail, "removed "+stale) {
+			t.Errorf("left %q, detail %q", e.legacy.Stale, res.Detail)
+		}
+		e.wantOnlyKept()
+	})
+	t.Run("no state file", func(t *testing.T) {
+		// Running uninstall again would find nothing installed: a note,
+		// which a terminal shows, gives the command that removes what is
+		// left.
+		e := newTestEnv(t)
+		must(t, e.priv.MkdirAll(root+"/versions/1.2.3", 0o755))
+		must(t, e.priv.WriteFileAtomic(root+"/versions/1.2.3/remotecc", []byte(program), 0o755))
+		e.legacy.Stale, e.legacy.StaleErr = []string{stale}, staleErr
+		res, _ := e.uninstall(nil)
+		wantCode(t, res, codes.InternalError)
+		const remove = "sudo rm -rf " + stale
+		if len(res.Notes) != 1 || !strings.HasSuffix(res.Notes[0], "remove them yourself: "+remove) {
+			t.Errorf("notes %q", res.Notes)
+		}
+		if !strings.Contains(res.Detail, "neither state.json nor device.json was kept") || !strings.Contains(res.Detail, remove) {
+			t.Errorf("detail %q", res.Detail)
+		}
+		if got := e.dataRoot(); len(got) != 0 {
+			t.Errorf("data root %q", got)
+		}
+		// Indeed, a second run finds nothing to do.
+		e.legacy.StaleErr = nil
+		res, _ = e.uninstall(nil)
+		wantCode(t, res, codes.OK)
+		if !strings.Contains(res.Detail, "not installed") || len(e.legacy.Stale) != 1 {
+			t.Errorf("left %q, detail %q", e.legacy.Stale, res.Detail)
+		}
+	})
+}
+
+// R2: the legacy state directory is there without its wg-quick
+// configuration, removed by an archive that could not move it: stopped,
+// and only a new install or the administrator brings a connection back.
+func TestUninstallLegacyHalfArchived(t *testing.T) {
+	e := halfArchivedEnv(t)
+	res := e.uninstallBesideLegacy()
+	wantCode(t, res, codes.OK)
+	wantLegacy(t, res, LegacyStopped, legacyInstallAgain, "is there without "+okBase(t).Root.TunnelName+".conf")
+	if !strings.Contains(res.Legacy.Situation, "configuration is no longer there") {
+		t.Errorf("situation %q", res.Legacy.Situation)
+	}
+	e.wantStateDirArchived(res, deviceID)
+	e.wantOnlyKept()
 }

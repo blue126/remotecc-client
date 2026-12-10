@@ -58,6 +58,10 @@ var (
 	// ErrLegacyNotRestored reports that, after wg-quick up, no tunnel of
 	// the name runs as it ran before, or one runs that differs.
 	ErrLegacyNotRestored = errors.New("darwin: the legacy tunnel does not run as before")
+	// ErrLegacyStale reports a temporary configuration of wg-quick, left
+	// by a killed run, that could not be removed. Its text names the
+	// directory.
+	ErrLegacyStale = errors.New("darwin: a temporary configuration of the legacy tunnel could not be removed")
 )
 
 const (

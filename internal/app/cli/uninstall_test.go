@@ -95,3 +95,51 @@ func TestUninstallHuman(t *testing.T) {
 		}
 	}
 }
+
+// R4: with legacy state on the device, a person sees what became of the
+// legacy tunnel in one line and how to connect again: as the next step
+// after a success, on a line of its own beside uninstall's next step after
+// a failure. Scripts get the field legacy_tunnel and the detail on stderr.
+func TestUninstallLegacyTunnel(t *testing.T) {
+	advice := &install.LegacyAdvice{Situation: "Legacy tunnel: stopped; its files from the bootstrap script are still there.",
+		NextStep: "To connect the old way, run the connect command of the bootstrap script, or install remotecc again with the device bundle."}
+	const detail = "legacy tunnel: the legacy tunnel x does not run; next step: To connect the old way"
+	answer := install.Result{Code: codes.OK, Legacy: advice, Detail: detail,
+		Fields: map[string]any{"stage": install.UninstalledStage, "legacy_tunnel": install.LegacyStopped}}
+	deps := Deps{StdoutIsTerminal: true, Uninstall: func() install.Result { return answer }}
+	stdout, _, _ := runCLI(Commands(), deps, "uninstall")
+	e, _ := codes.Lookup(codes.OK)
+	if !strings.Contains(stdout, "\n"+advice.Situation+"\n") || !strings.Contains(stdout, "Next step: "+advice.NextStep+"\n") ||
+		strings.Contains(stdout, e.CLI.NextStep) || strings.Count(stdout, advice.NextStep) != 1 {
+		t.Errorf("stdout %q", stdout)
+	}
+
+	answer.Code = codes.SSHConfigUnsafe
+	delete(answer.Fields, "stage")
+	stdout, _, _ = runCLI(Commands(), deps, "uninstall")
+	if !strings.Contains(stdout, "\n"+advice.Situation+"\n") || !strings.Contains(stdout, "\n"+advice.NextStep+"\n") ||
+		!strings.Contains(stdout, "Next step: "+uninstallNextStep) {
+		t.Errorf("failure: stdout %q", stdout)
+	}
+
+	deps.StdoutIsTerminal = false
+	stdout, stderr, exit := runCLI(Commands(), deps, "uninstall")
+	assertContract(t, loadSchema(t), stdout, stderr, exit, codes.SSHConfigUnsafe)
+	var line map[string]any
+	if err := json.Unmarshal([]byte(stdout), &line); err != nil || line["legacy_tunnel"] != install.LegacyStopped {
+		t.Errorf("stdout %s", stdout)
+	}
+	if !strings.Contains(stderr, detail) {
+		t.Errorf("stderr %q", stderr)
+	}
+
+	// Without legacy state, no line about it.
+	deps.StdoutIsTerminal = true
+	deps.Uninstall = func() install.Result {
+		return install.Result{Code: codes.OK, Fields: map[string]any{"stage": install.UninstalledStage}}
+	}
+	stdout, _, _ = runCLI(Commands(), deps, "uninstall")
+	if strings.Contains(stdout, "Legacy tunnel") || !strings.Contains(stdout, "Next step: "+e.CLI.NextStep) {
+		t.Errorf("no legacy state: stdout %q", stdout)
+	}
+}
