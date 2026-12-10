@@ -34,6 +34,8 @@ type Deps struct {
 	// Install runs the install role for a parsed request. nil means it is
 	// not available.
 	Install func(req install.Request) install.Result
+	// Uninstall runs the uninstall role. nil means it is not available.
+	Uninstall func() install.Result
 	// Env, Stdin and LookupEnv are what entering the workspace (no
 	// arguments) needs besides Control and Procs: the terminal check and the
 	// lookup of mosh, the input on which it waits for Enter, and the parent
@@ -73,6 +75,11 @@ type Result struct {
 	// Plain results show only their lines (and the usage text) in a
 	// terminal, without label, next step and result code.
 	Plain bool
+	// NextStep, when set, replaces the registry's next step in the text
+	// for people in a terminal: uninstall says to run uninstall again where
+	// the registry says to run install. The stderr of scripts keeps the
+	// registry's text, which is the contract. Only uninstall uses it.
+	NextStep string
 }
 
 // Command is one CLI subcommand.
@@ -95,6 +102,7 @@ func Commands() []Command {
 		{Name: "status", Summary: "show the state of the daemon and the tunnel", Run: runStatus},
 		{Name: "verify", Summary: "check the daemon, tunnel, handshake, certificate and workspace", Run: runVerify},
 		{Name: "install", Summary: "install from the device bundle (run with sudo)", Run: runInstall},
+		{Name: "uninstall", Summary: "remove remotecc from this computer (run with sudo)", Run: runUninstall},
 	}
 }
 

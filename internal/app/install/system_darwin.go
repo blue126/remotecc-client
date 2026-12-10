@@ -37,6 +37,21 @@ func System(version string, req Request) Result {
 	return Run(deps, req)
 }
 
+// UninstallSystem is the uninstall role on macOS: it runs Uninstall with the
+// adapters of the system.
+func UninstallSystem(version string) Result {
+	deps, res := systemDeps(version)
+	if res != nil {
+		return *res
+	}
+	// Like install, an interrupted uninstall would leave a half-removed
+	// installation: the keys of the terminal and a closed terminal are
+	// ignored while it runs.
+	signal.Ignore(os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
+	defer signal.Reset(os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
+	return Uninstall(deps)
+}
+
 // systemDeps returns the adapters of macOS. Making them touches no file.
 func systemDeps(version string) (Deps, *Result) {
 	internal := func(d string) (Deps, *Result) {
@@ -65,7 +80,8 @@ func systemDeps(version string) (Deps, *Result) {
 	if err != nil {
 		return internal(err.Error())
 	}
-	svc, err := darwin.NewService(paths.ServiceLabel, serviceExe, path.Dir(log.Path))
+	run := darwin.NewProcRunner()
+	svc, err := darwin.NewService(paths.ServiceLabel, serviceExe, path.Dir(log.Path), run)
 	if err != nil {
 		return internal(err.Error())
 	}
@@ -73,7 +89,6 @@ func systemDeps(version string) (Deps, *Result) {
 	if err != nil {
 		return internal(err.Error())
 	}
-	run := darwin.NewProcRunner()
 	return Deps{
 		Version: version,
 		Roots:   roots,

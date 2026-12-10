@@ -1,0 +1,474 @@
+package install
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"path"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/blue126/remotecc-client/internal/core/bundle"
+	"github.com/blue126/remotecc-client/internal/core/codes"
+	"github.com/blue126/remotecc-client/internal/core/paths"
+	"github.com/blue126/remotecc-client/internal/core/sshconfig"
+	"github.com/blue126/remotecc-client/internal/core/state"
+	"github.com/blue126/remotecc-client/internal/port"
+)
+
+// UninstalledStage is the stage field of every OK result of uninstall: the
+// machine holds no installation afterwards.
+const UninstalledStage = "uninstalled"
+
+// uninstallFacts is what the read-only checks of uninstall found.
+type uninstallFacts struct {
+	entries []paths.UninstallEntry
+	// installed is set when an entry of entries exists or the service is
+	// registered.
+	installed bool
+	// noEmployee says why there is no employee side to remove: no
+	// state.json, or the registered employee no longer exists. It is ""
+	// when there is one, described by the fields below.
+	noEmployee string
+	user       port.User
+	// stateDir is the employee state directory state.json records; the
+	// managed block includes its ssh_config.
+	stateDir string
+	deviceID string
+	// tunnel is the tunnel name of the device.
+	tunnel string
+	// stateDirUnsafe says why the employee state directory is not to be
+	// touched, or is "".
+	stateDirUnsafe string
+}
+
+// Uninstall removes the installation:
+//
+//  1. Without root it answers NEEDS_ADMIN with the command to copy. With no
+//     trace of an installation, an entry of paths.UninstallEntries or a
+//     registered service, it answers OK and changes nothing.
+//  2. It checks without changing anything (see inspectUninstall):
+//     antirollback.json, the install directory, state.json and device.json
+//     and the registered employee they name. A failure here is the result.
+//  3. It takes the install lock, holding it to the end, and runs the checks
+//     again: from here on only what it reads now counts.
+//  4. It stops and removes the daemon service (see removeService). The
+//     daemon takes its interface and routes down as it exits. When the
+//     service cannot be removed, nothing else is changed (INTERNAL_ERROR).
+//  5. As the registered employee it removes the managed block from the top
+//     of ~/.ssh/config, then archives the employee state directory without
+//     its private keys. Every call of UserFS happens here, before anything
+//     in versions/ is removed: the child of UserFS runs the program file in
+//     versions/.
+//  6. It removes the entries of paths.UninstallEntries, in their order;
+//     state.json and device.json only once the employee side is done or
+//     there is none, so that running uninstall again completes it.
+//     antirollback.json, the lock files and the roots stay.
+//
+// A failed employee step does not keep step 6 from running; the result is
+// the code of the first step that failed. The detail lists what became of
+// each step, with paths and reasons only, never the content of a file.
+func Uninstall(deps Deps) Result {
+	if deps.Env == nil || !deps.Env.Elevated() {
+		cmd := sudoCommand("uninstall", nil)
+		return Result{Code: codes.NeedsAdmin, Fields: map[string]any{"command": cmd},
+			Detail: "uninstall needs root; run: " + cmd}
+	}
+	f, res := inspectUninstall(deps)
+	if res != nil {
+		return *res
+	}
+	// The lock lives in the data root, which a service registered without
+	// it may lack.
+	if _, err := deps.PrivFS.Lstat(deps.Roots.Data); errors.Is(err, fs.ErrNotExist) {
+		if err := deps.PrivFS.MkdirAll(deps.Roots.Data, paths.ProgramDirMode); err != nil {
+			return Result{Code: codes.InternalError, Detail: "cannot create the data root for the install lock: " + err.Error()}
+		}
+	}
+	release, err := deps.Lock.Acquire()
+	switch {
+	case errors.Is(err, port.ErrInstanceHeld):
+		return Result{Code: codes.InternalError, Detail: "another install or uninstall is running on this machine; wait for it to finish and run uninstall again"}
+	case err != nil:
+		return Result{Code: codes.InternalError, Detail: "cannot take the install lock: " + err.Error()}
+	}
+	defer release()
+	// An install may have changed everything before the lock was free.
+	if f, res = inspectUninstall(deps); res != nil {
+		return *res
+	}
+	return removeInstallation(deps, f)
+}
+
+// inspectUninstall runs the checks of uninstall without changing anything.
+// It returns the facts, or the result when uninstall stops here: OK when
+// there is nothing to remove, else the failure.
+func inspectUninstall(deps Deps) (*uninstallFacts, *Result) {
+	fail := func(code codes.Code, d string) (*uninstallFacts, *Result) {
+		return nil, &Result{Code: code, Detail: d}
+	}
+	entries, err := paths.UninstallEntries(deps.Roots)
+	if err != nil {
+		return fail(codes.InternalError, "no install directory is known: "+err.Error())
+	}
+	f := &uninstallFacts{entries: entries}
+	for _, e := range entries {
+		if _, err := deps.PrivFS.Lstat(e.Path); !errors.Is(err, fs.ErrNotExist) {
+			f.installed = true
+		}
+	}
+	status, err := deps.Service.Status()
+	if err != nil {
+		return fail(codes.InternalError, "cannot read the state of the daemon service: "+err.Error())
+	}
+	if status != port.ServiceNotInstalled {
+		f.installed = true
+	}
+	if !f.installed {
+		d := "remotecc is not installed on this machine; nothing was changed"
+		if files, err := paths.StateFiles(deps.Roots); err == nil {
+			if _, err := deps.PrivFS.Lstat(files.AntiRollback.Path); !errors.Is(err, fs.ErrNotExist) {
+				d = "remotecc is already uninstalled: only antirollback.json and the lock files remain; nothing was changed"
+			}
+		}
+		return nil, &Result{Code: codes.OK, Fields: map[string]any{"stage": UninstalledStage}, Detail: d}
+	}
+
+	// antirollback.json keeps old bundles and versions out after the
+	// uninstall: it must be readable before anything goes.
+	store, err := state.New(deps.PrivFS, deps.Roots)
+	if err != nil {
+		return fail(codes.InternalError, err.Error())
+	}
+	record, err := store.AntiRollback()
+	if err == nil && record.SchemaVersion > state.SchemaVersion {
+		// Read by its known fields alone, as AD-5 allows; but what a newer
+		// version keeps beside it is not known.
+		err = state.ErrNewerSchema
+	}
+	if err != nil {
+		return fail(recordCode(err))
+	}
+	if err := paths.CheckInstall(deps.PrivFS, deps.Roots); err != nil {
+		return fail(codes.InstallPathUnsafe, err.Error())
+	}
+	st, err := store.State()
+	switch {
+	case errors.Is(err, state.ErrNotInstalled):
+		f.noEmployee = "there is no state.json, so no employee side to remove"
+		return f, nil
+	case err != nil:
+		return fail(codes.InternalError, "state.json cannot be read, so the employee side is not known; it is not repaired automatically: "+err.Error())
+	}
+	dev, err := store.Device()
+	switch {
+	case errors.Is(err, state.ErrNotInstalled):
+		return fail(codes.InternalError, "state.json exists but device.json does not, so the device of the employee side is not known")
+	case err != nil:
+		return fail(codes.InternalError, "device.json cannot be read, so the device of the employee side is not known: "+err.Error())
+	}
+	f.stateDir, f.deviceID, f.tunnel = st.EmployeeStateDir, dev.DeviceID, bundle.TunnelName(dev.DeviceID)
+	if st.Employee.Kind != port.IdentityUID {
+		return fail(codes.InternalError, fmt.Sprintf("state.json records the registered employee as %q, not by uid", st.Employee.Kind))
+	}
+	uid, err := strconv.ParseUint(st.Employee.Value, 10, 32)
+	if err != nil {
+		return fail(codes.InternalError, fmt.Sprintf("state.json records the uid %q", st.Employee.Value))
+	}
+	u, err := deps.Env.LookupUser(st.Employee.Value)
+	switch {
+	case errors.Is(err, port.ErrUnknownUser):
+		f.noEmployee = fmt.Sprintf("the registered employee (uid %d) no longer exists, so the employee side is skipped", uid)
+		return f, nil
+	case err != nil:
+		return fail(codes.InternalError, fmt.Sprintf("cannot look up the registered employee (uid %d): %v", uid, err))
+	case uint64(u.UID) != uid || u.UID == 0:
+		return fail(codes.InternalError, fmt.Sprintf("the uid %d of the registered employee resolves to the account %s (uid %d)", uid, u.Name, u.UID))
+	}
+	f.user = u
+	if want, err := paths.EmployeeStateDir(u.Home, dev.DeviceID); err != nil || want != f.stateDir {
+		f.stateDirUnsafe = fmt.Sprintf("state.json records the employee state directory %q, not that of device %s below %s", f.stateDir, dev.DeviceID, u.Home)
+	}
+	return f, nil
+}
+
+// removeInstallation runs steps 4 to 6 of Uninstall under the install lock.
+func removeInstallation(deps Deps, f *uninstallFacts) Result {
+	fields := map[string]any{}
+	var lines []string
+	removed, err := removeService(deps)
+	switch {
+	case !removed && err != nil:
+		return Result{Code: codes.InternalError, Fields: fields,
+			Detail: "the daemon service could not be removed, so nothing else was changed: " + flat(err)}
+	case err != nil:
+		lines = append(lines, "service: removed, but: "+flat(err))
+	case removed:
+		lines = append(lines, "service: stopped and removed")
+	default:
+		lines = append(lines, "service: was not registered")
+	}
+
+	// The employee side, before anything in versions/ goes.
+	var code codes.Code
+	employeeDone := true
+	failed := func(c codes.Code, line string) {
+		if code == "" {
+			code = c
+		}
+		employeeDone = false
+		lines = append(lines, line)
+	}
+	if f.noEmployee != "" {
+		lines = append(lines, "employee side: "+f.noEmployee)
+	} else if ufs, err := deps.UserFS(f.user); err != nil {
+		failed(codes.InternalError, fmt.Sprintf("employee side: cannot act as %s: %v", f.user.Name, err))
+	} else {
+		e := &employeeFS{user: f.user, ufs: ufs}
+		if c, line := e.removeManagedBlock(f.stateDir); c != "" {
+			failed(c, line)
+		} else {
+			lines = append(lines, line)
+		}
+		c, line, target := e.archiveStateDir(f, deps.Clock.Now())
+		if c != "" {
+			failed(c, line)
+		} else {
+			lines = append(lines, line)
+		}
+		if target != "" {
+			fields["archive"] = target
+		}
+	}
+
+	files, err := paths.StateFiles(deps.Roots)
+	if err != nil {
+		return Result{Code: codes.InternalError, Fields: fields, Detail: joinLines(append(lines, err.Error())...)}
+	}
+	var left, kept []string
+	known := map[string]bool{}
+	for _, e := range f.entries {
+		known[e.Path] = true
+		if !employeeDone && (e.Path == files.State.Path || e.Path == files.Device.Path) {
+			if _, err := deps.PrivFS.Lstat(e.Path); err == nil {
+				kept = append(kept, path.Base(e.Path))
+			}
+			continue
+		}
+		left = append(left, removeEntry(deps.PrivFS, e.Path, e.Kind, e.Contents)...)
+	}
+	if len(left) > 0 {
+		lines = append(lines, "install directory: not removed: "+strings.Join(left, "; "))
+	} else {
+		lines = append(lines, "install directory: removed")
+	}
+	if len(kept) > 0 {
+		lines = append(lines, strings.Join(kept, " and ")+" kept, so that running sudo remotecc uninstall again completes the employee side")
+	}
+	lines = append(lines, "kept: antirollback.json and the lock files")
+	if outside := outsideTable(deps, known); len(outside) > 0 {
+		lines = append(lines, "not part of the installation, kept: "+strings.Join(outside, ", "))
+	}
+	switch {
+	case code != "":
+	case len(left) > 0:
+		code = codes.InternalError
+	default:
+		code = codes.OK
+		fields["stage"] = UninstalledStage
+	}
+	return Result{Code: code, Fields: fields, Detail: joinLines(lines...)}
+}
+
+// outsideTable lists the entries of the roots that are neither in known,
+// the paths of the entries uninstall removes, nor kept files.
+func outsideTable(deps Deps, known map[string]bool) []string {
+	kept, _ := paths.KeptFiles(deps.Roots)
+	for _, k := range kept {
+		known[k] = true
+	}
+	var out []string
+	dirs := []string{path.Clean(deps.Roots.Program)}
+	if d := path.Clean(deps.Roots.Data); d != dirs[0] {
+		dirs = append(dirs, d)
+	}
+	for _, dir := range dirs {
+		list, err := deps.PrivFS.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, d := range list {
+			if p := path.Join(dir, d.Name()); !known[p] {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// removeEntry removes the entry p of the install directory, of kind, and
+// first what it holds as contents describe, through privFS. It checks the
+// kind of p and of everything in it with Lstat and never follows a link: an
+// entry of another kind, or one that contents do not describe, stays, and
+// so does the directory that holds it. It returns what it left, with why.
+func removeEntry(privFS port.PrivFS, p string, kind paths.Kind, contents []paths.UninstallContent) []string {
+	info, err := privFS.Lstat(p)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return []string{p + " (cannot be described: " + err.Error() + ")"}
+	case !kind.Is(info.Mode()):
+		return []string{p + " (is not a " + kind.String() + ")"}
+	}
+	var left []string
+	if kind == paths.KindDir {
+		list, err := privFS.ReadDir(p)
+		if err != nil {
+			return []string{p + " (cannot be listed: " + err.Error() + ")"}
+		}
+		for _, d := range list {
+			child := path.Join(p, d.Name())
+			ci, err := privFS.Lstat(child)
+			if err != nil {
+				left = append(left, child+" (cannot be described: "+err.Error()+")")
+				continue
+			}
+			c, ok := matchContent(contents, d.Name(), ci.Mode())
+			if !ok {
+				left = append(left, child+" (not part of the installation)")
+				continue
+			}
+			left = append(left, removeEntry(privFS, child, c.Kind, c.Contents)...)
+		}
+		if len(left) > 0 {
+			return left
+		}
+	}
+	if err := privFS.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return []string{p + " (cannot be removed: " + err.Error() + ")"}
+	}
+	return nil
+}
+
+func matchContent(contents []paths.UninstallContent, name string, m fs.FileMode) (paths.UninstallContent, bool) {
+	for _, c := range contents {
+		if c.Matches(name, m) {
+			return c, true
+		}
+	}
+	return paths.UninstallContent{}, false
+}
+
+// removeManagedBlock removes the managed block that includes the ssh_config
+// of the employee state directory stateDir from the top of ~/.ssh/config:
+// the file must start with exactly its bytes, which go; every other byte
+// stays. With no file, or no begin marker at its top, nothing is written.
+// It returns "" and what it did, or SSH_CONFIG_UNSAFE (nothing written) or
+// SSH_CONFIG_WRITE_FAILED (the file is as it was) and why.
+func (e *employeeFS) removeManagedBlock(stateDir string) (codes.Code, string) {
+	const step = "~/.ssh/config: "
+	cfg, err := paths.SSHConfig(e.user.Home)
+	if err != nil {
+		return codes.SSHConfigUnsafe, step + err.Error()
+	}
+	unsafe := func(why string) (codes.Code, string) {
+		return codes.SSHConfigUnsafe, step + cfg + " " + why + "; it was not changed: remove the managed block of remotecc at its top yourself"
+	}
+	files, err := paths.EmployeeFiles(stateDir)
+	if err != nil {
+		return unsafe("cannot be matched against the managed block of " + stateDir + ": " + err.Error())
+	}
+	block, err := sshconfig.Block(files.SSHConfig)
+	if err != nil {
+		return unsafe("cannot be matched against the managed block that includes " + files.SSHConfig + ": " + err.Error())
+	}
+	f, why, err := e.loadSSHConfig(cfg, false)
+	switch {
+	case why != "":
+		return unsafe(why)
+	case err != nil:
+		return codes.SSHConfigWriteFailed, step + "cannot read " + cfg + ", which is unchanged: " + err.Error()
+	case !f.exists:
+		return "", step + "there is no " + cfg
+	}
+	out, found, err := sshconfig.RemoveBlock(f.data, block)
+	clear(f.data)
+	switch {
+	case err != nil:
+		return unsafe("starts with the begin marker of the managed block, but the block was edited")
+	case !found:
+		return "", step + cfg + " has no managed block of remotecc at its top"
+	}
+	if err := e.ufs.WriteFileAtomic(cfg, out, f.perm); err != nil {
+		return codes.SSHConfigWriteFailed, step + "cannot update " + cfg + ", which is unchanged: " + err.Error()
+	}
+	return "", step + "the managed block was removed from " + cfg
+}
+
+// archiveStateDir moves the employee state directory of f to
+// paths.EmployeeArchiveTarget at now, without its private keys (see
+// keyFiles), as the employee. The directory must be the one of the device
+// below the home directory, a directory of the employee with mode 0700
+// holding only plain files; the archive directory, when it exists, a
+// directory of the employee with mode 0700; and the target must not exist.
+// Everything is checked before anything changes: otherwise the directory
+// stays as it is (STATE_PATH_UNSAFE). With no directory there is nothing to
+// do. It returns "" with what it did and the target, or the code and why.
+func (e *employeeFS) archiveStateDir(f *uninstallFacts, now time.Time) (codes.Code, string, string) {
+	const step = "employee state directory: "
+	dir := f.stateDir
+	fail := func(s *archiveStep) (codes.Code, string, string) {
+		return s.code, step + dir + " was not archived: " + s.why, ""
+	}
+	if f.stateDirUnsafe != "" {
+		return codes.StatePathUnsafe, step + "not touched: " + f.stateDirUnsafe, ""
+	}
+	st, exists, s := e.inspectOwned(dir, true)
+	switch {
+	case s != nil:
+		return fail(s)
+	case !exists:
+		return "", step + "there is no " + dir, ""
+	case st.Mode.Perm() != paths.EmployeeStateDirMode:
+		return fail(unsafeStep(fmt.Sprintf("%s has the mode %v, not %v", dir, st.Mode.Perm(), paths.EmployeeStateDirMode)))
+	}
+	archive, err := paths.EmployeeArchiveDir(e.user.Home)
+	if err != nil {
+		return fail(internalStep(err.Error()))
+	}
+	archSt, haveArchive, s := e.inspectOwned(archive, true)
+	switch {
+	case s != nil:
+		return fail(s)
+	case haveArchive && archSt.Mode.Perm() != paths.EmployeeStateDirMode:
+		return fail(unsafeStep(fmt.Sprintf("%s has the mode %v, not %v", archive, archSt.Mode.Perm(), paths.EmployeeStateDirMode)))
+	}
+	target, err := paths.EmployeeArchiveTarget(e.user.Home, f.deviceID, now)
+	if err != nil {
+		return fail(internalStep(err.Error()))
+	}
+	switch _, err := e.ufs.Inspect(target); {
+	case err == nil:
+		return fail(unsafeStep(target + " exists already and is not overwritten"))
+	case !errors.Is(err, fs.ErrNotExist):
+		return fail(e.pathStep("describe", target, err))
+	}
+	keys, s := e.keyFiles(dir, f.tunnel)
+	if s != nil {
+		return fail(s)
+	}
+	// The archive directory is made and checked before a key goes, so that
+	// a failure there leaves the directory as it was.
+	if s := e.ensureArchive(archive, haveArchive); s != nil {
+		return fail(s)
+	}
+	if s := e.removeFiles(keys); s != nil {
+		return fail(s)
+	}
+	if s := e.rename(dir, target); s != nil {
+		return fail(s)
+	}
+	return "", step + dir + " was archived to " + target + " without its private keys", target
+}

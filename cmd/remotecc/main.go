@@ -1,8 +1,9 @@
 // Command remotecc is the single remotecc binary. The first argument selects
 // the role: daemon, install/uninstall, CLI subcommands, or (with no
-// arguments) entering the workspace. The daemon role, the install role, the
-// CLI subcommands (version, status, verify) and a minimal entry into the
-// workspace (mosh in the foreground, without the TUI) exist so far.
+// arguments) entering the workspace. The daemon role, the install and
+// uninstall roles, the CLI subcommands (version, status, verify) and a
+// minimal entry into the workspace (mosh in the foreground, without the TUI)
+// exist so far.
 //
 // One more role is internal: the child of UserFS (userfschild.Role), which
 // root starts as the employee. It is handled before the CLI, so it is not a
@@ -41,5 +42,6 @@ func newDeps(stdin io.Reader) cli.Deps {
 	deps.Version = buildinfo.Version
 	deps.Daemon = func(ctx context.Context) error { return daemon.System(ctx, buildinfo.Version) }
 	deps.Install = func(req install.Request) install.Result { return install.System(buildinfo.Version, req) }
+	deps.Uninstall = func() install.Result { return install.UninstallSystem(buildinfo.Version) }
 	return deps
 }

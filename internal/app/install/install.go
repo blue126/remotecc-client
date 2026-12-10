@@ -87,9 +87,9 @@ type Deps struct {
 // plan is a validated install: everything prepare needs, and nothing written
 // yet.
 type plan struct {
-	user port.User
-	// ufs acts as user.
-	ufs      port.UserFS
+	// employeeFS holds the registered employee, the UserFS that acts as
+	// her and the lines of install.log.
+	employeeFS
 	bundle   *bundle.Bundle
 	name     string
 	stateDir string
@@ -103,8 +103,6 @@ type plan struct {
 	// technical are lines in English that every result from here on adds
 	// to its detail.
 	technical []string
-	// log gathers the lines of install.log.
-	log *installLog
 	// logLines are lines for install.log that validate found, written once
 	// log exists.
 	logLines []string
@@ -156,10 +154,11 @@ func Run(deps Deps, req Request) Result {
 	return out
 }
 
-// sudoCommand is the command that repeats the install with sudo, quoted for
-// a POSIX shell so that it can be copied as it is.
-func sudoCommand(args []string) string {
-	parts := []string{"sudo", "remotecc", "install"}
+// sudoCommand is the command that repeats the subcommand verb (install or
+// uninstall) with sudo, quoted for a POSIX shell so that it can be copied as
+// it is.
+func sudoCommand(verb string, args []string) string {
+	parts := []string{"sudo", "remotecc", verb}
 	for _, a := range args {
 		parts = append(parts, shellQuote(a))
 	}
@@ -221,7 +220,7 @@ func validate(deps Deps, req Request) (*plan, *Result) {
 func (p *plan) checks(deps Deps, req Request) (*plan, *Result) {
 	// 1. Elevated.
 	if !deps.Env.Elevated() {
-		cmd := sudoCommand(req.Args)
+		cmd := sudoCommand("install", req.Args)
 		return nil, &Result{Code: codes.NeedsAdmin, Fields: map[string]any{"command": cmd},
 			Detail: "install needs root; run: " + cmd}
 	}
@@ -370,15 +369,19 @@ func (p *plan) checkVersion(version, highest string) *Result {
 
 // recordError is the result for antirollback.json that cannot be used. It
 // is not repaired: the record is what keeps old bundles and versions out.
-func (p *plan) recordError(err error) *Result {
+func (p *plan) recordError(err error) *Result { return p.fail(recordCode(err)) }
+
+// recordCode is the code and the detail for antirollback.json that cannot
+// be used, for install and uninstall alike.
+func recordCode(err error) (codes.Code, string) {
 	switch {
 	case errors.Is(err, state.ErrCorrupt), errors.Is(err, state.ErrTooLarge):
-		return p.fail(codes.InternalError, "antirollback.json in the install directory is corrupt or missing although an installation exists; "+
-			"it is not repaired automatically: follow the recovery steps of the operations handbook")
+		return codes.InternalError, "antirollback.json in the install directory is corrupt or missing although an installation exists; " +
+			"it is not repaired automatically: follow the recovery steps of the operations handbook"
 	case errors.Is(err, state.ErrNewerSchema):
-		return p.fail(codes.InstallDowngradeRejected, "the state files were written by a newer version of remotecc")
+		return codes.InstallDowngradeRejected, "the state files were written by a newer version of remotecc"
 	}
-	return p.fail(codes.InternalError, "cannot read antirollback.json: "+err.Error())
+	return codes.InternalError, "cannot read antirollback.json: " + err.Error()
 }
 
 // checkStateDir is step 9: from the home directory down to the employee

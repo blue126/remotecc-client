@@ -143,7 +143,7 @@ sudo launchctl list "$LABEL" > "$E/launchd" 2>&1 || true
 | 工具不合格则不开始 | 旧隧道运行中，`sudo chmod g+w "$(readlink -f /opt/homebrew/bin/wg-quick)"`（Intel 为 `/usr/local/bin`），运行 install；之后 `chmod g-w` 恢复 | `INTERNAL_ERROR`，detail（`--verbose`）写 `could not be restored should the migration fail, so nothing was changed` 与 `wg-quick`；旧隧道仍在 `utunN` 上运行，安装目录不存在或不变，未注册服务，员工文件与 `~/.ssh/config` 不变 |
 | 旧配置被改过 | 备份 `<old>/<tunnel>.conf`，在 `[Interface]` 段末加一行 `PostUp = /usr/bin/true`，运行 install；之后恢复备份 | `TUNNEL_CONFLICT`，detail 写 `<tunnel>.conf` 与 `PostUp`，不含任何密钥；其余同上一项（零改动），`/usr/bin/true` 未以 root 运行（install 从不把原文件交给 wg-quick） |
 | 新隧道起不来时恢复旧隧道 | 旧隧道运行中，用 pf 锚点挡住到 Hub 端点 UDP 51824 的出站（同 1.13 回滚测试的 `com.apple/remotecc-test`），运行 install；等它返回后立即清掉 pf 规则 | 约 2 分钟后 `INSTALL_ROLLED_BACK`；detail 依次写 `TUNNEL_DOWN`、`the daemon service was stopped and removed`、`the legacy tunnel <tunnel> was restored`；`install.log` 有 `stopping legacy tunnel`、`rolling back`、`legacy tunnel <tunnel> restored`；`sudo launchctl list "$LABEL"` 找不到，plist 不在；`/var/run/wireguard/<tunnel>.name` 又在，install 退出后 `pgrep -fl wireguard-go` 仍有旧隧道的 wireguard-go；清掉 pf 后 30 s 内 `sudo "$(command -v wg)" show "$(sudo cat /var/run/wireguard/<tunnel>.name)" latest-handshakes` 有新握手，`ssh <alias>` 进入工作区；`netstat -rn -f inet` 与运行前一致（utun 编号变了时，只有该编号不同）；`cmp ~/.ssh/config "$E/ssh_config"` 无差异 |
-| 停旧隧道后 install 被强杀 | 同上一项挡住 Hub，install 的 `install.log` 写出 `stopping legacy tunnel` 后（另开终端 `sudo tail -f "$ROOT/logs/install.log"`），`sudo pkill -9 -f 'remotecc install'`；清掉 pf 规则 | 此时旧隧道已停、新服务可能已注册。恢复方法任选其一并核对能 `ssh <alias>`：（1）再次运行 `sudo remotecc install`：旧隧道已不在运行，按无旧隧道安装，得 `INSTALLED`；（2）回到旧隧道：先 `sudo launchctl bootout system/$LABEL` 并删掉 `/Library/LaunchDaemons/$LABEL.plist`（卸载命令是 Story 3.4），再运行 bootstrap 的 `connect`。旧状态目录与旧配置不变，两种方法都可用。强杀若落在 wg-quick 运行期间，`sudo ls -d /private/tmp/remotecc-legacy-*` 可能还有一个含私钥的临时目录：下一次运行 wg-quick 的 install（再遇到要停或要恢复的旧隧道时）会先删除它；方法 1 时旧隧道已不在运行，install 不运行 wg-quick，不会删除，此时核对它在并手工 `sudo rm -rf /private/tmp/remotecc-legacy-*`，之后该命令找不到 |
+| 停旧隧道后 install 被强杀 | 同上一项挡住 Hub，install 的 `install.log` 写出 `stopping legacy tunnel` 后（另开终端 `sudo tail -f "$ROOT/logs/install.log"`），`sudo pkill -9 -f 'remotecc install'`；清掉 pf 规则 | 此时旧隧道已停、新服务可能已注册。恢复方法任选其一并核对能 `ssh <alias>`：（1）再次运行 `sudo remotecc install`：旧隧道已不在运行，按无旧隧道安装，得 `INSTALLED`；（2）回到旧隧道：先 `sudo launchctl bootout system/$LABEL` 并删掉 `/Library/LaunchDaemons/$LABEL.plist`（或改用 `sudo remotecc uninstall`，Story 3.4），再运行 bootstrap 的 `connect`。旧状态目录与旧配置不变，两种方法都可用。强杀若落在 wg-quick 运行期间，`sudo ls -d /private/tmp/remotecc-legacy-*` 可能还有一个含私钥的临时目录：下一次运行 wg-quick 的 install（再遇到要停或要恢复的旧隧道时）会先删除它；方法 1 时旧隧道已不在运行，install 不运行 wg-quick，不会删除，此时核对它在并手工 `sudo rm -rf /private/tmp/remotecc-legacy-*`，之后该命令找不到 |
 
 ## 一（再续）、归档旧状态与 Include 清理（3.3）
 
@@ -159,6 +159,26 @@ ls -la <old> > "$E/old-ls"; ls -la <archive> > "$E/archive-ls" 2>&1 || true
 | 以前换发留下的旧归档 | 若 `<archive>` 里本来就有本设备以前换发留下的 `<device_id>-<时间>`（bootstrap 的 `reissued`），运行前记下其 `ls -la`；没有则跳过 | 运行后该目录仍在，`client-key`、`wg.key`、旧 `.conf` 已删，其余文件不变；别的设备 ID 的归档 `ls -la` 不变 |
 | 再次运行 | 上一项之后再运行一次 install | `INSTALLED`；`~/.ssh/config` 与上一项结束时相同（`cmp`），`<archive>` 的条目不变 |
 | verify 失败不归档 | 与 3.2 的 verify 失败做法相同（若做） | `INSTALLED_VERIFY_FAILED`；`<old>` 的 `ls -la` 与 `shasum` 与运行前相同，旧 Include 仍在 |
+
+## 一（再续）、卸载（3.4）
+
+同一台测试 Mac，不需要旧隧道：先按第一（续）节装好（`sudo bin/remotecc install --allow-dev-build <测试设备包>`），`remotecc verify` 得 `CONNECTION_VERIFIED`。`<id>` 是设备 ID，`<gw>` 是设备包的 GATEWAY，`$E` 是存放快照的目录（`mkdir -p "$E"`）。卸载前存快照：
+
+```sh
+sudo shasum "$ROOT/antirollback.json" > "$E/ar-before"
+cp ~/.ssh/config "$E/ssh-before"; tail -n +4 ~/.ssh/config > "$E/ssh-tail"
+ifconfig -l > "$E/ifaces-before"; netstat -rn -f inet > "$E/routes-before"
+sudo ls -la "$ROOT" > "$E/root-before"
+```
+
+| 项 | 做法 | 核对 |
+| --- | --- | --- |
+| 未提权 | 员工身份运行 `bin/remotecc uninstall` | `NEEDS_ADMIN`；终端里有 `Run: sudo remotecc uninstall` 与注册表的 `Next step: Run the same command again with administrator rights; the output shows the command to copy.`；`--json` 时 `"command":"sudo remotecc uninstall"`；`sudo launchctl list "$LABEL"` 仍有 pid，`sudo ls -la "$ROOT"` 与 `$E/root-before` 相同 |
+| 多余参数 | `sudo bin/remotecc uninstall x` | `INVALID_ARGUMENT`，什么都没变（同上一项的核对） |
+| 正常卸载 | `sudo bin/remotecc uninstall --json`；终端输出（不加 `--json`）在另一次完整安装后再卸载一次时核对 | `OK`，JSON 含 `"stage":"uninstalled"` 与 `"archive":"<home>/EmployeeWorkspace/remotecc/.archive/<id>-<YYYYMMDD-HHMMSS>"`（UTC），终端里有 `Employee files archived to: …`；`sudo launchctl list "$LABEL"` 报找不到，`ls /Library/LaunchDaemons/$LABEL.plist` 不在；`ifconfig -l` 与 `$E/ifaces-before` 相比少了守护进程的 utun，`ifconfig` 中没有持有设备地址的 utun；`netstat -rn -f inet \| grep <gw>` 没有到网关的路由；`sudo ls -la "$ROOT"` 只剩 `antirollback.json`、`install.lock`、`daemon.lock`；`sudo shasum "$ROOT/antirollback.json" \| cmp - "$E/ar-before"` 无差异；`cmp ~/.ssh/config "$E/ssh-tail"` 无差异（只少了托管段三行，权限 `stat -f %Lp` 不变）；`~/EmployeeWorkspace/remotecc/<id>` 已不在，`ls -la <archive>` 为 `drwx------`、属员工，只有 `known_hosts`、`ssh_config`，没有 `client-key`；`grep -rl 'PRIVATE KEY-----' ~/EmployeeWorkspace/remotecc/.archive` 没有输出 |
+| 卸载输出不含私钥 | 正常卸载的 `--json` 输出与加 `--verbose` 的终端输出存成文件后 `grep -c` 卸载前 `client-key` 的第 2 行与 `sudo cat "$ROOT/wg.key"`（卸载前取，存在 `$E` 里，用完删除） | 计数都为 0；detail 只有路径与原因 |
+| 已经卸载 | 再运行一次 `sudo bin/remotecc uninstall --verbose` | `OK`，Detail 写 `already uninstalled`；`sudo ls -la "$ROOT"` 不变 |
+| 卸载后装旧设备包或旧版本（可选） | 有比当前更早签发的同一设备包时运行 install；或用版本低于 `antirollback.json` 中 `highest_release` 的正式构建运行 install（记录为空时跳过） | 分别 `BUNDLE_SUPERSEDED`、`INSTALL_DOWNGRADE_REJECTED`，安装目录与员工文件不变；用当前设备包重装得 `INSTALLED`，`antirollback.json` 中记录不减少 |
 
 ## 二、安装后的守护进程
 

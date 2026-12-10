@@ -16,7 +16,7 @@ var _ port.PrivFS = (*PrivFS)(nil)
 //
 // Every file it makes is owned by root (0, 0). Symbolic links are followed
 // like the system does, except a final one for Lstat, Owner, Readlink and
-// Remove. Symlink, Chown and Chmod shape the tree for a test; they are not
+// Remove. Symlink, Mknod, Chown and Chmod shape the tree for a test; they are not
 // methods of the port and are not recorded.
 type PrivFS struct {
 	once sync.Once
@@ -243,6 +243,10 @@ func (f *PrivFS) Readlink(path string) (string, error) {
 // Symlink makes a symbolic link at path to target, owned by root. The
 // parent of path must exist and path must not.
 func (f *PrivFS) Symlink(target, path string) error { return f.mem().symlink(target, path) }
+
+// Mknod makes the special file path of mode, such as fs.ModeSocket|0o755,
+// owned by root. The parent must exist and path must not.
+func (f *PrivFS) Mknod(path string, mode fs.FileMode) error { return f.mem().mknod(path, mode) }
 
 // Chown sets the owner of path, without following a final link.
 func (f *PrivFS) Chown(path string, uid, gid uint32) error { return f.mem().chown(path, uid, gid) }

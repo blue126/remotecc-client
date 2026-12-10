@@ -19,6 +19,16 @@ import (
 // the bundle's tunnel name is a third.
 var legacyKeyNames = []string{"client-key", "wg.key"}
 
+// employeeFS acts on the files of the registered employee: user, through
+// ufs, which acts as her (AD-6). log gathers lines for install.log; a nil
+// one drops them. install and uninstall share its checks, the recognition
+// of private keys and the move into an archive.
+type employeeFS struct {
+	user port.User
+	ufs  port.UserFS
+	log  *installLog
+}
+
 // archiveStep is a failed step of archiveLegacy: what it was, the code and
 // the reason.
 type archiveStep struct {
@@ -36,7 +46,7 @@ type archiveStep struct {
 //  1. removes the lines Include "<legacy directory>/ssh_config" from
 //     ~/.ssh/config, which must still start with the managed block;
 //  2. removes the private keys from the legacy directory (see
-//     legacyKeyFiles), once it is sure the legacy tunnel no longer runs;
+//     keyFiles), once it is sure the legacy tunnel no longer runs;
 //  3. moves the directory to paths.LegacyArchiveTarget;
 //  4. removes the private keys from the earlier archives of the device that
 //     the bootstrap script left in the archive directory.
@@ -125,29 +135,29 @@ func internalStep(why string) *archiveStep {
 
 // pathStep is the step for err of op on p: STATE_PATH_UNSAFE for a
 // symbolic link, else INTERNAL_ERROR.
-func (p *plan) pathStep(op, file string, err error) *archiveStep {
+func (e *employeeFS) pathStep(op, file string, err error) *archiveStep {
 	if errors.Is(err, port.ErrSymlink) {
 		return unsafeStep(file + " is or passes through a symbolic link")
 	}
-	return internalStep(fmt.Sprintf("cannot %s %s as %s: %v", op, file, p.user.Name, err))
+	return internalStep(fmt.Sprintf("cannot %s %s as %s: %v", op, file, e.user.Name, err))
 }
 
 // inspectOwned describes file as the employee: it must be a directory
 // (dir) or a plain file, owned by the employee and neither a symbolic link
 // nor below one, else STATE_PATH_UNSAFE. It reports whether file exists.
-func (p *plan) inspectOwned(file string, dir bool) (st port.FileStat, exists bool, s *archiveStep) {
-	st, err := p.ufs.Inspect(file)
+func (e *employeeFS) inspectOwned(file string, dir bool) (st port.FileStat, exists bool, s *archiveStep) {
+	st, err := e.ufs.Inspect(file)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return st, false, nil
 	case err != nil:
-		return st, false, p.pathStep("describe", file, err)
+		return st, false, e.pathStep("describe", file, err)
 	case dir && !st.Mode.IsDir():
 		return st, true, unsafeStep(file + " is not a directory")
 	case !dir && !st.Mode.IsRegular():
 		return st, true, unsafeStep(file + " is not a plain file")
-	case st.UID != p.user.UID:
-		return st, true, unsafeStep(fmt.Sprintf("%s is owned by uid %d, not by %s", file, st.UID, p.user.Name))
+	case st.UID != e.user.UID:
+		return st, true, unsafeStep(fmt.Sprintf("%s is owned by uid %d, not by %s", file, st.UID, e.user.Name))
 	}
 	return st, true, nil
 }
@@ -195,7 +205,7 @@ func (p *plan) removeLegacyInclude(deviceConfig, legacyConfig string) *archiveSt
 // directory dir, unless the legacy tunnel runs again, which it should not:
 // then nothing is removed (INTERNAL_ERROR).
 func (p *plan) removeLegacyKeys(deps Deps, dir string) *archiveStep {
-	files, s := p.legacyKeyFiles(dir)
+	files, s := p.keyFiles(dir, p.bundle.Root.TunnelName)
 	if s != nil {
 		return s
 	}
@@ -212,40 +222,40 @@ func (p *plan) removeLegacyKeys(deps Deps, dir string) *archiveStep {
 
 // removeFiles removes files as the employee; one already gone counts as
 // removed.
-func (p *plan) removeFiles(files []string) *archiveStep {
+func (e *employeeFS) removeFiles(files []string) *archiveStep {
 	for _, f := range files {
-		if err := p.ufs.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return p.pathStep("remove", f, err)
+		if err := e.ufs.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return e.pathStep("remove", f, err)
 		}
-		p.log.add("removed %s", f)
+		e.log.add("removed %s", f)
 	}
 	return nil
 }
 
-// legacyKeyFiles returns the files of dir, a legacy state directory or an
-// archive of one, that hold a private key. client-key, wg.key and the
-// wg-quick configuration of the bundle's tunnel name count by their name and
-// are not read; any other entry must be a plain file of the employee with
+// keyFiles returns the files of dir, a legacy state directory, an archive of
+// one or the employee state directory, that hold a private key. client-key,
+// wg.key and the wg-quick configuration of tunnelName, the tunnel name of
+// the device, count by their name and are not read; any other entry must be a plain file of the employee with
 // one link and at most maxLegacyFile bytes, and is read and judged by
 // isPrivateKey. Any entry that does not qualify, a directory, a link or a
 // special file included, is STATE_PATH_UNSAFE: then nothing of dir is to be
 // removed.
-func (p *plan) legacyKeyFiles(dir string) ([]string, *archiveStep) {
-	entries, err := p.ufs.ReadDir(dir)
+func (e *employeeFS) keyFiles(dir, tunnelName string) ([]string, *archiveStep) {
+	entries, err := e.ufs.ReadDir(dir)
 	if err != nil {
-		return nil, p.pathStep("list", dir, err)
+		return nil, e.pathStep("list", dir, err)
 	}
-	named := append(append([]string(nil), legacyKeyNames...), p.bundle.Root.TunnelName+".conf")
+	named := append(append([]string(nil), legacyKeyNames...), tunnelName+".conf")
 	var keys, read []string
-	for _, e := range entries {
-		f := path.Join(dir, e.Name())
-		st, exists, s := p.inspectOwned(f, false)
+	for _, entry := range entries {
+		f := path.Join(dir, entry.Name())
+		st, exists, s := e.inspectOwned(f, false)
 		switch {
 		case s != nil:
 			return nil, s
 		case !exists:
 			continue // removed meanwhile
-		case contains(named, e.Name()):
+		case contains(named, entry.Name()):
 			keys = append(keys, f)
 		case st.Links != 1:
 			return nil, unsafeStep(fmt.Sprintf("%s has %d hard links", f, st.Links))
@@ -256,12 +266,12 @@ func (p *plan) legacyKeyFiles(dir string) ([]string, *archiveStep) {
 		}
 	}
 	for _, f := range read {
-		data, err := p.ufs.ReadFile(f)
+		data, err := e.ufs.ReadFile(f)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			continue
 		case err != nil:
-			return nil, p.pathStep("read", f, err)
+			return nil, e.pathStep("read", f, err)
 		case len(data) > maxLegacyFile:
 			clear(data)
 			return nil, unsafeStep(f + " is too large")
@@ -313,41 +323,65 @@ func isPrivateKey(data []byte) bool {
 }
 
 // moveLegacy moves the legacy state directory dir into the archive
-// directory, which it creates with paths.EmployeeStateDirMode when it is
-// not there (haveArchive), under the name of the time of the clock. A
-// target that exists is not overwritten (INTERNAL_ERROR). It returns the
-// target.
+// directory under the name of the time of the clock (see moveDir). It
+// returns the target.
 func (p *plan) moveLegacy(deps Deps, dir, archive string, haveArchive bool) (string, *archiveStep) {
-	if !haveArchive {
-		if err := p.ufs.MkdirAll(archive, paths.EmployeeStateDirMode); err != nil {
-			return "", p.pathStep("create", archive, err)
-		}
-		st, exists, s := p.inspectOwned(archive, true)
-		switch {
-		case s != nil:
-			return "", s
-		case !exists:
-			return "", internalStep(archive + " was not created")
-		case st.Mode.Perm() != paths.EmployeeStateDirMode:
-			return "", unsafeStep(fmt.Sprintf("%s has the mode %v, not %v", archive, st.Mode.Perm(), paths.EmployeeStateDirMode))
-		}
-	}
 	target, err := paths.LegacyArchiveTarget(p.user.Home, p.bundle.DeviceID, deps.Clock.Now())
 	if err != nil {
 		return "", internalStep(err.Error())
 	}
-	if err := p.ufs.Rename(dir, target); err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return "", internalStep(target + " exists already and was not overwritten")
-		}
-		return "", p.pathStep("move "+dir+" to", target, err)
+	if s := p.moveDir(dir, archive, haveArchive, target); s != nil {
+		return "", s
 	}
 	p.log.add("legacy state directory %s archived to %s", dir, target)
 	return target, nil
 }
 
+// moveDir moves the directory dir to target in the archive directory,
+// which it first makes sure of (see ensureArchive). A target that exists is
+// not overwritten (INTERNAL_ERROR).
+func (e *employeeFS) moveDir(dir, archive string, haveArchive bool, target string) *archiveStep {
+	if s := e.ensureArchive(archive, haveArchive); s != nil {
+		return s
+	}
+	return e.rename(dir, target)
+}
+
+// ensureArchive creates the archive directory with
+// paths.EmployeeStateDirMode when it is not there (haveArchive) and then
+// requires it to be a directory of the employee with that mode.
+func (e *employeeFS) ensureArchive(archive string, haveArchive bool) *archiveStep {
+	if !haveArchive {
+		if err := e.ufs.MkdirAll(archive, paths.EmployeeStateDirMode); err != nil {
+			return e.pathStep("create", archive, err)
+		}
+		st, exists, s := e.inspectOwned(archive, true)
+		switch {
+		case s != nil:
+			return s
+		case !exists:
+			return internalStep(archive + " was not created")
+		case st.Mode.Perm() != paths.EmployeeStateDirMode:
+			return unsafeStep(fmt.Sprintf("%s has the mode %v, not %v", archive, st.Mode.Perm(), paths.EmployeeStateDirMode))
+		}
+	}
+	return nil
+}
+
+// rename moves the directory dir to target; a target that exists is not
+// overwritten (INTERNAL_ERROR).
+func (e *employeeFS) rename(dir, target string) *archiveStep {
+	if err := e.ufs.Rename(dir, target); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return internalStep(target + " exists already and was not overwritten")
+		}
+		return e.pathStep("move "+dir+" to", target, err)
+	}
+	return nil
+}
+
 // cleanLegacyArchives removes the private keys from every earlier archive
-// of the device in the archive directory, by legacyKeyFiles; skip, the
+// of the device in the archive directory, by keyFiles; skip, the
 // archive just made, has none. Other files stay, and so do the archives
 // themselves and those of other devices. An archive that does not qualify,
 // or that cannot be read, is left as it is while the others are cleaned;
@@ -370,7 +404,7 @@ func (p *plan) cleanLegacyArchives(archive, skip string) *archiveStep {
 		_, exists, s := p.inspectOwned(dir, true)
 		if s == nil && exists {
 			var files []string
-			if files, s = p.legacyKeyFiles(dir); s == nil {
+			if files, s = p.keyFiles(dir, p.bundle.Root.TunnelName); s == nil {
 				s = p.removeFiles(files)
 			}
 		}

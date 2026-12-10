@@ -18,6 +18,11 @@ const maxFileSize = 64 << 10
 // schemaVersion is the schema version of every file this version writes.
 const schemaVersion = 1
 
+// SchemaVersion is the schema version of every file this version writes. A
+// value read from a file of a higher one holds that one in its
+// SchemaVersion: the file was written by a newer version of remotecc.
+const SchemaVersion = schemaVersion
+
 // object is a JSON object: the values as they are in the file, by unescaped
 // name.
 type object map[string]jsontext.Value

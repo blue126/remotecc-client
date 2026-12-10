@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/netip"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/blue126/remotecc-client/internal/core/bundle"
@@ -126,5 +127,44 @@ func TestRemoveIncludeLine(t *testing.T) {
 	}
 	if got, removed := RemoveIncludeLine([]byte("Include \"\"\n"), ""); removed || string(got) != "Include \"\"\n" {
 		t.Errorf("empty target: %q, %v", got, removed)
+	}
+}
+
+func TestRemoveBlock(t *testing.T) {
+	block, err := Block("/Users/alice/EmployeeWorkspace/remotecc/demo/ssh_config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := string(block)
+	other, err := Block("/Users/alice/EmployeeWorkspace/remotecc/other/ssh_config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		in, want string
+		found    bool
+		err      error
+	}{
+		"block and rest": {b + "Host a\r\n  User x \n", "Host a\r\n  User x \n", true, nil},
+		"block only":     {b, "", true, nil},
+		"block twice":    {b + b, b, true, nil},
+		"no block":       {"Host a\n" + b, "Host a\n" + b, false, nil},
+		"empty":          {"", "", false, nil},
+		"other block":    {string(other) + "Host a\n", string(other) + "Host a\n", false, ErrBlockChanged},
+		"edited block":   {BlockBegin + "\nInclude \"/x\"\nHost a\n" + BlockEnd + "\n", BlockBegin + "\nInclude \"/x\"\nHost a\n" + BlockEnd + "\n", false, ErrBlockChanged},
+		"marker cut":     {strings.TrimSuffix(b, "\n"), strings.TrimSuffix(b, "\n"), false, ErrBlockChanged},
+		"indented":       {" " + b, " " + b, false, nil},
+	} {
+		got, found, err := RemoveBlock([]byte(tc.in), block)
+		if string(got) != tc.want || found != tc.found || !errors.Is(err, tc.err) || (tc.err == nil) != (err == nil) {
+			t.Errorf("%s: %q, %v, %v; want %q, %v, %v", name, got, found, err, tc.want, tc.found, tc.err)
+		}
+	}
+	// The result does not share the input.
+	in := []byte(b + "Host a\n")
+	got, _, _ := RemoveBlock(in, block)
+	in[len(b)] = 'X'
+	if string(got) != "Host a\n" {
+		t.Errorf("shares input: %q", got)
 	}
 }

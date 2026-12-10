@@ -1,13 +1,16 @@
 package darwin
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/kardianos/service"
 
 	"github.com/blue126/remotecc-client/internal/port"
+	"github.com/blue126/remotecc-client/internal/port/fake"
 )
 
 var _ port.Service = (*Service)(nil)
@@ -29,7 +32,7 @@ func TestServiceConfig(t *testing.T) {
 		got = c
 		return &fakeSvc{}, nil
 	}
-	if _, err := NewService(testLabel, testExe, testLogDir); err != nil {
+	if _, err := NewService(testLabel, testExe, testLogDir, &fake.ProcRunner{}); err != nil {
 		t.Fatal(err)
 	}
 	want := &service.Config{
@@ -45,7 +48,7 @@ func TestServiceConfig(t *testing.T) {
 
 // TestNewServiceIsLaunchd builds the real service, which touches no file.
 func TestNewServiceIsLaunchd(t *testing.T) {
-	s, err := NewService(testLabel, testExe, testLogDir)
+	s, err := NewService(testLabel, testExe, testLogDir, &fake.ProcRunner{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,9 +74,12 @@ func TestNewServiceRefusesConfig(t *testing.T) {
 		{testLabel, testExe, ""},
 		{testLabel, testExe, "logs"},
 	} {
-		if s, err := NewService(args[0], args[1], args[2]); !errors.Is(err, ErrServiceConfig) || s != nil {
+		if s, err := NewService(args[0], args[1], args[2], &fake.ProcRunner{}); !errors.Is(err, ErrServiceConfig) || s != nil {
 			t.Errorf("%q: %v, %v", args, s, err)
 		}
+	}
+	if s, err := NewService(testLabel, testExe, testLogDir, nil); !errors.Is(err, ErrServiceConfig) || s != nil {
+		t.Errorf("no ProcRunner: %v, %v", s, err)
 	}
 }
 
@@ -82,7 +88,7 @@ func TestNewServiceWrapsError(t *testing.T) {
 	t.Cleanup(func() { newService = saved })
 	boom := errors.New("boom")
 	newService = func(service.Interface, *service.Config) (service.Service, error) { return nil, boom }
-	if s, err := NewService(testLabel, testExe, testLogDir); !errors.Is(err, boom) || s != nil {
+	if s, err := NewService(testLabel, testExe, testLogDir, &fake.ProcRunner{}); !errors.Is(err, boom) || s != nil {
 		t.Errorf("%v, %v", s, err)
 	}
 }
@@ -97,6 +103,9 @@ type fakeSvc struct {
 	// afterRunning makes Status report running once Uninstall was called;
 	// otherwise it reports not installed then.
 	afterRunning bool
+	// removed is set by launchctl remove (see removeRunner); Status then
+	// reports not installed, unless stillAfterRemove is set.
+	removed, stillAfterRemove bool
 }
 
 func (f *fakeSvc) count(name string) error {
@@ -124,6 +133,10 @@ func (f *fakeSvc) Platform() string { return "fake" }
 func (f *fakeSvc) Status() (service.Status, error) {
 	_ = f.count("Status")
 	switch {
+	case f.removed && !f.stillAfterRemove:
+		return service.StatusUnknown, service.ErrNotInstalled
+	case f.removed:
+		return service.StatusRunning, nil
 	case f.calls["Uninstall"] == 0:
 		return f.status, f.stErr
 	case f.afterRunning:
@@ -201,39 +214,169 @@ func TestServiceStatus(t *testing.T) {
 	}
 }
 
+// stubPlist makes plistExists answer exists and err.
+func stubPlist(t *testing.T, exists bool, err error) {
+	t.Helper()
+	saved, savedSleep := plistExists, sleep
+	t.Cleanup(func() { plistExists, sleep = saved, savedSleep })
+	plistExists = func(label string) (bool, error) {
+		if label != testLabel {
+			t.Errorf("plist of %q", label)
+		}
+		return exists, err
+	}
+	sleep = func(time.Duration) {}
+}
+
+// removeRunner is a ProcRunner whose launchctl remove marks f removed, and
+// that answers exit and err.
+func removeRunner(f *fakeSvc, exit int, err error) *fake.ProcRunner {
+	return &fake.ProcRunner{Handler: func(_ context.Context, c port.Cmd) (port.Result, error) {
+		if err == nil {
+			f.removed = true
+		}
+		return port.Result{ExitCode: exit}, err
+	}}
+}
+
+func wantRemove(t *testing.T, p *fake.ProcRunner, n int) {
+	t.Helper()
+	if len(p.Calls) != n {
+		t.Fatalf("launchctl calls %+v, want %d", p.Calls, n)
+	}
+	for _, c := range p.Calls {
+		if c.Path != "/bin/launchctl" || !reflect.DeepEqual(c.Args, []string{"remove", testLabel}) || c.InheritEnv || c.Cred != nil {
+			t.Errorf("command %+v", c)
+		}
+	}
+}
+
 func TestServiceUninstall(t *testing.T) {
+	stubPlist(t, true, nil)
 	boom := errors.New("boom")
+	svc := func(f *fakeSvc) (*Service, *fake.ProcRunner) {
+		p := removeRunner(f, 0, nil)
+		return &Service{svc: f, label: testLabel, run: p}, p
+	}
 	f := &fakeSvc{stErr: service.ErrNotInstalled}
-	if err := (&Service{svc: f}).Uninstall(); err != nil {
+	s, p := svc(f)
+	if err := s.Uninstall(); err != nil {
 		t.Errorf("not installed: %v", err)
 	}
 	f.only(t, "Status")
+	wantRemove(t, p, 0)
 
 	f = &fakeSvc{stErr: boom}
-	if err := (&Service{svc: f}).Uninstall(); !errors.Is(err, boom) {
+	s, _ = svc(f)
+	if err := s.Uninstall(); !errors.Is(err, boom) {
 		t.Errorf("status error: err %v, want it to wrap %v", err, boom)
 	}
 	f.only(t, "Status")
 
 	for _, st := range []service.Status{service.StatusStopped, service.StatusRunning} {
 		f = &fakeSvc{status: st}
-		if err := (&Service{svc: f}).Uninstall(); err != nil {
+		s, p = svc(f)
+		if err := s.Uninstall(); err != nil {
 			t.Errorf("%v: %v", st, err)
 		}
 		f.only(t, "Status", "Uninstall", "Status")
+		wantRemove(t, p, 0)
 
 		f = &fakeSvc{status: st, err: boom}
-		if err := (&Service{svc: f}).Uninstall(); !errors.Is(err, boom) {
+		s, _ = svc(f)
+		if err := s.Uninstall(); !errors.Is(err, boom) {
 			t.Errorf("%v: err %v, want it to wrap %v", st, err, boom)
 		}
 		f.only(t, "Status", "Uninstall")
 
+		// Still running after the unload: launchctl remove takes it.
 		f = &fakeSvc{status: st, afterRunning: true}
-		if err := (&Service{svc: f}).Uninstall(); !errors.Is(err, errStillLoaded) {
+		s, p = svc(f)
+		if err := s.Uninstall(); err != nil {
+			t.Errorf("%v, still running, removed: %v", st, err)
+		}
+		f.only(t, "Status", "Uninstall", "Status", "Status")
+		wantRemove(t, p, 1)
+
+		// Not even launchctl remove takes it.
+		f = &fakeSvc{status: st, afterRunning: true, stillAfterRemove: true}
+		s, p = svc(f)
+		if err := s.Uninstall(); !errors.Is(err, errStillLoaded) {
 			t.Errorf("%v, still running: err %v", st, err)
 		}
-		f.only(t, "Status", "Uninstall", "Status")
+		if n := f.calls["Status"]; n != 2+int(removeWait/removePoll)+1 {
+			t.Errorf("%v: %d status queries", st, n)
+		}
+		wantRemove(t, p, 1)
 	}
+}
+
+// R4: a job that runs without its plist, as an earlier errStillLoaded left
+// it, is removed by its label, without the library's Uninstall.
+func TestServiceUninstallWithoutPlist(t *testing.T) {
+	stubPlist(t, false, nil)
+	f := &fakeSvc{status: service.StatusRunning}
+	p := removeRunner(f, 0, nil)
+	if err := (&Service{svc: f, label: testLabel, run: p}).Uninstall(); err != nil {
+		t.Errorf("err %v", err)
+	}
+	f.only(t, "Status", "Status")
+	wantRemove(t, p, 1)
+
+	// launchctl exits non-zero but the job is gone all the same.
+	f = &fakeSvc{status: service.StatusRunning}
+	p = removeRunner(f, 3, nil)
+	if err := (&Service{svc: f, label: testLabel, run: p}).Uninstall(); err != nil {
+		t.Errorf("non-zero exit, gone: %v", err)
+	}
+
+	// Still there.
+	f = &fakeSvc{status: service.StatusRunning, stillAfterRemove: true}
+	p = removeRunner(f, 0, nil)
+	err := (&Service{svc: f, label: testLabel, run: p}).Uninstall()
+	if !errors.Is(err, errStillLoaded) {
+		t.Errorf("still there: %v", err)
+	}
+	if f.calls["Uninstall"] != 0 {
+		t.Errorf("library Uninstall called: %v", f.calls)
+	}
+
+	// launchctl does not run.
+	boom := errors.New("boom")
+	f = &fakeSvc{status: service.StatusRunning}
+	p = removeRunner(f, 0, boom)
+	if err := (&Service{svc: f, label: testLabel, run: p}).Uninstall(); !errors.Is(err, boom) {
+		t.Errorf("run error: %v", err)
+	}
+	f.only(t, "Status")
+
+	// The status after launchctl remove cannot be read.
+	f = &fakeSvc{status: service.StatusRunning}
+	p = &fake.ProcRunner{Handler: func(context.Context, port.Cmd) (port.Result, error) { f.stErr = boom; return port.Result{}, nil }}
+	if err := (&Service{svc: f, label: testLabel, run: p}).Uninstall(); !errors.Is(err, boom) {
+		t.Errorf("status after remove: %v", err)
+	}
+
+	// A stopped service without a plist reads as not installed already
+	// (see Status); a stopped one is handed to the library.
+	f = &fakeSvc{status: service.StatusStopped}
+	p = removeRunner(f, 0, nil)
+	if err := (&Service{svc: f, label: testLabel, run: p}).Uninstall(); err != nil {
+		t.Errorf("stopped: %v", err)
+	}
+	wantRemove(t, p, 0)
+}
+
+func TestServiceUninstallPlistError(t *testing.T) {
+	boom := errors.New("boom")
+	stubPlist(t, false, boom)
+	f := &fakeSvc{status: service.StatusRunning}
+	p := removeRunner(f, 0, nil)
+	if err := (&Service{svc: f, label: testLabel, run: p}).Uninstall(); !errors.Is(err, boom) {
+		t.Errorf("err %v", err)
+	}
+	f.only(t, "Status")
+	wantRemove(t, p, 0)
 }
 
 func TestServiceRestartSelf(t *testing.T) {
@@ -252,4 +395,10 @@ func TestServiceRestartSelf(t *testing.T) {
 		t.Errorf("RestartExitCode %d", RestartExitCode)
 	}
 	f.only(t)
+}
+
+func TestPlistExists(t *testing.T) {
+	if exists, err := plistExists("com.example.remotecc.does-not-exist"); exists || err != nil {
+		t.Errorf("%v, %v", exists, err)
+	}
 }

@@ -1,10 +1,13 @@
 package darwin
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/kardianos/service"
 
@@ -37,8 +40,38 @@ var (
 	ErrServiceStatus = errors.New("darwin: the service manager reported an unknown status")
 )
 
+// launchctlPath is the launchctl that removes a job by its label, run
+// through ProcRunner (AD-3).
+const launchctlPath = "/bin/launchctl"
+
+// Timing of the removal of a job that outlived its plist.
+const (
+	// removeWait bounds the wait for launchd to drop the job after
+	// launchctl remove; removePoll is the time between two looks.
+	removeWait = 10 * time.Second
+	removePoll = 250 * time.Millisecond
+	// removeTimeout bounds launchctl remove itself.
+	removeTimeout = 30 * time.Second
+)
+
 // exit is os.Exit. Tests replace it.
 var exit = os.Exit
+
+// sleep is time.Sleep. Tests replace it.
+var sleep = time.Sleep
+
+// plistExists reports whether the plist of the LaunchDaemon label exists,
+// where kardianos/service writes it. Tests replace it.
+var plistExists = func(label string) (bool, error) {
+	_, err := os.Lstat("/Library/LaunchDaemons/" + label + ".plist")
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	}
+	return false, err
+}
 
 // newService is service.New. Tests replace it.
 var newService = service.New
@@ -52,23 +85,31 @@ var newService = service.New
 // but RestartSelf needs root. Status needs it too: for another user,
 // launchctl lists that user's own domain, so a running daemon reads as
 // stopped while the plist exists, and as not installed otherwise.
+//
+// Status reads running from launchctl list alone, without the plist: a job
+// that outlived its plist reads as running. Uninstall removes such a job by
+// its label with launchctl remove, run through ProcRunner.
 type Service struct {
-	svc service.Service
+	svc   service.Service
+	label string
+	run   port.ProcRunner
 }
 
 // NewService returns the Service that registers label to run executable
 // with the argument daemon, keeps it alive, starts it when it is loaded at
 // boot and has launchd write its standard output and error to logDir. The
-// caller takes the three from core/paths. It touches no file.
-func NewService(label, executable, logDir string) (*Service, error) {
-	if label == "" || !filepath.IsAbs(executable) || !filepath.IsAbs(logDir) {
+// caller takes the three from core/paths. run runs launchctl remove for
+// Uninstall; without it NewService fails with ErrServiceConfig. It touches
+// no file.
+func NewService(label, executable, logDir string, run port.ProcRunner) (*Service, error) {
+	if label == "" || !filepath.IsAbs(executable) || !filepath.IsAbs(logDir) || run == nil {
 		return nil, ErrServiceConfig
 	}
 	svc, err := newService(program{}, serviceConfig(label, executable, logDir))
 	if err != nil {
 		return nil, fmt.Errorf("darwin: create the service: %w", err)
 	}
-	return &Service{svc: svc}, nil
+	return &Service{svc: svc, label: label, run: run}, nil
 }
 
 // serviceConfig is the configuration of the LaunchDaemon.
@@ -101,32 +142,72 @@ func (s *Service) Install() error {
 	return nil
 }
 
-// errStillLoaded reports that launchd still runs the job after Uninstall.
+// errStillLoaded reports that launchd still runs the job after Uninstall,
+// even after launchctl remove.
 var errStillLoaded = errors.New("darwin: the service still runs after uninstall")
 
 // Uninstall stops the service and removes the plist. It returns nil when the
 // service is not installed, and the error when its status cannot be read:
 // the library ignores a failed unload and would remove the plist of a job
-// that stays loaded. It fails if the job still runs afterwards.
+// that stays loaded. A job that still runs afterwards, or that runs without
+// its plist (left so by an earlier Uninstall), is removed by its label with
+// launchctl remove; then Uninstall waits up to removeWait for launchd to
+// drop it, and fails with errStillLoaded when it does not.
 func (s *Service) Uninstall() error {
-	if _, err := s.svc.Status(); errors.Is(err, service.ErrNotInstalled) {
+	st, err := s.svc.Status()
+	switch {
+	case errors.Is(err, service.ErrNotInstalled):
 		return nil
-	} else if err != nil {
+	case err != nil:
 		return fmt.Errorf("darwin: read the service status: %w", err)
+	case st == service.StatusRunning:
+		exists, err := plistExists(s.label)
+		if err != nil {
+			return fmt.Errorf("darwin: look for the plist of the service: %w", err)
+		}
+		if !exists {
+			// The library would unload a plist that is not there and fail
+			// to remove it: only the label reaches the job.
+			return s.remove()
+		}
 	}
 	if err := s.svc.Uninstall(); err != nil {
 		return fmt.Errorf("darwin: uninstall the service: %w", err)
 	}
-	st, err := s.svc.Status()
+	st, err = s.svc.Status()
 	switch {
 	case errors.Is(err, service.ErrNotInstalled):
 		return nil
 	case err != nil:
 		return fmt.Errorf("darwin: read the service status after uninstall: %w", err)
 	case st == service.StatusRunning:
-		return errStillLoaded
+		return s.remove()
 	}
 	return nil
+}
+
+// remove runs launchctl remove <label> and waits up to removeWait until the
+// status is not installed. A launchctl that exits non-zero, as for a job
+// that went meanwhile, is judged by the status that follows.
+func (s *Service) remove() error {
+	ctx, cancel := context.WithTimeout(context.Background(), removeTimeout)
+	res, err := s.run.Run(ctx, port.Cmd{Path: launchctlPath, Args: []string{"remove", s.label}, Env: toolEnv})
+	cancel()
+	if err != nil {
+		return fmt.Errorf("darwin: run launchctl remove: %w", err)
+	}
+	for waited := time.Duration(0); ; waited += removePoll {
+		_, err := s.svc.Status()
+		switch {
+		case errors.Is(err, service.ErrNotInstalled):
+			return nil
+		case err != nil:
+			return fmt.Errorf("darwin: read the service status after launchctl remove: %w", err)
+		case waited >= removeWait:
+			return fmt.Errorf("%w (launchctl remove exited with %d, still there after %s)", errStillLoaded, res.ExitCode, removeWait)
+		}
+		sleep(removePoll)
+	}
 }
 
 // Start loads the plist, which starts the daemon.

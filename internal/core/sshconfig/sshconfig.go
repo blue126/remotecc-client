@@ -20,6 +20,11 @@ import (
 // or the wildcards of Include.
 var ErrPath = errors.New("sshconfig: the path holds characters ssh would expand or misread")
 
+// ErrBlockChanged reports a ~/.ssh/config that starts with the begin
+// marker of the managed block but not with the managed block itself: it was
+// edited, and what to remove is no longer known.
+var ErrBlockChanged = errors.New("sshconfig: the managed block at the top was changed")
+
 // ErrHostname reports a vm_hostname without the prefix of the workspace.
 var ErrHostname = errors.New("sshconfig: vm_hostname does not start with " + bundle.SSHAliasPrefix)
 
@@ -107,6 +112,21 @@ func Prepend(config, block []byte) ([]byte, bool) {
 	out := make([]byte, 0, len(block)+len(config))
 	out = append(out, block...)
 	return append(out, config...), true
+}
+
+// RemoveBlock returns config without block, the managed block, when config
+// starts with exactly those bytes, and true; every byte after it follows as
+// it is. When config starts with BlockBegin but not with block, it returns
+// ErrBlockChanged. Otherwise config does not start with a managed block: it
+// is returned as it is, with false.
+func RemoveBlock(config, block []byte) ([]byte, bool, error) {
+	switch {
+	case len(block) > 0 && bytes.HasPrefix(config, block):
+		return append([]byte(nil), config[len(block):]...), true, nil
+	case bytes.HasPrefix(config, []byte(BlockBegin)):
+		return config, false, ErrBlockChanged
+	}
+	return config, false, nil
 }
 
 // RemoveIncludeLine returns config without each line that is exactly

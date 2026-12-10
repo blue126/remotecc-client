@@ -23,6 +23,9 @@ const (
 	KindDir Kind = iota + 1
 	KindFile
 	KindSymlink
+	// KindSocket is a Unix socket, the control endpoint. Only
+	// UninstallEntries uses it.
+	KindSocket
 )
 
 func (k Kind) String() string {
@@ -33,8 +36,26 @@ func (k Kind) String() string {
 		return "regular file"
 	case KindSymlink:
 		return "symbolic link"
+	case KindSocket:
+		return "socket"
 	}
 	return "unknown"
+}
+
+// Is reports whether m, the mode of an entry as Lstat gives it, is of kind
+// k: a directory, a regular file, a symbolic link or a socket.
+func (k Kind) Is(m fs.FileMode) bool {
+	switch k {
+	case KindDir:
+		return m.IsDir()
+	case KindFile:
+		return m.IsRegular()
+	case KindSymlink:
+		return m&fs.ModeSymlink != 0
+	case KindSocket:
+		return m&fs.ModeSocket != 0
+	}
+	return false
 }
 
 // InstallEntry is one entry of the file table of the install directory
@@ -272,16 +293,7 @@ func (c checker) ancestors(dir string) (string, error) {
 // info.
 func (c checker) entry(e InstallEntry, info fs.FileInfo) error {
 	m := info.Mode()
-	var kind bool
-	switch e.Kind {
-	case KindDir:
-		kind = m.IsDir()
-	case KindFile:
-		kind = m.IsRegular()
-	case KindSymlink:
-		kind = m&fs.ModeSymlink != 0
-	}
-	if !kind {
+	if !e.Kind.Is(m) {
 		return unsafe(e.Path, "is not a "+e.Kind.String(), nil)
 	}
 	if err := c.rootOwned(e.Path); err != nil {

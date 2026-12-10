@@ -29,6 +29,7 @@ const secretMarker = "SECRET-MARKER-9f2d7c"
 func fixtureDeps() Deps {
 	d := newConnectDeps(fixtureStatus()).deps()
 	d.Install = fixtureInstall
+	d.Uninstall = fixtureUninstall
 	d.Env, d.Stdin, d.LookupEnv = fixtureEnter()
 	return d
 }
@@ -54,11 +55,12 @@ type fixture struct {
 // fixtures has one entry per subcommand in Commands(). A subcommand
 // without an entry fails the contract test.
 var fixtures = map[string]fixture{
-	"version": {want: codes.OK},
-	"daemon":  {want: codes.InternalError},
-	"status":  {want: codes.OK},
-	"verify":  {want: codes.ConnectionVerified},
-	"install": {want: codes.NeedsAdmin},
+	"version":   {want: codes.OK},
+	"daemon":    {want: codes.InternalError},
+	"status":    {want: codes.OK},
+	"verify":    {want: codes.ConnectionVerified},
+	"install":   {want: codes.NeedsAdmin},
+	"uninstall": {want: codes.NeedsAdmin},
 }
 
 // ---- minimal JSON Schema validator ----

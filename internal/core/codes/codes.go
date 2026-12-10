@@ -69,9 +69,10 @@ var categories = []Category{
 // Codes marked [ASSUMPTION] were added by the epic plan and are not named in
 // the PRD.
 const (
-	// OK means the command completed. Uninstall, check-update and
-	// apply-update report success with OK until their stories register
-	// dedicated codes.
+	// OK means the command completed. Uninstall reports success with OK
+	// for good, with the field stage "uninstalled" (Story 3.4 registers no
+	// code of its own); check-update and apply-update report success with
+	// OK until their stories register dedicated codes.
 	OK Code = "OK"
 	// Installed means install completed and the connection verified.
 	Installed Code = "INSTALLED"

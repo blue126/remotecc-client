@@ -91,7 +91,11 @@ func humanText(res Result, usageText string, verbose bool) string {
 		line(n)
 	}
 	b.WriteString(usageText)
-	line("Next step: " + e.CLI.NextStep)
+	next := e.CLI.NextStep
+	if res.NextStep != "" {
+		next = res.NextStep
+	}
+	line("Next step: " + next)
 	shown := res.Detail != "" && (verbose || res.Code == codes.InvalidArgument)
 	if shown {
 		line("Detail:")

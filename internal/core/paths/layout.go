@@ -393,3 +393,37 @@ func join(goos, base string, names ...string) string {
 	}
 	return path.Join(append([]string{base}, names...)...)
 }
+
+// employeeArchiveDirName is the directory below the parent of the employee
+// state directories where uninstall archives them.
+const employeeArchiveDirName = ".archive"
+
+// EmployeeArchiveDir returns where uninstall archives the employee state
+// directories: <home>/EmployeeWorkspace/remotecc/.archive. It returns
+// ErrRoots for a home that is not absolute.
+func EmployeeArchiveDir(home string) (string, error) { return employeeArchiveDir(runtime.GOOS, home) }
+
+func employeeArchiveDir(goos, home string) (string, error) {
+	if !isAbs(goos, home) {
+		return "", ErrRoots
+	}
+	return join(goos, clean(goos, home), workspaceDirName, appDirName, employeeArchiveDirName), nil
+}
+
+// EmployeeArchiveTarget returns where uninstall archives the employee state
+// directory of a device at t: <archive dir>/<deviceID>-<YYYYMMDD-HHMMSS>,
+// the time in UTC. It returns ErrRoots or ErrName.
+func EmployeeArchiveTarget(home, deviceID string, t time.Time) (string, error) {
+	return employeeArchiveTarget(runtime.GOOS, home, deviceID, t)
+}
+
+func employeeArchiveTarget(goos, home, deviceID string, t time.Time) (string, error) {
+	dir, err := employeeArchiveDir(goos, home)
+	if err != nil {
+		return "", err
+	}
+	if !component(deviceID) {
+		return "", ErrName
+	}
+	return join(goos, dir, deviceID+"-"+t.UTC().Format(legacyArchiveTime)), nil
+}

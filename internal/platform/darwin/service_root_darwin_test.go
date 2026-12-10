@@ -27,7 +27,6 @@ import (
 
 const (
 	rootServiceLabel = "com.github.blue126.remotecc.roottest"
-	launchctlPath    = "/bin/launchctl"
 	plutilPath       = "/usr/bin/plutil"
 	// respawnLimit is how long launchd may take to start the daemon again.
 	respawnLimit = 10 * time.Second
@@ -106,7 +105,7 @@ func TestRootService(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s, err := NewService(rootServiceLabel, stub, logDir)
+	s, err := NewService(rootServiceLabel, stub, logDir, NewProcRunner())
 	if err != nil {
 		t.Fatal(err)
 	}

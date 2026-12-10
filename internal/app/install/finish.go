@@ -296,15 +296,15 @@ type sshConfigFile struct {
 // with one link owned by the employee, neither of them a symbolic link nor
 // below one. It returns why the file may not be rewritten, or the error
 // that kept it from being read.
-func (p *plan) loadSSHConfig(cfg string, create bool) (sshConfigFile, string, error) {
+func (e *employeeFS) loadSSHConfig(cfg string, create bool) (sshConfigFile, string, error) {
 	none := sshConfigFile{perm: paths.EmployeeFileMode}
 	dir := path.Dir(cfg)
-	switch st, err := p.ufs.Inspect(dir); {
+	switch st, err := e.ufs.Inspect(dir); {
 	case errors.Is(err, fs.ErrNotExist):
 		if !create {
 			return none, "", nil
 		}
-		if err := p.ufs.MkdirAll(dir, paths.SSHDirMode); err != nil {
+		if err := e.ufs.MkdirAll(dir, paths.SSHDirMode); err != nil {
 			return none, "", err
 		}
 	case errors.Is(err, port.ErrSymlink):
@@ -314,7 +314,7 @@ func (p *plan) loadSSHConfig(cfg string, create bool) (sshConfigFile, string, er
 	case !st.Mode.IsDir():
 		return none, "is in " + dir + ", which is not a directory", nil
 	}
-	st, err := p.ufs.Inspect(cfg)
+	st, err := e.ufs.Inspect(cfg)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return none, "", nil
@@ -326,10 +326,10 @@ func (p *plan) loadSSHConfig(cfg string, create bool) (sshConfigFile, string, er
 		return none, "is not a regular file", nil
 	case st.Links != 1:
 		return none, fmt.Sprintf("has %d hard links", st.Links), nil
-	case st.UID != p.user.UID:
-		return none, fmt.Sprintf("is owned by uid %d, not by %s", st.UID, p.user.Name), nil
+	case st.UID != e.user.UID:
+		return none, fmt.Sprintf("is owned by uid %d, not by %s", st.UID, e.user.Name), nil
 	}
-	data, err := p.ufs.ReadFile(cfg)
+	data, err := e.ufs.ReadFile(cfg)
 	if err != nil {
 		return none, "", err
 	}
