@@ -95,6 +95,33 @@ func TestInstallCommand(t *testing.T) {
 	}
 }
 
+// R4: a person sees the next step install gives when it could not clean
+// up after another device, in place of the registry's; scripts keep the
+// registry's text on stderr.
+func TestInstallNextStep(t *testing.T) {
+	const next = "The tunnel is installed and verified, but /Users/alice/EmployeeWorkspace/remotecc/laptop, the employee state directory of device laptop used on this Mac before, was not archived: /Users/alice/EmployeeWorkspace/remotecc/laptop/sub is not a plain file. Fix that, then run the install again."
+	answer := install.Result{Code: codes.StatePathUnsafe, NextStep: next, Fields: map[string]any{"registered_user": "alice"},
+		Detail: "other device laptop: not archived"}
+	deps := Deps{StdoutIsTerminal: true, Install: func(install.Request) install.Result { return answer }}
+	stdout, _, _ := runCLI(Commands(), deps, "install")
+	e, _ := codes.Lookup(codes.StatePathUnsafe)
+	if !strings.Contains(stdout, "Next step: "+next+"\n") || strings.Contains(stdout, e.CLI.NextStep) {
+		t.Errorf("stdout %q", stdout)
+	}
+
+	deps.StdoutIsTerminal = false
+	stdout, stderr, exit := runCLI(Commands(), deps, "install")
+	assertContract(t, loadSchema(t), stdout, stderr, exit, codes.StatePathUnsafe)
+
+	// Without it, the registry's next step.
+	answer.NextStep = ""
+	deps.StdoutIsTerminal = true
+	stdout, _, _ = runCLI(Commands(), deps, "install")
+	if !strings.Contains(stdout, "Next step: "+e.CLI.NextStep) {
+		t.Errorf("stdout %q", stdout)
+	}
+}
+
 // R2: NEEDS_ADMIN gives the command to copy, with the arguments as typed,
 // on stdout and on stderr.
 func TestInstallNeedsAdmin(t *testing.T) {

@@ -1,5 +1,7 @@
 package bundle
 
+import "regexp"
+
 // Constraint adds to one struct field what its Go type cannot express. The
 // JSON name, type, optionality and nesting come from the type itself.
 type Constraint struct {
@@ -33,7 +35,18 @@ const (
 	key32Base64 = `^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$`
 	semverIdent = `(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)`
 	semverNum   = `(?:0|[1-9][0-9]*)`
+	// deviceIDForm is the form of a device ID, without anchors.
+	deviceIDForm = `[a-z][a-z0-9-]{0,27}`
+	// deviceIDPattern is the pattern of device_id: in the manifest, in a
+	// legacy manifest, and wherever a device ID is read back.
+	deviceIDPattern = `^` + deviceIDForm + `$`
 )
+
+var deviceIDRegexp = regexp.MustCompile(deviceIDPattern)
+
+// ValidDeviceID reports whether id has the form of device_id, the device
+// identifier of a manifest.
+func ValidDeviceID(id string) bool { return deviceIDRegexp.MatchString(id) }
 
 // Constraints returns the constraint table: exactly one entry for every
 // field of ManifestV3, Endpoint and FilesSHA256.
@@ -48,13 +61,13 @@ func Constraints() []Constraint {
 			Description: "Version of the issuing tool, SemVer 2.0.0, without a v prefix."},
 		{Object: root, Field: "profile", Const: "oci-hub",
 			Description: "Workspace type."},
-		{Object: root, Field: "device_id", Pattern: `^[a-z][a-z0-9-]{0,27}$`,
+		{Object: root, Field: "device_id", Pattern: deviceIDPattern,
 			Description: "Device identifier."},
 		{Object: root, Field: "vm_hostname", Pattern: `^oci-hub-[a-z][a-z0-9-]{0,19}$`,
 			Description: "Host name of the workspace VM."},
 		{Object: root, Field: "ssh_user", Const: "employee",
 			Description: "Login user of the workspace."},
-		{Object: root, Field: "ssh_alias", Pattern: `^` + SSHAliasPrefix + `[a-z][a-z0-9-]{0,27}$`,
+		{Object: root, Field: "ssh_alias", Pattern: `^` + SSHAliasPrefix + deviceIDForm + `$`,
 			Description: "ssh alias: oci-hub- followed by device_id."},
 		{Object: root, Field: "ssh_gateway", Pattern: `^` + ipv4 + `$`,
 			Description: "IPv4 address of the workspace; the tunnel routes to this one address only."},

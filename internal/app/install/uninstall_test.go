@@ -195,13 +195,21 @@ func (e *testEnv) archiveTarget(device string) string {
 }
 
 // wantStateDirArchived checks that the employee state directory of device
-// is at its archive target, 0700 and alice's, without client-key.
+// is at its archive target, 0700 and alice's, without client-key, and that
+// the field archive names it.
 func (e *testEnv) wantStateDirArchived(res Result, device string) {
 	e.t.Helper()
-	target := e.archiveTarget(device)
-	if res.Fields["archive"] != target {
+	if target := e.archiveTarget(device); res.Fields["archive"] != target {
 		e.t.Errorf("archive %v, want %s", res.Fields["archive"], target)
 	}
+	e.wantDirArchived(device)
+}
+
+// wantDirArchived is wantStateDirArchived without the field archive, which
+// names the directory of the current device only.
+func (e *testEnv) wantDirArchived(device string) {
+	e.t.Helper()
+	target := e.archiveTarget(device)
 	if _, err := e.home.Inspect(home + "/EmployeeWorkspace/remotecc/" + device); !errors.Is(err, fs.ErrNotExist) {
 		e.t.Errorf("employee state directory still there: %v", err)
 	}

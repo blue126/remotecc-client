@@ -12,7 +12,6 @@ import (
 	"github.com/blue126/remotecc-client/internal/core/bundle"
 	"github.com/blue126/remotecc-client/internal/core/codes"
 	"github.com/blue126/remotecc-client/internal/core/paths"
-	"github.com/blue126/remotecc-client/internal/core/sshconfig"
 	"github.com/blue126/remotecc-client/internal/core/state"
 	"github.com/blue126/remotecc-client/internal/port"
 )
@@ -33,7 +32,8 @@ type uninstallFacts struct {
 	noEmployee string
 	user       port.User
 	// stateDir is the employee state directory state.json records; the
-	// managed block includes its ssh_config.
+	// managed block of the device includes its ssh_config, or that of the
+	// device's own employee state directory.
 	stateDir string
 	deviceID string
 	// tunnel is the tunnel name of the device.
@@ -62,10 +62,12 @@ type uninstallFacts struct {
 //  5. As the registered employee it looks, without changing anything, at
 //     the legacy state of the device (see findLegacy): the result tells
 //     what became of the legacy tunnel and how to connect again. Then it
-//     removes the managed block from the top of ~/.ssh/config, and archives
-//     the employee state directory without its private keys. Every call of
-//     UserFS happens here, before anything in versions/ is removed: the
-//     child of UserFS runs the program file in versions/.
+//     archives the employee state directory without its private keys, and
+//     those of the other devices that managed blocks in ~/.ssh/config
+//     name, and removes the blocks of remotecc from ~/.ssh/config (see
+//     removeEmployeeFiles). Every call of UserFS happens here, before
+//     anything in versions/ is removed: the child of UserFS runs the
+//     program file in versions/.
 //  6. It removes the entries of paths.UninstallEntries, in their order;
 //     state.json and device.json only once the employee side is done or
 //     there is none and the temporary configurations are gone, so that
@@ -244,7 +246,9 @@ func removeInstallation(deps Deps, f *uninstallFacts) Result {
 			code = c
 		}
 		employeeDone = false
-		lines = append(lines, line)
+		if line != "" {
+			lines = append(lines, line)
+		}
 	}
 	var advice *LegacyAdvice
 	if f.noEmployee != "" {
@@ -263,16 +267,10 @@ func removeInstallation(deps Deps, f *uninstallFacts) Result {
 			advice = &found.advice
 			lines = append(lines, "legacy tunnel: "+found.found+"; next step: "+found.advice.NextStep)
 		}
-		if c, line := e.removeManagedBlock(f.stateDir); c != "" {
-			failed(c, line)
-		} else {
-			lines = append(lines, line)
-		}
-		c, line, target := e.archiveStateDir(f, deps.Clock.Now())
+		c, removed, target := e.removeEmployeeFiles(f, deps.Clock.Now())
+		lines = append(lines, removed...)
 		if c != "" {
-			failed(c, line)
-		} else {
-			lines = append(lines, line)
+			failed(c, "")
 		}
 		if target != "" {
 			fields["archive"] = target
@@ -544,114 +542,150 @@ func matchContent(contents []paths.UninstallContent, name string, m fs.FileMode)
 	return paths.UninstallContent{}, false
 }
 
-// removeManagedBlock removes the managed block that includes the ssh_config
-// of the employee state directory stateDir from the top of ~/.ssh/config:
-// the file must start with exactly its bytes, which go; every other byte
-// stays. With no file, or no begin marker at its top, nothing is written.
-// It returns "" and what it did, or SSH_CONFIG_UNSAFE (nothing written) or
-// SSH_CONFIG_WRITE_FAILED (the file is as it was) and why.
-func (e *employeeFS) removeManagedBlock(stateDir string) (codes.Code, string) {
-	const step = "~/.ssh/config: "
-	cfg, err := paths.SSHConfig(e.user.Home)
-	if err != nil {
-		return codes.SSHConfigUnsafe, step + err.Error()
+// removeEmployeeFiles removes, as the employee, what remotecc keeps of her
+// (R4): it archives the employee state directory of f (see
+// archiveStateDir), then those of the other devices whose managed blocks
+// ~/.ssh/config holds (see archiveOthers), and last rewrites ~/.ssh/config
+// once, without every block of the current device, wherever it is, and
+// without the blocks of the other devices whose directory was archived or
+// was not there. A block of the current device includes the ssh_config of
+// the employee state directory that state.json records, or that of the
+// device's own employee state directory.
+//
+// A ~/.ssh/config that cannot be read, or a block whose shape or Include
+// is not known, leaves the file as it is and the other devices untouched;
+// the directory of the current device is archived all the same. It returns
+// "" or the code of the first failure, the codes of ~/.ssh/config before
+// those of the directories, the lines of the detail and where the
+// directory of the current device was archived, or "".
+func (e *employeeFS) removeEmployeeFiles(f *uninstallFacts, now time.Time) (codes.Code, []string, string) {
+	var current []string
+	if files, err := paths.EmployeeFiles(f.stateDir); err == nil {
+		current = append(current, files.SSHConfig)
 	}
-	unsafe := func(why string) (codes.Code, string) {
-		return codes.SSHConfigUnsafe, step + cfg + " " + why + "; it was not changed: remove the managed block of remotecc at its top yourself"
+	if dir, err := paths.EmployeeStateDir(e.user.Home, f.deviceID); err == nil {
+		if files, err := paths.EmployeeFiles(dir); err == nil {
+			current = append(current, files.SSHConfig)
+		}
 	}
-	files, err := paths.EmployeeFiles(stateDir)
-	if err != nil {
-		return unsafe("cannot be matched against the managed block of " + stateDir + ": " + err.Error())
+	blocks, sshCode, sshWhy := e.readBlocks(current)
+	dirCode, line, target := e.archiveStateDir(f, now)
+	lines := []string{line}
+	if blocks != nil {
+		others := e.archiveOthers(blocks, now)
+		lines = append(lines, others.lines...)
+		if dirCode == "" {
+			dirCode = others.code
+		}
+		sshCode, sshWhy = e.removeBlocks(blocks, f.deviceID, func(i int) bool {
+			id := blocks.devices[i]
+			return id == "" || others.gone[id]
+		})
 	}
-	block, err := sshconfig.Block(files.SSHConfig)
-	if err != nil {
-		return unsafe("cannot be matched against the managed block that includes " + files.SSHConfig + ": " + err.Error())
+	if sshWhy != "" {
+		lines = append(lines, sshConfigStep+sshWhy)
 	}
-	f, why, err := e.loadSSHConfig(cfg, false)
-	switch {
-	case why != "":
-		return unsafe(why)
-	case err != nil:
-		return codes.SSHConfigWriteFailed, step + "cannot read " + cfg + ", which is unchanged: " + err.Error()
-	case !f.exists:
-		return "", step + "there is no " + cfg
+	if sshCode != "" {
+		return sshCode, lines, target
 	}
-	out, found, err := sshconfig.RemoveBlock(f.data, block)
-	clear(f.data)
-	switch {
-	case err != nil:
-		return unsafe("starts with the begin marker of the managed block, but the block was edited")
-	case !found:
-		return "", step + cfg + " has no managed block of remotecc at its top"
-	}
-	if err := e.ufs.WriteFileAtomic(cfg, out, f.perm); err != nil {
-		return codes.SSHConfigWriteFailed, step + "cannot update " + cfg + ", which is unchanged: " + err.Error()
-	}
-	return "", step + "the managed block was removed from " + cfg
+	return dirCode, lines, target
 }
 
 // archiveStateDir moves the employee state directory of f to
-// paths.EmployeeArchiveTarget at now, without its private keys (see
-// keyFiles), as the employee. The directory must be the one of the device
-// below the home directory, a directory of the employee with mode 0700
-// holding only plain files; the archive directory, when it exists, a
-// directory of the employee with mode 0700; and the target must not exist.
-// Everything is checked before anything changes: otherwise the directory
-// stays as it is (STATE_PATH_UNSAFE). With no directory there is nothing to
-// do. It returns "" with what it did and the target, or the code and why.
+// paths.EmployeeArchiveTarget at now, without its private keys, as the
+// employee (see checkArchive and archiveChecked). A directory that is not
+// the one of the device below the home directory stays as it is
+// (STATE_PATH_UNSAFE). With no directory there is nothing to do. It returns
+// "" with what it did and the target, or the code and why.
 func (e *employeeFS) archiveStateDir(f *uninstallFacts, now time.Time) (codes.Code, string, string) {
 	const step = "employee state directory: "
 	dir := f.stateDir
-	fail := func(s *archiveStep) (codes.Code, string, string) {
-		return s.code, step + dir + " was not archived: " + s.why, ""
-	}
 	if f.stateDirUnsafe != "" {
 		return codes.StatePathUnsafe, step + "not touched: " + f.stateDirUnsafe, ""
 	}
+	a, s := e.checkArchive(dir, f.deviceID, now)
+	if s == nil && a != nil {
+		s = e.archiveChecked(a)
+	}
+	switch {
+	case s != nil:
+		return s.code, step + dir + " was not archived: " + s.why, ""
+	case a == nil:
+		return "", step + "there is no " + dir, ""
+	}
+	return "", step + dir + " was archived to " + a.target + " without its private keys", a.target
+}
+
+// stateArchive is an employee state directory that checkArchive found ready
+// to be archived.
+type stateArchive struct {
+	dir string
+	// archive is the archive directory, which is made when it is not there
+	// (haveArchive), and target the name dir takes in it.
+	archive, target string
+	haveArchive     bool
+	// keys are the files of dir that hold a private key (see keyFiles).
+	keys []string
+}
+
+// checkArchive checks, as the employee and without changing anything, that
+// the employee state directory dir of the device deviceID can be archived
+// at now, to paths.EmployeeArchiveTarget: dir must be a directory of the
+// employee with mode 0700 holding only plain files (see keyFiles); the
+// archive directory, when it exists, a directory of the employee with mode
+// 0700; and the target must not exist. Otherwise it returns the step that
+// failed (STATE_PATH_UNSAFE, or INTERNAL_ERROR for what cannot be read). It
+// returns neither when there is no dir. install and uninstall check this
+// way before they archive the directory of any device.
+func (e *employeeFS) checkArchive(dir, deviceID string, now time.Time) (*stateArchive, *archiveStep) {
 	st, exists, s := e.inspectOwned(dir, true)
 	switch {
 	case s != nil:
-		return fail(s)
+		return nil, s
 	case !exists:
-		return "", step + "there is no " + dir, ""
+		return nil, nil
 	case st.Mode.Perm() != paths.EmployeeStateDirMode:
-		return fail(unsafeStep(fmt.Sprintf("%s has the mode %v, not %v", dir, st.Mode.Perm(), paths.EmployeeStateDirMode)))
+		return nil, unsafeStep(fmt.Sprintf("%s has the mode %v, not %v", dir, st.Mode.Perm(), paths.EmployeeStateDirMode))
 	}
 	archive, err := paths.EmployeeArchiveDir(e.user.Home)
 	if err != nil {
-		return fail(internalStep(err.Error()))
+		return nil, internalStep(err.Error())
 	}
 	archSt, haveArchive, s := e.inspectOwned(archive, true)
 	switch {
 	case s != nil:
-		return fail(s)
+		return nil, s
 	case haveArchive && archSt.Mode.Perm() != paths.EmployeeStateDirMode:
-		return fail(unsafeStep(fmt.Sprintf("%s has the mode %v, not %v", archive, archSt.Mode.Perm(), paths.EmployeeStateDirMode)))
+		return nil, unsafeStep(fmt.Sprintf("%s has the mode %v, not %v", archive, archSt.Mode.Perm(), paths.EmployeeStateDirMode))
 	}
-	target, err := paths.EmployeeArchiveTarget(e.user.Home, f.deviceID, now)
+	target, err := paths.EmployeeArchiveTarget(e.user.Home, deviceID, now)
 	if err != nil {
-		return fail(internalStep(err.Error()))
+		return nil, internalStep(err.Error())
 	}
 	switch _, err := e.ufs.Inspect(target); {
 	case err == nil:
-		return fail(unsafeStep(target + " exists already and is not overwritten"))
+		return nil, unsafeStep(target + " exists already and is not overwritten")
 	case !errors.Is(err, fs.ErrNotExist):
-		return fail(e.pathStep("describe", target, err))
+		return nil, e.pathStep("describe", target, err)
 	}
-	keys, s := e.keyFiles(dir, f.tunnel)
+	keys, s := e.keyFiles(dir, bundle.TunnelName(deviceID))
 	if s != nil {
-		return fail(s)
+		return nil, s
 	}
-	// The archive directory is made and checked before a key goes, so that
-	// a failure there leaves the directory as it was.
-	if s := e.ensureArchive(archive, haveArchive); s != nil {
-		return fail(s)
+	return &stateArchive{dir: dir, archive: archive, target: target, haveArchive: haveArchive, keys: keys}, nil
+}
+
+// archiveChecked archives a, which checkArchive found ready: it makes and
+// checks the archive directory first, so that a failure there leaves the
+// directory as it was, then removes the private keys and moves the
+// directory. A target that came to exist meanwhile is not overwritten
+// (INTERNAL_ERROR).
+func (e *employeeFS) archiveChecked(a *stateArchive) *archiveStep {
+	if s := e.ensureArchive(a.archive, a.haveArchive); s != nil {
+		return s
 	}
-	if s := e.removeFiles(keys); s != nil {
-		return fail(s)
+	if s := e.removeFiles(a.keys); s != nil {
+		return s
 	}
-	if s := e.rename(dir, target); s != nil {
-		return fail(s)
-	}
-	return "", step + dir + " was archived to " + target + " without its private keys", target
+	return e.rename(a.dir, a.target)
 }

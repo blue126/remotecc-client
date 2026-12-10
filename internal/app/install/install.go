@@ -49,6 +49,11 @@ type Result struct {
 	// LogPath is the install.log this run was recorded in, or "" when it
 	// was not recorded.
 	LogPath string
+	// NextStep, when set, replaces the next step of the result code for a
+	// person. Only install sets it, when what other devices left on this
+	// Mac could not be cleaned up (see cleanOtherDevices): it says which
+	// device, what is wrong, and to run install again once that is fixed.
+	NextStep string
 	// Legacy, set by uninstall when the device has legacy state, is what a
 	// person is told of the legacy tunnel; the field legacy_tunnel names
 	// the case for scripts, and the detail says both too.

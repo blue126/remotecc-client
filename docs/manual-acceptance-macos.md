@@ -181,6 +181,24 @@ sudo ls -la "$ROOT" > "$E/root-before"
 | 回滚后卸载（3.5，需旧隧道） | 在 3.2 的 Mac 上做完“新隧道起不来时恢复旧隧道”一项（`INSTALL_ROLLED_BACK`，旧隧道已恢复）后，存 3.2 的快照与 `pgrep -fl wireguard-go`，运行 `sudo bin/remotecc uninstall --json`；终端输出（不加 `--json`）在另一次同样的回滚后再卸载一次时核对 | `OK`，JSON 含 `"stage":"uninstalled"`、`"legacy_tunnel":"running"` 与 `"archive"`；终端里有 `Legacy tunnel: still running; uninstall left it as it was.` 与 `Next step: The legacy tunnel still runs; you can keep connecting the old way.`；`/var/run/wireguard/<tunnel>.name` 仍在，旧隧道的 wireguard-go 的 pid 与卸载前相同（没有被停过再起），`ssh <alias>` 仍进入工作区；`<old>` 的 `ls -laR` 与 `shasum` 与卸载前相同，`ls -laR ~/EmployeeWorkspace/devices` 不变；`cmp ~/.ssh/config "$E/ssh_config"` 无差异（回滚前没写托管段，旧 Include 仍在）；`~/EmployeeWorkspace/remotecc/<id>` 已归档，归档里没有 `client-key`；`sudo ls -d /private/tmp/remotecc-legacy-*` 找不到；`sudo ls -la "$ROOT"` 只剩 `antirollback.json`、`install.lock`、`daemon.lock` |
 | 卸载后装旧设备包或旧版本（可选） | 有比当前更早签发的同一设备包时运行 install；或用版本低于 `antirollback.json` 中 `highest_release` 的正式构建运行 install（记录为空时跳过） | 分别 `BUNDLE_SUPERSEDED`、`INSTALL_DOWNGRADE_REJECTED`，安装目录与员工文件不变；用当前设备包重装得 `INSTALLED`，`antirollback.json` 中记录不减少 |
 
+## 一（再续）、同一台 Mac 上旧设备 ID 的清理（3.6）
+
+同一台测试 Mac，不需要旧隧道。要同一员工的两个测试设备包，设备 ID 不同、都受客户端信任（下称设备 A、B，`<a>`、`<b>` 为设备 ID，`<alias-b>` 为 B 的别名）。`<dirs>` 是 `~/EmployeeWorkspace/remotecc`，`<arch>` 是 `<dirs>/.archive`，`$E` 同 3.4。先按第一（续）节装好 A（`sudo bin/remotecc install --allow-dev-build <A 的设备包>`），`remotecc verify` 得 `CONNECTION_VERIFIED`，再存快照：
+
+```sh
+tail -n +4 ~/.ssh/config > "$E/ssh-orig"       # A 装之前的 ~/.ssh/config
+shasum <dirs>/<a>/known_hosts <dirs>/<a>/ssh_config | sed 's|  .*/|  |' > "$E/a-shasum"
+```
+
+下表各项按顺序在同一台 Mac 上做，前一项的结果是后一项的起点。
+
+| 项 | 做法 | 核对 |
+| --- | --- | --- |
+| 换装设备 B | `sudo bin/remotecc install --allow-dev-build --verbose <B 的设备包>`（不加 `--json`） | `INSTALLED`；`head -n 3 ~/.ssh/config` 是 B 的托管段（`Include "<dirs>/<b>/ssh_config"`），`grep -c 'BEGIN remotecc' ~/.ssh/config` 为 1，`tail -n +4 ~/.ssh/config \| cmp - "$E/ssh-orig"` 无差异；`<dirs>/<a>` 已不在；`ls -la <arch>` 有 `<a>-<YYYYMMDD-HHMMSS>`（UTC），`drwx------`、属员工，其中只有 `known_hosts`、`ssh_config`，没有 `client-key`（`(cd <arch>/<a>-* && shasum known_hosts ssh_config) \| cmp - "$E/a-shasum"` 无差异）；Detail 有 `other device <a>: <dirs>/<a> was archived to <arch>/<a>-…` 与 `~/.ssh/config: the managed block was removed from … (device <a>)`，`install.log` 有同样两行；`ssh <alias-b>` 进入工作区 |
+| 再次运行 | 同一命令再运行一次 | `INSTALLED`；`~/.ssh/config` 与上一项结束时 `cmp` 无差异，`ls -la <arch>` 不变；Detail 没有 `other device` |
+| 目录不安全时不动 | `mkdir <dirs>/<b>/sub; ls -laR <dirs>/<b> > "$E/b-ls"`，再装回 A：`sudo bin/remotecc install --allow-dev-build <A 的设备包>`（此时 B 是其他设备） | `STATE_PATH_UNSAFE`；终端里 `Next step: The tunnel is installed and verified, but <dirs>/<b>, the employee state directory of device <b> used on this Mac before, was not archived: <dirs>/<b>/sub is not a plain file. Fix that, then run the install again.`，不是注册表的下一步；`ls -laR <dirs>/<b> \| cmp - "$E/b-ls"` 无差异；`~/.ssh/config` 前三行是 A 的托管段，其后是 B 的托管段，再后与 `$E/ssh-orig` 相同；`ssh <A 的别名>` 进入工作区。之后 `rmdir <dirs>/<b>/sub`，不再运行 install，直接做下一项（两台设备的目录与托管段都在） |
+| 卸载两台设备 | 用编辑器把 `~/.ssh/config` 里 B 的托管段三行原样移到文件最前（当前设备 A 的托管段不再在开头），再 `sudo bin/remotecc uninstall --json 2> "$E/uninstall-err"` | `OK`，JSON 的 `"archive"` 是 `<arch>/<a>-…`；`$E/uninstall-err` 有 `other device <b>: <dirs>/<b> was archived to <arch>/<b>-…` 与 `~/.ssh/config: the 2 managed blocks were removed from … (devices <b>, <a>)`，没有 `SSH_CONFIG_UNSAFE`；`cmp ~/.ssh/config "$E/ssh-orig"` 无差异；`ls -a <dirs>` 只剩 `.archive`（与员工自己放的文件）；`ls -la <arch>` 有三个归档（`<a>` 两个、`<b>` 一个），都是 `drwx------`、属员工，`find <arch> -name client-key` 没有输出，`grep -rl 'PRIVATE KEY-----' <arch>` 没有输出；`sudo ls -la "$ROOT"` 只剩 `antirollback.json`、`install.lock`、`daemon.lock` |
+
 ## 二、安装后的守护进程
 
 以下各项要求守护进程已由安装注册并运行（Story 1.13 的 `sudo remotecc install --allow-dev-build <测试设备包>`）；安装角色完成前只能做第一节。
@@ -277,6 +295,7 @@ ifconfig <新 utun>
 | 一（再续）、迁移安装与失败回滚（3.2） |  |  |  | 未做：同上 |  |
 | 一（再续）、归档旧状态与 Include 清理（3.3） |  |  |  | 未做：同上，与 3.2 的迁移成功一项一起做 |  |
 | 一（再续）、卸载（3.4） |  |  |  | 未做：除“回滚后卸载”外不需要旧隧道，可先在负责人的 Mac 上做；“回滚后卸载”与 3.2 一起在老员工 Mac 上做 |  |
+| 一（再续）、同一台 Mac 上旧设备 ID 的清理（3.6） |  |  |  | 未做：不需要旧隧道，要同一员工的两个测试设备包，可在负责人的 Mac 上与 3.4 一起做 |  |
 | 二、1 被杀后重新可连 | 2026-12-07 | 27.2.1 | 6a28797 | 通过：0.284 s，新 pid，无 `ALREADY_RUNNING`、无 `.stage-*` 残留 | 负责人开发机 `.realmac-evidence/`（不入库） daemon-checks-* |
 | 二、2 登录前握手 | 2026-12-08 |  |  | 不要求，未做（负责人 2026-12-08 决定：员工总是登录后才用 remotecc，登录后很快连上即可） |  |
 | 二、3 lsof | 2026-12-07 | 27.2.1 | 6a28797 | 通过：只有 UDP，无 TCP、无 LISTEN；本地只有控制端点（lsof 显示其绑定时的 `run/.stage-…/remotecc.sock` 路径，`run/` 下无残留） | 负责人开发机 `.realmac-evidence/`（不入库） daemon-checks-* |

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"regexp"
 )
 
 // ErrLegacyManifest reports a legacy manifest.json that cannot be used to
@@ -30,8 +29,6 @@ type LegacyManifest struct {
 	// standard base64.
 	PeerPublicKey string
 }
-
-var legacyDeviceID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,27}$`)
 
 // legacyManifestJSON holds the fields of a v2 manifest that are read.
 type legacyManifestJSON struct {
@@ -59,7 +56,7 @@ func ParseLegacyManifest(raw []byte) (LegacyManifest, error) {
 	switch {
 	case j.DeviceID == nil:
 		return bad("device_id", "missing")
-	case !legacyDeviceID.MatchString(*j.DeviceID):
+	case !ValidDeviceID(*j.DeviceID):
 		return bad("device_id", "not a device ID")
 	}
 	m.DeviceID = *j.DeviceID

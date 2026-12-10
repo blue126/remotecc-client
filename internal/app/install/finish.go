@@ -64,6 +64,11 @@ const LoginItemsReminder = "Do not turn remotecc off under System Settings > Gen
 //  5. Once verify passed and the managed block is in place, it archives
 //     the legacy state directory of the bootstrap script, if there is one
 //     (see archiveLegacy). A failure here is the result, not INSTALLED.
+//  6. Then it archives the employee state directories of the other devices
+//     installed on this Mac before, which their managed blocks in
+//     ~/.ssh/config name, and removes those blocks and any other block of
+//     this device below the one at the top (see cleanOtherDevices). A
+//     failure here is the result too, with its own next step.
 //
 // When prepare took a legacy tunnel down, a failure of step 1 or 2 rolls
 // back instead (see rollback), on a reinstall too; a failed verify keeps the
@@ -142,8 +147,17 @@ func finish(deps Deps, p *plan, prior port.ServiceStatus) Result {
 	if code, d := p.archiveLegacy(deps, files.SSHConfig); code != "" {
 		return *p.fail(code, d)
 	}
+	code, lines, next := p.cleanOtherDevices(deps, files.SSHConfig)
+	for _, l := range lines {
+		p.log.add("%s", l)
+	}
+	if code != "" {
+		res := p.fail(code, joinLines(append([]string{"the tunnel is installed and passed remotecc verify, but cleaning up after the other devices of this Mac was not completed; run install again to retry"}, lines...)...))
+		res.NextStep = next
+		return *res
+	}
 	return Result{Code: codes.Installed, Fields: p.fields,
-		Notes: p.notes(LoginItemsReminder), Detail: p.detail("")}
+		Notes: p.notes(LoginItemsReminder), Detail: p.detail(joinLines(lines...))}
 }
 
 // legacyStatePresent reports whether the legacy state directory of the

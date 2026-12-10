@@ -122,6 +122,7 @@ var bundleAPI = []string{
 	`func ParseLegacyConf(raw []byte) (LegacyConf, error)`,
 	`func ParseLegacyManifest(raw []byte) (LegacyManifest, error)`,
 	`func TunnelName(deviceID string) string`,
+	`func ValidDeviceID(id string) bool`,
 	`func ValidEndpointName(name string) bool`,
 	`method (e *Error) Error() string`,
 	`method (l Layer) String() string`,

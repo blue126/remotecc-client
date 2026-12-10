@@ -22,7 +22,7 @@ func runInstall(deps Deps, args []string) Result {
 	}
 	res := deps.Install(req)
 	return Result{Code: res.Code, Fields: res.Fields, Detail: res.Detail, Notes: res.Notes,
-		LogPath: res.LogPath, Lines: installLines(res.Code, res.Fields),
+		LogPath: res.LogPath, Lines: installLines(res.Code, res.Fields), NextStep: res.NextStep,
 		// The sudo command in the lines is all the detail says.
 		DetailInLines: res.Code == codes.NeedsAdmin}
 }

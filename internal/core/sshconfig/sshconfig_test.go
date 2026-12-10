@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -130,41 +131,123 @@ func TestRemoveIncludeLine(t *testing.T) {
 	}
 }
 
-func TestRemoveBlock(t *testing.T) {
-	block, err := Block("/Users/alice/EmployeeWorkspace/remotecc/demo/ssh_config")
-	if err != nil {
-		t.Fatal(err)
+// R4: Blocks finds every managed block of three whole lines, with LF,
+// CRLF or no final line end, wherever it is; RemoveBlocks takes out those
+// asked for and leaves every other byte.
+func TestBlocks(t *testing.T) {
+	const demo = "/Users/alice/EmployeeWorkspace/remotecc/demo/ssh_config"
+	const other = "/Users/alice/EmployeeWorkspace/remotecc/other/ssh_config"
+	block := func(p string) string {
+		b, err := Block(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
 	}
-	b := string(block)
-	other, err := Block("/Users/alice/EmployeeWorkspace/remotecc/other/ssh_config")
-	if err != nil {
-		t.Fatal(err)
-	}
+	crlf := func(s string) string { return strings.ReplaceAll(s, "\n", "\r\n") }
+	b, o := block(demo), block(other)
 	for name, tc := range map[string]struct {
-		in, want string
-		found    bool
-		err      error
+		in string
+		// want are the paths of the blocks found, and keep what is left
+		// once they are all removed.
+		want []string
+		keep string
 	}{
-		"block and rest": {b + "Host a\r\n  User x \n", "Host a\r\n  User x \n", true, nil},
-		"block only":     {b, "", true, nil},
-		"block twice":    {b + b, b, true, nil},
-		"no block":       {"Host a\n" + b, "Host a\n" + b, false, nil},
-		"empty":          {"", "", false, nil},
-		"other block":    {string(other) + "Host a\n", string(other) + "Host a\n", false, ErrBlockChanged},
-		"edited block":   {BlockBegin + "\nInclude \"/x\"\nHost a\n" + BlockEnd + "\n", BlockBegin + "\nInclude \"/x\"\nHost a\n" + BlockEnd + "\n", false, ErrBlockChanged},
-		"marker cut":     {strings.TrimSuffix(b, "\n"), strings.TrimSuffix(b, "\n"), false, ErrBlockChanged},
-		"indented":       {" " + b, " " + b, false, nil},
+		"empty":             {"", nil, ""},
+		"none":              {"Host a\n  User x\n", nil, "Host a\n  User x\n"},
+		"one at the top":    {b + "Host a\r\n  User x \n", []string{demo}, "Host a\r\n  User x \n"},
+		"in the middle":     {"Host a\n" + o + "Host b\n", []string{other}, "Host a\nHost b\n"},
+		"three":             {b + "Host a\n" + o + b, []string{demo, other, demo}, "Host a\n"},
+		"next to each":      {o + b + o, []string{other, demo, other}, ""},
+		"CRLF":              {crlf(b + "Host a\n" + o), []string{demo, other}, "Host a\r\n"},
+		"mixed line ends":   {BlockBegin + "\r\nInclude \"" + demo + "\"\n" + BlockEnd + "\r\nHost a", []string{demo}, "Host a"},
+		"last without LF":   {"Host a\n" + strings.TrimSuffix(b, "\n"), []string{demo}, "Host a\n"},
+		"last without CRLF": {"Host a\r\n" + strings.TrimSuffix(crlf(b), "\r\n"), []string{demo}, "Host a\r\n"},
+		"indented marker":   {" " + BlockBegin + "\nHost a\n", nil, " " + BlockBegin + "\nHost a\n"},
+		"marker in a line":  {"# " + BlockBegin + "\n", nil, "# " + BlockBegin + "\n"},
+		"lone end marker":   {BlockEnd + "\n" + b, []string{demo}, BlockEnd + "\n"},
 	} {
-		got, found, err := RemoveBlock([]byte(tc.in), block)
-		if string(got) != tc.want || found != tc.found || !errors.Is(err, tc.err) || (tc.err == nil) != (err == nil) {
-			t.Errorf("%s: %q, %v, %v; want %q, %v, %v", name, got, found, err, tc.want, tc.found, tc.err)
+		found, err := Blocks([]byte(tc.in))
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		var got []string
+		for _, f := range found {
+			got = append(got, f.Config)
+			if !strings.HasPrefix(tc.in[f.Start:f.End], BlockBegin) || !strings.Contains(tc.in[f.Start:f.End], f.Config) {
+				t.Errorf("%s: block %q", name, tc.in[f.Start:f.End])
+			}
+			if line := strings.Count(tc.in[:f.Start], "\n") + 1; f.Line != line {
+				t.Errorf("%s: line %d, want %d", name, f.Line, line)
+			}
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: blocks %q, want %q", name, got, tc.want)
+		}
+		if out := RemoveBlocks([]byte(tc.in), found); string(out) != tc.keep {
+			t.Errorf("%s: without the blocks %q, want %q", name, out, tc.keep)
 		}
 	}
-	// The result does not share the input.
-	in := []byte(b + "Host a\n")
-	got, _, _ := RemoveBlock(in, block)
-	in[len(b)] = 'X'
-	if string(got) != "Host a\n" {
-		t.Errorf("shares input: %q", got)
+
+	// Only the blocks asked for go, in any order; the result does not share
+	// the input.
+	in := []byte(b + "Host a\n" + o + "Host b\n" + b)
+	found, err := Blocks(in)
+	if err != nil || len(found) != 3 {
+		t.Fatalf("%v, %v", found, err)
+	}
+	out := RemoveBlocks(in, []Found{found[2], found[1]})
+	if string(out) != b+"Host a\nHost b\n" {
+		t.Errorf("without the last two: %q", out)
+	}
+	in[0] = 'X'
+	if out[0] != '#' {
+		t.Error("shares the input")
+	}
+	if out := RemoveBlocks(in, nil); string(out) != string(in) {
+		t.Errorf("without none: %q", out)
+	}
+}
+
+// R4: a begin marker that does not start three lines of a managed block is
+// a ShapeError with its line, whatever else config holds.
+func TestBlocksShape(t *testing.T) {
+	const demo = "/Users/alice/EmployeeWorkspace/remotecc/demo/ssh_config"
+	b, err := Block(demo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inc := "Include \"" + demo + "\"\n"
+	for name, tc := range map[string]struct {
+		in   string
+		line int
+	}{
+		"line added":          {BlockBegin + "\n" + inc + "  User root\n" + BlockEnd + "\n", 1},
+		"end removed":         {"Host a\n" + BlockBegin + "\n" + inc + "Host b\n", 2},
+		"cut after Include":   {string(b) + BlockBegin + "\n" + inc, 4},
+		"marker alone":        {BlockBegin, 1},
+		"Include edited":      {BlockBegin + "\nInclude \"" + demo + "\" \n" + BlockEnd + "\n", 1},
+		"Include unquoted":    {BlockBegin + "\nInclude " + demo + "\n" + BlockEnd + "\n", 1},
+		"Include relative":    {BlockBegin + "\nInclude \"demo/ssh_config\"\n" + BlockEnd + "\n", 1},
+		"Include two paths":   {BlockBegin + "\nInclude \"/a\" \"/b\"\n" + BlockEnd + "\n", 1},
+		"Include wildcard":    {BlockBegin + "\nInclude \"/a/*\"\n" + BlockEnd + "\n", 1},
+		"Include empty":       {BlockBegin + "\nInclude \"\"\n" + BlockEnd + "\n", 1},
+		"two begin markers":   {BlockBegin + "\n" + string(b), 1},
+		"marker with spaces":  {BlockBegin + " \n" + inc + BlockEnd + "\n" + string(b), 0},
+		"end marker indented": {BlockBegin + "\n" + inc + " " + BlockEnd + "\n", 1},
+	} {
+		found, err := Blocks([]byte(tc.in))
+		if tc.line == 0 {
+			// Not a marker: the line is the employee's.
+			if err != nil || len(found) != 1 {
+				t.Errorf("%s: %v, %v", name, found, err)
+			}
+			continue
+		}
+		var se *ShapeError
+		if !errors.As(err, &se) || se.Line != tc.line || !errors.Is(err, ErrBlockShape) || found != nil {
+			t.Errorf("%s: %v, %v; want line %d", name, found, err, tc.line)
+		}
 	}
 }

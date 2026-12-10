@@ -184,6 +184,18 @@ func TestPatterns(t *testing.T) {
 			}
 		}
 	}
+	// ValidDeviceID is the pattern of device_id.
+	ids := rows["ManifestV3.device_id"]
+	for _, s := range ids.good {
+		if !ValidDeviceID(s) {
+			t.Errorf("ValidDeviceID rejects %q", s)
+		}
+	}
+	for _, s := range append(ids.bad, ".archive", "a/b", "demo/") {
+		if ValidDeviceID(s) {
+			t.Errorf("ValidDeviceID accepts %q", s)
+		}
+	}
 }
 
 // TestLimits pins the exported numbers to the published contract.

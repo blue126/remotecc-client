@@ -78,9 +78,10 @@ type Result struct {
 	// NextStep, when set, replaces the registry's next step in the text
 	// for people in a terminal: uninstall says to run uninstall again where
 	// the registry says to run install, and, once it succeeded, how to
-	// connect again when the device had a legacy tunnel. The stderr of
-	// scripts keeps the registry's text, which is the contract. Only
-	// uninstall uses it.
+	// connect again when the device had a legacy tunnel; install says
+	// which device it could not clean up after (install.Result.NextStep).
+	// The stderr of scripts keeps the registry's text, which is the
+	// contract.
 	NextStep string
 }
 

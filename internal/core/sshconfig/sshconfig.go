@@ -1,13 +1,15 @@
 // Package sshconfig renders the ssh configuration of the employee: the
 // ssh_config of the device in the employee state directory, and the managed
-// block at the top of ~/.ssh/config that includes it. It only builds bytes;
-// install writes them through UserFS.
+// block at the top of ~/.ssh/config that includes it; it also finds the
+// managed blocks in ~/.ssh/config, and takes them out. It only works on
+// bytes; install and uninstall read and write them through UserFS.
 package sshconfig
 
 import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/blue126/remotecc-client/internal/core/bundle"
@@ -20,10 +22,11 @@ import (
 // or the wildcards of Include.
 var ErrPath = errors.New("sshconfig: the path holds characters ssh would expand or misread")
 
-// ErrBlockChanged reports a ~/.ssh/config that starts with the begin
-// marker of the managed block but not with the managed block itself: it was
-// edited, and what to remove is no longer known.
-var ErrBlockChanged = errors.New("sshconfig: the managed block at the top was changed")
+// ErrBlockShape reports a line of ~/.ssh/config that is the begin marker of
+// a managed block but does not start the three lines of one: the block was
+// edited, and what to remove is no longer known. Blocks returns it as a
+// *ShapeError.
+var ErrBlockShape = errors.New("sshconfig: a managed block is not the three lines remotecc writes")
 
 // ErrHostname reports a vm_hostname without the prefix of the workspace.
 var ErrHostname = errors.New("sshconfig: vm_hostname does not start with " + bundle.SSHAliasPrefix)
@@ -114,19 +117,102 @@ func Prepend(config, block []byte) ([]byte, bool) {
 	return append(out, config...), true
 }
 
-// RemoveBlock returns config without block, the managed block, when config
-// starts with exactly those bytes, and true; every byte after it follows as
-// it is. When config starts with BlockBegin but not with block, it returns
-// ErrBlockChanged. Otherwise config does not start with a managed block: it
-// is returned as it is, with false.
-func RemoveBlock(config, block []byte) ([]byte, bool, error) {
-	switch {
-	case len(block) > 0 && bytes.HasPrefix(config, block):
-		return append([]byte(nil), config[len(block):]...), true, nil
-	case bytes.HasPrefix(config, []byte(BlockBegin)):
-		return config, false, ErrBlockChanged
+// Found is a managed block that Blocks found in a config.
+type Found struct {
+	// Start and End delimit its bytes in the config, line ends included:
+	// config[Start:End].
+	Start, End int
+	// Line is the number of its first line, from 1.
+	Line int
+	// Config is the path its Include line names, the ssh_config of a
+	// device.
+	Config string
+}
+
+// ShapeError is the error of Blocks for a begin marker that does not start
+// a managed block. It matches ErrBlockShape.
+type ShapeError struct {
+	// Line is the number of the line of the marker, from 1.
+	Line int
+}
+
+func (e *ShapeError) Error() string {
+	return fmt.Sprintf("%v: the one at line %d", ErrBlockShape, e.Line)
+}
+
+// Is reports whether target is ErrBlockShape.
+func (e *ShapeError) Is(target error) bool { return target == ErrBlockShape }
+
+// Blocks returns every managed block of config, in their order. A managed
+// block is three whole lines: BlockBegin, Include "<path>" as Block writes
+// it, and BlockEnd. Each line ends with LF or CRLF, or is the last of config
+// without a line end. A line that is BlockBegin and does not start such
+// three lines, because a line was edited, added or removed, is a
+// *ShapeError: then which bytes belong to remotecc is not known, and none
+// may be removed. Lines that only contain a marker, after white space for
+// instance, are not markers and belong to the employee.
+func Blocks(config []byte) ([]Found, error) {
+	type line struct {
+		start, end int
+		body       string
 	}
-	return config, false, nil
+	var lines []line
+	for at := 0; at < len(config); {
+		end := len(config)
+		if i := bytes.IndexByte(config[at:], '\n'); i >= 0 {
+			end = at + i + 1
+		}
+		body := bytes.TrimSuffix(bytes.TrimSuffix(config[at:end], []byte("\n")), []byte("\r"))
+		lines = append(lines, line{at, end, string(body)})
+		at = end
+	}
+	var out []Found
+	for i := 0; i < len(lines); i++ {
+		if lines[i].body != BlockBegin {
+			continue
+		}
+		if i+2 >= len(lines) || lines[i+2].body != BlockEnd {
+			return nil, &ShapeError{Line: i + 1}
+		}
+		p, ok := includePath(lines[i+1].body)
+		if !ok {
+			return nil, &ShapeError{Line: i + 1}
+		}
+		out = append(out, Found{Start: lines[i].start, End: lines[i+2].end, Line: i + 1, Config: p})
+		i += 2
+	}
+	return out, nil
+}
+
+// includePath returns the path of line when it is Include "<path>" as Block
+// writes it.
+func includePath(line string) (string, bool) {
+	p, ok := strings.CutPrefix(line, `Include "`)
+	if !ok {
+		return "", false
+	}
+	p, ok = strings.CutSuffix(p, `"`)
+	if !ok || check(p) != nil {
+		return "", false
+	}
+	return p, true
+}
+
+// RemoveBlocks returns config without the bytes of drop, blocks that Blocks
+// found in config; every other byte follows as it is.
+func RemoveBlocks(config []byte, drop []Found) []byte {
+	drop = slices.Clone(drop)
+	slices.SortFunc(drop, func(a, b Found) int { return a.Start - b.Start })
+	out := make([]byte, 0, len(config))
+	at := 0
+	for _, b := range drop {
+		if b.Start < at || b.End > len(config) || b.End < b.Start {
+			continue // not a block of config
+		}
+		out = append(out, config[at:b.Start]...)
+		at = b.End
+	}
+	return append(out, config[at:]...)
 }
 
 // RemoveIncludeLine returns config without each line that is exactly

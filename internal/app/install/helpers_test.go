@@ -53,6 +53,8 @@ type recUserFS struct {
 	failWrite map[string]error
 	// failRead makes ReadFile and Inspect of a path fail.
 	failRead map[string]error
+	// failRename makes Rename of a source path fail without a change.
+	failRename map[string]error
 	// inspects counts Inspect by path.
 	inspects map[string]int
 }
@@ -127,6 +129,12 @@ func (r *recUserFS) MkdirAll(p string, perm fs.FileMode) error {
 
 func (r *recUserFS) Rename(from, to string) error {
 	r.wrote("Rename", from+" -> "+to)
+	r.mu.Lock()
+	err := r.failRename[from]
+	r.mu.Unlock()
+	if err != nil {
+		return err
+	}
 	return r.UserFS.Rename(from, to)
 }
 
@@ -177,7 +185,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		},
 	}
 	e.ufs = &recUserFS{UserFS: e.home, reads: map[string]int{}, failWrite: map[string]error{},
-		failRead: map[string]error{}, inspects: map[string]int{}}
+		failRead: map[string]error{}, failRename: map[string]error{}, inspects: map[string]int{}}
 	e.daemon = &daemonStub{tunnel: func(int) control.TunnelState { return control.TunnelStateUp }}
 	e.procs = &fake.ProcRunner{Handler: verifyAnswer(codes.ConnectionVerified)}
 	e.clock = fake.NewClock(time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC))
