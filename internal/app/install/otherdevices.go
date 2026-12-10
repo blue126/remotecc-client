@@ -183,9 +183,11 @@ func (e *employeeFS) archiveOthers(f *blockFile, now time.Time) otherDevices {
 }
 
 // removeBlocks rewrites ~/.ssh/config without the blocks of f that drop
-// names by their index, from the bytes f was read from, with the rules of
-// loadSSHConfig: an atomic replace that keeps the mode, every other byte as
-// it was. With no block to drop nothing is written. currentID names the current device in what it returns: "" or
+// names by their index, with the rules of loadSSHConfig: an atomic replace
+// that keeps the mode, every other byte as it was. The file is read again
+// first and must still hold what f was read from; a file changed meanwhile
+// stays as it is (SSH_CONFIG_UNSAFE). With no block to drop nothing is
+// written. currentID names the current device in what it returns: "" or
 // the code, with what became of the blocks or why not.
 func (e *employeeFS) removeBlocks(f *blockFile, currentID string, drop func(i int) bool) (codes.Code, string) {
 	if !f.file.exists {
@@ -217,7 +219,16 @@ func (e *employeeFS) removeBlocks(f *blockFile, currentID string, drop func(i in
 		}
 		return "", f.cfg + " was not changed: " + stays
 	}
-	if err := e.ufs.WriteFileAtomic(f.cfg, sshconfig.RemoveBlocks(f.file.data, gone), f.file.perm); err != nil {
+	now, why, err := e.loadSSHConfig(f.cfg, false)
+	switch {
+	case why != "":
+		return codes.SSHConfigUnsafe, f.cfg + " " + why + "; it was not changed"
+	case err != nil:
+		return codes.SSHConfigWriteFailed, "cannot read " + f.cfg + " again, which is unchanged: " + err.Error()
+	case !now.exists || !bytes.Equal(now.data, f.file.data):
+		return codes.SSHConfigUnsafe, f.cfg + " was changed meanwhile; it was not changed"
+	}
+	if err := e.ufs.WriteFileAtomic(f.cfg, sshconfig.RemoveBlocks(f.file.data, gone), now.perm); err != nil {
 		return codes.SSHConfigWriteFailed, "cannot update " + f.cfg + ", which is unchanged: " + err.Error()
 	}
 	done := "the managed block was removed from " + f.cfg + " (device " + removed[0] + ")"

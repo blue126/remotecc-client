@@ -604,6 +604,39 @@ func TestUninstallOtherDeviceUnsafe(t *testing.T) {
 		e.wantDirArchived(laptop)
 		e.wantOnlyKept()
 	})
+	t.Run("~/.ssh/config changed meanwhile", func(t *testing.T) {
+		// The employee edits ~/.ssh/config while the directories are
+		// archived: her edit stays, and running again removes the blocks.
+		e := installedEnv(t)
+		e.withOtherDevice(laptop)
+		e.withSSHConfig(block + blockOf(laptop) + sshTail)
+		edited := block + blockOf(laptop) + sshTail + "\nHost new\n"
+		reads := 0
+		e.ufs.afterRead = func(p string) {
+			if p == sshConfig {
+				if reads++; reads == 1 {
+					must(t, e.home.WriteFileAtomic(sshConfig, []byte(edited), 0o644))
+				}
+			}
+		}
+		res, _ := e.uninstall(nil)
+		e.ufs.afterRead = nil
+		e.wantEmployeeFailed(res, codes.SSHConfigUnsafe)
+		if got := e.readHome(sshConfig); got != edited {
+			t.Errorf("~/.ssh/config %q", got)
+		}
+		if !strings.Contains(res.Detail, sshConfig+" was changed meanwhile") {
+			t.Errorf("detail %q", res.Detail)
+		}
+		e.wantStateDirArchived(res, deviceID)
+		e.wantDirArchived(laptop)
+
+		res, _ = e.uninstall(nil)
+		wantCode(t, res, codes.OK)
+		if got := e.readHome(sshConfig); got != sshTail+"\nHost new\n" {
+			t.Errorf("~/.ssh/config %q", got)
+		}
+	})
 	t.Run("~/.ssh/config cannot be read", func(t *testing.T) {
 		// No block can be known: the other device stays as it is, the
 		// current one is archived.
