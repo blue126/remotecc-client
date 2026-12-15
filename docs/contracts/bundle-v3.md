@@ -9,6 +9,16 @@ Two files are delivered:
 - `device-bundle.zip`: the device bundle, at most 160 KiB (163840 bytes) of raw bytes.
 - `device-bundle.sha256`: exactly 65 bytes, the sha256 of `device-bundle.zip` (64 lower-case hex digits) followed by one LF. No file name, no CRLF, no upper case.
 
+The personal page delivers both in one delivery archive, `remotecc-device-bundle.zip`, so that a browser makes one download (Chrome blocks a second automatic download). The archive holds `device-bundle.zip` and `device-bundle.sha256` once each and may hold `README.md`; nothing else. It is at most 192 KiB (196608 bytes); every entry is a plain file, stored or deflated, not encrypted. The client reads the two files out of it in memory and validates them as below; anything wrong with the archive itself is `BUNDLE_INVALID`.
+
+`install` without a path looks in `~/Downloads` for, each counted as one bundle:
+
+- `device-bundle.zip` (a browser's later copy `device-bundle (1).zip`) with the digest of the same stem beside it;
+- the delivery archive, also as `remotecc-device-bundle (1).zip` (Chrome) or `remotecc-device-bundle-1.zip` (Safari);
+- the folder Safari or Archive Utility unpacks it into (`remotecc-device-bundle`, `remotecc-device-bundle 2`), when it holds `device-bundle.zip`.
+
+None is `BUNDLE_NOT_FOUND`; more than one is `BUNDLE_AMBIGUOUS`, except an archive and the folder of the same stem holding the same two files, which are one download. A path given to `install` may be either file or the folder.
+
 ## Inner files
 
 The zip holds exactly 5 entries, each of the following names (exact ASCII) once:

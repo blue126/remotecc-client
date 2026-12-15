@@ -10,7 +10,7 @@ remotecc 把你的电脑接入 RemoteCC 工作区：用管理员发给你的设�
 
 ## 开始之前
 
-- 员工已从“我的工作区”（https://remotecc.net/me）下载了设备包：`device-bundle.zip` 和同名的 `device-bundle.sha256`，通常在 `~/Downloads`。
+- 员工已从“我的工作区”（https://remotecc.net/me）下载了设备包：一个文件 `remotecc-device-bundle.zip`，通常在 `~/Downloads`。不用解压；Safari 已自动解压成 `remotecc-device-bundle` 文件夹也可以。
 - 员工的账号是这台 Mac 的管理员（能用 `sudo`）。
 - 不要让员工把设备包、私钥、验证码或授权链接发给任何人，也不要把它们贴进聊天。
 
@@ -39,7 +39,7 @@ remotecc 把你的电脑接入 RemoteCC 工作区：用管理员发给你的设�
 sudo remotecc install --json
 ```
 
-它在 `~/Downloads` 里找设备包；设备包在别处时把路径放在后面：`sudo remotecc install --json /path/to/device-bundle.zip`（同目录要有 `device-bundle.sha256`）。
+它在 `~/Downloads` 里找设备包：`remotecc-device-bundle.zip`、Safari 解压出的 `remotecc-device-bundle` 文件夹，或旁边带 `device-bundle.sha256` 的 `device-bundle.zip`。设备包在别处时把路径放在后面：`sudo remotecc install --json /path/to/remotecc-device-bundle.zip`（或解压后的文件夹）。
 
 安装会注册系统服务、建立隧道、等第一次握手，再检查连接，最长约两分钟。期间按 Ctrl-C 不会打断它。
 

@@ -10,7 +10,7 @@ Only macOS is supported for now (Apple silicon and Intel).
 
 ## Before you start
 
-- The employee has downloaded the device bundle from "我的工作区" (My workspace, https://remotecc.net/me): `device-bundle.zip` and the matching `device-bundle.sha256`, usually in `~/Downloads`.
+- The employee has downloaded the device bundle from "我的工作区" (My workspace, https://remotecc.net/me): one file, `remotecc-device-bundle.zip`, usually in `~/Downloads`. Leave it as it is; if Safari has unpacked it into a `remotecc-device-bundle` folder, that works too.
 - The employee's account is an administrator of this Mac (can use `sudo`).
 - Do not let the employee send the device bundle, private keys, verification codes or authorization links to anyone, and do not paste them into a chat.
 
@@ -39,7 +39,7 @@ The check line must print `OK`; if it does not, the command stops before anythin
 sudo remotecc install --json
 ```
 
-It looks for the device bundle in `~/Downloads`. If the bundle is elsewhere, give its path: `sudo remotecc install --json /path/to/device-bundle.zip` (`device-bundle.sha256` must be in the same directory).
+It looks for the device bundle in `~/Downloads`: `remotecc-device-bundle.zip`, the `remotecc-device-bundle` folder Safari unpacks it into, or a `device-bundle.zip` with its `device-bundle.sha256` beside it. If the bundle is elsewhere, give its path: `sudo remotecc install --json /path/to/remotecc-device-bundle.zip` (or the unpacked folder).
 
 Install registers the system service, brings up the tunnel, waits for the first handshake and then checks the connection; this takes up to about two minutes. Ctrl-C does not interrupt it.
 

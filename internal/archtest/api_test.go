@@ -20,6 +20,8 @@ import (
 // only way from bytes to a bundle.
 var bundleAPI = []string{
 	`const DefaultMTU = 1280`,
+	`const DeliveryArchiveName = "remotecc-device-bundle.zip"`,
+	`const DeliveryReadmeName = "README.md"`,
 	`const FileClientKey = "client-key"`,
 	`const FileKnownHosts = "known_hosts"`,
 	`const FileManifest = "manifest.json"`,
@@ -31,6 +33,7 @@ var bundleAPI = []string{
 	`const LayerSchema`,
 	`const LayerSignature`,
 	`const LayerZip`,
+	`const MaxDeliverySize = MaxZipSize + 32<<10`,
 	`const MaxEndpointNameRunes = 32`,
 	`const MaxFileSize = 64 << 10`,
 	`const MaxTotalSize = 128 << 10`,
@@ -119,6 +122,7 @@ var bundleAPI = []string{
 	`func InnerFileNames() []string`,
 	`func NewSecret(data []byte) Secret`,
 	`func Open(zipData, digest []byte, keys trust.BundleKeys) (*Bundle, error)`,
+	`func OpenDelivery(archive []byte) (zipData, digest []byte, err error)`,
 	`func ParseLegacyConf(raw []byte) (LegacyConf, error)`,
 	`func ParseLegacyManifest(raw []byte) (LegacyManifest, error)`,
 	`func TunnelName(deviceID string) string`,
