@@ -109,9 +109,6 @@ func (p *plan) archiveSteps(deps Deps, deviceConfig string) *archiveStep {
 		}
 	}
 	if s := p.cleanLegacyArchives(archive, target); s != nil {
-		// Whatever kept an earlier archive from being cleaned, the code of
-		// this step is the one of the plan.
-		s.code = codes.StatePathUnsafe
 		return s.as("removing the private keys from the earlier archives of " + id)
 	}
 	return nil
@@ -221,11 +218,18 @@ func (p *plan) removeLegacyKeys(deps Deps, dir string) *archiveStep {
 }
 
 // removeFiles removes files as the employee; one already gone counts as
-// removed.
+// removed. When one cannot be removed after others were, the step is
+// INTERNAL_ERROR and names those.
 func (e *employeeFS) removeFiles(files []string) *archiveStep {
-	for _, f := range files {
+	for i, f := range files {
 		if err := e.ufs.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return e.pathStep("remove", f, err)
+			s := e.pathStep("remove", f, err)
+			if i > 0 {
+				// STATE_PATH_UNSAFE would say that nothing was changed.
+				s.code = codes.InternalError
+				s.why += "; already removed: " + strings.Join(files[:i], ", ")
+			}
+			return s
 		}
 		e.log.add("removed %s", f)
 	}
@@ -385,7 +389,9 @@ func (e *employeeFS) rename(dir, target string) *archiveStep {
 // archive just made, has none. Other files stay, and so do the archives
 // themselves and those of other devices. An archive that does not qualify,
 // or that cannot be read, is left as it is while the others are cleaned;
-// then the result names each.
+// then the result names each: STATE_PATH_UNSAFE, or INTERNAL_ERROR when
+// one failed otherwise, such as a key that could not be removed after
+// others were.
 func (p *plan) cleanLegacyArchives(archive, skip string) *archiveStep {
 	_, exists, s := p.inspectOwned(archive, true)
 	if s != nil || !exists {
@@ -396,6 +402,7 @@ func (p *plan) cleanLegacyArchives(archive, skip string) *archiveStep {
 		return p.pathStep("list", archive, err)
 	}
 	var unsafe []string
+	code := codes.StatePathUnsafe
 	for _, e := range entries {
 		dir := path.Join(archive, e.Name())
 		if !paths.IsLegacyArchiveOf(e.Name(), p.bundle.DeviceID) || dir == skip {
@@ -410,10 +417,19 @@ func (p *plan) cleanLegacyArchives(archive, skip string) *archiveStep {
 		}
 		if s != nil {
 			unsafe = append(unsafe, dir+" ("+s.why+")")
+			// An archive that failed other than for being unsafe may have
+			// lost some of its keys: STATE_PATH_UNSAFE would say that
+			// nothing was changed.
+			if s.code != codes.StatePathUnsafe {
+				code = s.code
+			}
 		}
 	}
-	if len(unsafe) > 0 {
+	switch {
+	case len(unsafe) == 0:
+		return nil
+	case code == codes.StatePathUnsafe:
 		return unsafeStep("these archives were left as they are: " + strings.Join(unsafe, "; "))
 	}
-	return nil
+	return &archiveStep{code: code, why: "these archives were not cleaned: " + strings.Join(unsafe, "; ")}
 }

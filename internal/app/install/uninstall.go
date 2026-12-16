@@ -71,8 +71,10 @@ type uninstallFacts struct {
 //  6. It removes the entries of paths.UninstallEntries, in their order;
 //     state.json and device.json only once the employee side is done or
 //     there is none and the temporary configurations are gone, so that
-//     running uninstall again completes what failed. antirollback.json,
-//     the lock files and the roots stay.
+//     running uninstall again completes what failed. A state directory
+//     recorded in state.json that is not the one of the device does not
+//     hold them back (see archiveStateDir). antirollback.json, the lock
+//     files and the roots stay.
 //
 // The legacy tunnel, its state directory, its archives and its Include in
 // ~/.ssh/config are never changed. A temporary configuration that stays or
@@ -277,6 +279,14 @@ func removeInstallation(deps Deps, f *uninstallFacts) Result {
 		}
 	}
 
+	// A recorded directory that is not the one of the device is left to the
+	// employee: running uninstall again would find it the same, so the
+	// state files go all the same (story 3.8).
+	recordedLeft := code == "" && f.noEmployee == "" && f.stateDirUnsafe != ""
+	if recordedLeft {
+		code = codes.StatePathUnsafe
+	}
+
 	files, err := paths.StateFiles(deps.Roots)
 	if err != nil {
 		return Result{Code: codes.InternalError, Fields: fields, Detail: joinLines(append(lines, err.Error())...), Legacy: advice}
@@ -326,7 +336,14 @@ func removeInstallation(deps Deps, f *uninstallFacts) Result {
 		code = codes.OK
 		fields["stage"] = UninstalledStage
 	}
-	return Result{Code: code, Fields: fields, Detail: joinLines(lines...), Notes: notes, Legacy: advice}
+	res := Result{Code: code, Fields: fields, Detail: joinLines(lines...), Notes: notes, Legacy: advice}
+	if recordedLeft && len(kept) == 0 && len(left) == 0 {
+		// Running uninstall again finds it uninstalled, so the next step
+		// names the directory instead.
+		res.NextStep = "Uninstall is complete, but state.json named " + f.stateDir +
+			", which is not the employee state directory of this device; remotecc left it as it is: check it yourself."
+	}
+	return res
 }
 
 // Values of the field legacy_tunnel of uninstall: what became of the legacy
@@ -593,15 +610,22 @@ func (e *employeeFS) removeEmployeeFiles(f *uninstallFacts, now time.Time) (code
 
 // archiveStateDir moves the employee state directory of f to
 // paths.EmployeeArchiveTarget at now, without its private keys, as the
-// employee (see checkArchive and archiveChecked). A directory that is not
-// the one of the device below the home directory stays as it is
-// (STATE_PATH_UNSAFE). With no directory there is nothing to do. It returns
+// employee (see checkArchive and archiveChecked). When state.json records
+// a directory that is not the one of the device below the home directory,
+// that one stays as it is and the one of the device is archived instead;
+// Uninstall answers STATE_PATH_UNSAFE for it but still removes the state
+// files (story 3.8). With no directory there is nothing to do. It returns
 // "" with what it did and the target, or the code and why.
 func (e *employeeFS) archiveStateDir(f *uninstallFacts, now time.Time) (codes.Code, string, string) {
-	const step = "employee state directory: "
+	step := "employee state directory: "
 	dir := f.stateDir
 	if f.stateDirUnsafe != "" {
-		return codes.StatePathUnsafe, step + "not touched: " + f.stateDirUnsafe, ""
+		step += "not touched: " + f.stateDirUnsafe + "; "
+		want, err := paths.EmployeeStateDir(e.user.Home, f.deviceID)
+		if err != nil {
+			return "", step + "the directory of device " + f.deviceID + " cannot be named: " + err.Error(), ""
+		}
+		dir = want
 	}
 	a, s := e.checkArchive(dir, f.deviceID, now)
 	if s == nil && a != nil {

@@ -55,6 +55,8 @@ type recUserFS struct {
 	failRead map[string]error
 	// failRename makes Rename of a source path fail without a change.
 	failRename map[string]error
+	// failRemove makes Remove of a path fail without a change.
+	failRemove map[string]error
 	// inspects counts Inspect by path.
 	inspects map[string]int
 }
@@ -140,6 +142,12 @@ func (r *recUserFS) Rename(from, to string) error {
 
 func (r *recUserFS) Remove(p string) error {
 	r.wrote("Remove", p)
+	r.mu.Lock()
+	err := r.failRemove[p]
+	r.mu.Unlock()
+	if err != nil {
+		return err
+	}
 	return r.UserFS.Remove(p)
 }
 
@@ -185,7 +193,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		},
 	}
 	e.ufs = &recUserFS{UserFS: e.home, reads: map[string]int{}, failWrite: map[string]error{},
-		failRead: map[string]error{}, failRename: map[string]error{}, inspects: map[string]int{}}
+		failRead: map[string]error{}, failRename: map[string]error{}, failRemove: map[string]error{}, inspects: map[string]int{}}
 	e.daemon = &daemonStub{tunnel: func(int) control.TunnelState { return control.TunnelStateUp }}
 	e.procs = &fake.ProcRunner{Handler: verifyAnswer(codes.ConnectionVerified)}
 	e.clock = fake.NewClock(time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC))

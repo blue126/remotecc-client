@@ -676,7 +676,7 @@ func TestUninstallOtherDeviceUnsafe(t *testing.T) {
 // R4: state.json records a directory that is not the device's own: it is
 // not touched (Story 3.4) and is no other device either, although its
 // name has the form of a device ID; its block goes as the current
-// device's.
+// device's, and the state files go (story 3.8).
 func TestUninstallRecordedDirectoryNotOtherDevice(t *testing.T) {
 	e := installedEnv(t)
 	const recorded = employeeDirs + "/other"
@@ -686,7 +686,7 @@ func TestUninstallRecordedDirectoryNotOtherDevice(t *testing.T) {
 	e.withSSHConfig(blockOf("other") + sshTail + "\n" + block)
 	dir := e.snapshot(recorded)
 	res, _ := e.uninstall(nil)
-	e.wantEmployeeFailed(res, codes.StatePathUnsafe)
+	e.wantRecordedLeft(res, recorded)
 	if got := e.snapshot(recorded); !slices.Equal(got, dir) {
 		t.Errorf("%s changed", recorded)
 	}

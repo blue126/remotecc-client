@@ -587,6 +587,23 @@ func TestUninstallEmployeeGone(t *testing.T) {
 
 // wantEmployeeFailed checks a result whose employee side failed: the rest
 // of the install directory went, state.json and device.json stay.
+// wantRecordedLeft is an uninstall that is complete but left recorded, the
+// state directory state.json named, which is not the device's (story 3.8).
+func (e *testEnv) wantRecordedLeft(res Result, recorded string) {
+	e.t.Helper()
+	wantCode(e.t, res, codes.StatePathUnsafe)
+	if _, ok := res.Fields["stage"]; ok {
+		e.t.Errorf("stage %v", res.Fields["stage"])
+	}
+	e.wantOnlyKept()
+	if st, _ := e.svc.Status(); st != port.ServiceNotInstalled {
+		e.t.Errorf("service %s", st)
+	}
+	if !strings.HasPrefix(res.NextStep, "Uninstall is complete") || !strings.Contains(res.NextStep, recorded) {
+		e.t.Errorf("next step %q", res.NextStep)
+	}
+}
+
 func (e *testEnv) wantEmployeeFailed(res Result, code codes.Code) {
 	e.t.Helper()
 	wantCode(e.t, res, code)
@@ -706,14 +723,6 @@ func TestUninstallStateDirUnsafe(t *testing.T) {
 		"large file": {change: func(e *testEnv) {
 			must(t, e.home.WriteFileAtomic(stateDir+"/big", make([]byte, maxLegacyFile+1), 0o600))
 		}, why: "/big is too large"},
-		"path not of the device": {change: func(e *testEnv) {
-			const other = home + "/EmployeeWorkspace/remotecc/other"
-			data := e.read(root + "/state.json")
-			must(t, e.priv.WriteFileAtomic(root+"/state.json", []byte(strings.ReplaceAll(data, stateDir+`"`, other+`"`)), 0o600))
-			must(t, e.home.Rename(stateDir, other))
-			cfg := strings.ReplaceAll(e.readHome(sshConfig), stateDir+"/", other+"/")
-			must(t, e.home.WriteFileAtomic(sshConfig, []byte(cfg), 0o644))
-		}, dir: home + "/EmployeeWorkspace/remotecc/other", why: "not that of device demo"},
 		"archive mode": {change: func(e *testEnv) { must(t, e.home.MkdirAll(employeeArch, 0o755)) }, why: employeeArch + " has the mode"},
 		"archive owner": {change: func(e *testEnv) {
 			must(t, e.home.MkdirAll(employeeArch, 0o700))
@@ -744,6 +753,43 @@ func TestUninstallStateDirUnsafe(t *testing.T) {
 				t.Errorf("~/.ssh/config %q", got)
 			}
 		})
+	}
+}
+
+// R4: state.json records a directory that is not the one of the device:
+// that one stays as it is and is named, the one of the device is archived,
+// and the state files go, so that running uninstall again finds it
+// uninstalled (story 3.8).
+func TestUninstallRecordedStateDirNotOfDevice(t *testing.T) {
+	e := installedEnv(t)
+	const other = home + "/EmployeeWorkspace/remotecc/other"
+	data := e.read(root + "/state.json")
+	must(t, e.priv.WriteFileAtomic(root+"/state.json", []byte(strings.ReplaceAll(data, stateDir+`"`, other+`"`)), 0o600))
+	must(t, e.home.MkdirAll(other, 0o700))
+	must(t, e.home.WriteFileAtomic(other+"/client-key", []byte(opensshKey), 0o600))
+	before := e.snapshot(other)
+	res, _ := e.uninstall(nil)
+	e.wantRecordedLeft(res, other)
+	e.wantStateDirArchived(res, deviceID)
+	if got := e.snapshot(other); !slices.Equal(got, before) {
+		t.Errorf("%s changed:\n%q\nwas\n%q", other, got, before)
+	}
+	for _, want := range []string{"not touched", other, "not that of device demo", "archived to " + e.archiveTarget(deviceID)} {
+		if !strings.Contains(res.Detail, want) {
+			t.Errorf("detail lacks %q: %s", want, res.Detail)
+		}
+	}
+	if got := e.readHome(sshConfig); got != sshTail {
+		t.Errorf("~/.ssh/config %q", got)
+	}
+
+	res, _ = e.uninstall(nil)
+	wantCode(t, res, codes.OK)
+	if !strings.Contains(res.Detail, "already uninstalled") {
+		t.Errorf("detail %q", res.Detail)
+	}
+	if got := e.snapshot(other); !slices.Equal(got, before) {
+		t.Errorf("%s changed on the second run", other)
 	}
 }
 

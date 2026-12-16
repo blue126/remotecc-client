@@ -3,6 +3,7 @@ package install
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -381,9 +382,10 @@ func TestStatePathUnsafe(t *testing.T) {
 				t.Errorf("detail %q", res.Detail)
 			}
 			// The meaning of the code no longer says that nothing was
-			// written (story 3.7), so step 9 says it in the next step.
-			if e, _ := codes.Lookup(codes.StatePathUnsafe); res.NextStep != "Nothing was changed. "+e.CLI.NextStep {
-				t.Errorf("next step %q", res.NextStep)
+			// written (story 3.7), so step 9 says it in a note, which
+			// scripts read on stderr too (story 3.8).
+			if !slices.Equal(res.Notes, []string{nothingChangedNote}) || res.NextStep != "" {
+				t.Errorf("notes %q, next step %q", res.Notes, res.NextStep)
 			}
 		})
 	}

@@ -31,6 +31,9 @@ func runUninstall(deps Deps, args []string) Result {
 	switch {
 	case ok && e.Exit != codes.ExitSuccess && res.Code != codes.NeedsAdmin && res.Code != codes.UnsupportedEnvironment:
 		out.NextStep = uninstallNextStep
+		if res.NextStep != "" {
+			out.NextStep = res.NextStep
+		}
 		// How to connect again stays in sight beside uninstall's own next
 		// step.
 		if res.Legacy != nil {

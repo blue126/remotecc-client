@@ -85,6 +85,17 @@ func TestUninstallHuman(t *testing.T) {
 		t.Errorf("stdout %q", stdout)
 	}
 
+	// A complete uninstall that left the recorded state directory says so
+	// instead of running uninstall again (story 3.8).
+	const left = "Uninstall is complete, but state.json named /x, which is not the employee state directory of this device; remotecc left it as it is: check it yourself."
+	deps.Uninstall = func() install.Result {
+		return install.Result{Code: codes.StatePathUnsafe, Detail: "x", NextStep: left}
+	}
+	stdout, _, _ = runCLI(Commands(), deps, "uninstall")
+	if !strings.Contains(stdout, "Next step: "+left) || strings.Contains(stdout, uninstallNextStep) {
+		t.Errorf("stdout %q", stdout)
+	}
+
 	// Where uninstall did not run, the registry's next step stays.
 	for _, c := range []codes.Code{codes.NeedsAdmin, codes.UnsupportedEnvironment} {
 		deps.Uninstall = func() install.Result { return install.Result{Code: c} }

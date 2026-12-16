@@ -52,8 +52,9 @@ type Result struct {
 	// NextStep, when set, replaces the next step of the result code for a
 	// person. Install sets it when what other devices left on this Mac
 	// could not be cleaned up (see cleanOtherDevices): it says which device,
-	// what is wrong, and to run install again once that is fixed; and when
-	// step 9 fails, to say that nothing was changed (nothingChanged).
+	// what is wrong, and to run install again once that is fixed. Uninstall
+	// sets it when it is complete but left the state directory that
+	// state.json named, which is not the device's (story 3.8).
 	NextStep string
 	// Legacy, set by uninstall when the device has legacy state, is what a
 	// person is told of the legacy tunnel; the field legacy_tunnel names
@@ -403,12 +404,15 @@ func recordCode(err error) (codes.Code, string) {
 	return codes.InternalError, "cannot read antirollback.json: " + err.Error()
 }
 
-// nothingChanged says, in the next step of res, that nothing was changed.
-// STATE_PATH_UNSAFE also comes after files were written or the tunnel was
-// installed, so its meaning cannot say so; step 9 still can (story 3.7).
+// nothingChangedNote is the note of a failed step 9.
+const nothingChangedNote = "Nothing was changed."
+
+// nothingChanged says, in a note of res, that nothing was changed: a
+// terminal shows it, and scripts read it on stderr. STATE_PATH_UNSAFE also
+// comes after files were written or the tunnel was installed, so its
+// meaning cannot say so; step 9 still can (stories 3.7, 3.8).
 func nothingChanged(res *Result) *Result {
-	e, _ := codes.Lookup(res.Code)
-	res.NextStep = "Nothing was changed. " + e.CLI.NextStep
+	res.Notes = append(res.Notes, nothingChangedNote)
 	return res
 }
 

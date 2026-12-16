@@ -440,6 +440,34 @@ func TestArchiveCleansWithoutLegacyDir(t *testing.T) {
 	}
 }
 
+// R3: a key of an earlier archive that cannot be removed after others were
+// is INTERNAL_ERROR, not STATE_PATH_UNSAFE, and the detail names what was
+// removed (story 3.8).
+func TestArchiveEarlierArchiveRemoveFails(t *testing.T) {
+	e := newTestEnv(t)
+	e.withMigrationConfig(legacyInclude + "\n")
+	e.archiveDir()
+	mine := legacyArchive + "/" + deviceID + "-20250101-120000"
+	e.putArchive(mine, oldArchiveFiles())
+	e.ufs.failRemove[mine+"/wh-0ld.conf"] = errors.New("input/output error")
+	// An unsafe archive beside it does not make the result STATE_PATH_UNSAFE.
+	nested := legacyArchive + "/" + deviceID + "-20250202-120000"
+	e.putArchive(nested, oldArchiveFiles())
+	must(t, e.home.MkdirAll(nested+"/sub", 0o700))
+	res := Run(e.deps, Request{})
+	wantCode(t, res, codes.InternalError)
+	for _, want := range []string{passedVerify, "these archives were not cleaned", nested, mine + "/wh-0ld.conf", "already removed: " + mine + "/client-key, " + mine + "/wg.key"} {
+		if !strings.Contains(res.Detail, want) {
+			t.Errorf("detail lacks %q: %s", want, res.Detail)
+		}
+	}
+	want := append(slices.Clone(oldArchiveKept), "wh-0ld.conf")
+	slices.Sort(want)
+	if got := e.names(mine); !slices.Equal(got, want) {
+		t.Errorf("earlier archive %q", got)
+	}
+}
+
 // R3: an earlier archive that does not qualify is left as it is and named;
 // the others are cleaned: STATE_PATH_UNSAFE once the rest is done.
 func TestArchiveEarlierArchiveUnsafe(t *testing.T) {
