@@ -107,8 +107,11 @@ const (
 	// InstallPathUnsafe means the install directory or an ancestor is
 	// writable by an unprivileged account.
 	InstallPathUnsafe Code = "INSTALL_PATH_UNSAFE"
-	// StatePathUnsafe means the employee state directory path is a symbolic
-	// link or is not owned by the registered employee.
+	// StatePathUnsafe means an employee state directory (this device's,
+	// another device's or the legacy tunnel's), something in it or one of
+	// its parents is not as required. It also comes after files were written
+	// or the tunnel was installed, so its meaning does not say that nothing
+	// changed (story 3.7).
 	StatePathUnsafe Code = "STATE_PATH_UNSAFE"
 	// InteractiveTerminalRequired means the operation needs an interactive
 	// terminal.
@@ -267,7 +270,7 @@ var registry = []Entry{
 	{UnsupportedEnvironment, "环境不支持", "当前环境不支持安装（例如在 WSL 内运行），系统未做任何改动。", "换到受支持的环境后重试；在 WSL 内时请改到 Windows 宿主系统中安装。", ExitEnvironment, Text{"Unsupported environment", "This environment is not supported (for example inside WSL); nothing was changed.", "Try again in a supported environment; inside WSL, install on the Windows host instead."}},
 	{SmartAppControlEnabled, "智能应用控制已开启", "Windows 的智能应用控制处于开启状态，会阻止 remotecc 运行，系统未做任何改动。", "按命令输出中的步骤关闭智能应用控制，然后重新运行安装。", ExitEnvironment, Text{"Smart App Control is on", "Windows Smart App Control is on and would block remotecc; nothing was changed.", "Turn Smart App Control off as the output describes, then run the install again."}},
 	{InstallPathUnsafe, "安装目录不安全", "安装目录或它的某一级上级目录可以被非管理员账号修改，系统未做任何改动。", "把命令输出中指出的目录改为只有管理员可写后重试；无法处理时联系管理员。", ExitEnvironment, Text{"Install directory unsafe", "The install directory or one of its parents can be changed by a non-administrator account; nothing was changed.", "Make the directory named in the output writable by administrators only and try again; if you cannot, contact your administrator."}},
-	{StatePathUnsafe, "状态目录不安全", "员工状态目录或它的上级目录是符号链接，或不属于登记员工，没有写入任何文件。", "把该路径恢复为登记员工自己拥有的普通目录，然后重新运行安装。", ExitEnvironment, Text{"State directory unsafe", "The employee state directory or one of its parents is a symbolic link or not owned by the registered employee; no file was written.", "Make that path a plain directory owned by the registered employee again, then run the install again."}},
+	{StatePathUnsafe, "状态目录不安全", "某个员工状态目录（本设备、其他设备或旧隧道的）、它里面或它上级的某一项不符合要求（例如是符号链接、不属于登记员工、类型或权限不对），remotecc 没有改动它。", "把该路径恢复为登记员工自己拥有的普通目录，然后重新运行安装。", ExitEnvironment, Text{"State directory unsafe", "An employee state directory (this device's, another device's or the legacy tunnel's), something in it or one of its parents is not as required (for example a symbolic link, owned by another account, or of the wrong type or mode); remotecc did not change it.", "Make that path a plain directory owned by the registered employee again, then run the install again."}},
 	{InteractiveTerminalRequired, "需要交互终端", "这个操作需要交互式终端，当前不是交互式终端，没有启动任何程序。", "请员工在自己的终端窗口里直接运行 remotecc。", ExitEnvironment, Text{"Interactive terminal needed", "This needs an interactive terminal and there is none; nothing was started.", "Run remotecc directly in your own terminal window."}},
 	{DevBuildRefused, "拒绝开发构建", "当前程序是开发构建（版本 0.0.0-dev），默认不允许安装，系统未做任何改动。", "改用正式发布的版本安装；确实要安装开发构建时加上 --allow-dev-build。", ExitEnvironment, Text{"Development build refused", "This program is a development build (version 0.0.0-dev), which is not installed by default; nothing was changed.", "Install a released version instead; to install a development build anyway, add --allow-dev-build."}},
 	{BinarySignatureInvalid, "程序签名无效", "当前 remotecc 程序没有通过发布签名验证，系统未做任何改动。", "删除这个程序，按 README 的安装步骤重新获取后再运行安装。", ExitEnvironment, Text{"Program signature invalid", "This remotecc program did not pass the release signature check; nothing was changed.", "Delete this program, get it again as the README describes, then run the install."}},

@@ -380,6 +380,11 @@ func TestStatePathUnsafe(t *testing.T) {
 			if !strings.Contains(res.Detail, home) && !strings.Contains(res.Detail, ws) {
 				t.Errorf("detail %q", res.Detail)
 			}
+			// The meaning of the code no longer says that nothing was
+			// written (story 3.7), so step 9 says it in the next step.
+			if e, _ := codes.Lookup(codes.StatePathUnsafe); res.NextStep != "Nothing was changed. "+e.CLI.NextStep {
+				t.Errorf("next step %q", res.NextStep)
+			}
 		})
 	}
 	// A state directory that exists and is the employee's passes.

@@ -50,9 +50,10 @@ type Result struct {
 	// was not recorded.
 	LogPath string
 	// NextStep, when set, replaces the next step of the result code for a
-	// person. Only install sets it, when what other devices left on this
-	// Mac could not be cleaned up (see cleanOtherDevices): it says which
-	// device, what is wrong, and to run install again once that is fixed.
+	// person. Install sets it when what other devices left on this Mac
+	// could not be cleaned up (see cleanOtherDevices): it says which device,
+	// what is wrong, and to run install again once that is fixed; and when
+	// step 9 fails, to say that nothing was changed (nothingChanged).
 	NextStep string
 	// Legacy, set by uninstall when the device has legacy state, is what a
 	// person is told of the legacy tunnel; the field legacy_tunnel names
@@ -299,10 +300,10 @@ func (p *plan) checks(deps Deps, req Request) (*plan, *Result) {
 	}
 	// 9. The employee state directory and its parents.
 	if p.stateDir, err = paths.EmployeeStateDir(u.Home, b.DeviceID); err != nil {
-		return nil, p.fail(codes.StatePathUnsafe, fmt.Sprintf("no employee state directory below %q: %v", u.Home, err))
+		return nil, nothingChanged(p.fail(codes.StatePathUnsafe, fmt.Sprintf("no employee state directory below %q: %v", u.Home, err)))
 	}
 	if res := p.checkStateDir(ufs); res != nil {
-		return nil, res
+		return nil, nothingChanged(res)
 	}
 	// 10. A running tunnel of the bundle's tunnel name must be this
 	// device's, and one that can be restored.
@@ -400,6 +401,15 @@ func recordCode(err error) (codes.Code, string) {
 		return codes.InstallDowngradeRejected, "the state files were written by a newer version of remotecc"
 	}
 	return codes.InternalError, "cannot read antirollback.json: " + err.Error()
+}
+
+// nothingChanged says, in the next step of res, that nothing was changed.
+// STATE_PATH_UNSAFE also comes after files were written or the tunnel was
+// installed, so its meaning cannot say so; step 9 still can (story 3.7).
+func nothingChanged(res *Result) *Result {
+	e, _ := codes.Lookup(res.Code)
+	res.NextStep = "Nothing was changed. " + e.CLI.NextStep
+	return res
 }
 
 // checkStateDir is step 9: from the home directory down to the employee
