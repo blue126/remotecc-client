@@ -48,7 +48,7 @@ func TestRenderUp(t *testing.T) {
 		"待安装更新    无",
 		"自动检查更新  开",
 		"",
-		"回车 进入工作区 · c 连接 · d 断开 · a 开关自动检查 · r 刷新 · q 退出",
+		"回车 进入工作区 · c 连接 · d 断开 · a 开关自动检查 · r 刷新 · q 或 Esc 退出",
 	}, "\n")
 	if got := render(fxView(&s)); got != want {
 		t.Errorf("screen\n%s\nwant\n%s", got, want)
@@ -192,9 +192,39 @@ func TestRenderOutcome(t *testing.T) {
 func TestRenderHint(t *testing.T) {
 	s := upStatus()
 	v := fxView(&s)
-	v.hint = true
-	if got := render(v); !strings.HasSuffix(got, "\n请按下面的一个键。\n"+keys) {
+	v.note = keysHint
+	if got := render(v); !strings.HasSuffix(got, "\n请按下面的一个键；字母键没有反应时，请把输入法切换到英文（ABC）。\n"+keys) {
 		t.Errorf("screen\n%s", got)
+	}
+	if !strings.Contains(keys, "q 或 Esc 退出") {
+		t.Errorf("keys %q", keys)
+	}
+}
+
+// A daemon that took the connection but did not answer in time: no
+// DAEMON_NOT_RUNNING and no recovery step, for a query and for an action.
+func TestRenderNoAnswer(t *testing.T) {
+	v := fxView(nil)
+	v.late = true
+	got := render(v)
+	if !strings.HasPrefix(got, "remotecc\n"+noAnswer+"\n客户端版本    1.2.3\n") {
+		t.Errorf("screen\n%s", got)
+	}
+	s := upStatus()
+	for _, tc := range []struct {
+		sent bool
+		want string
+	}{{true, "\n连接：结果未知：守护进程没有及时回答，下一次刷新的状态会显示结果。\n\n"}, {false, "\n连接：守护进程没有及时回答，命令没有发出；请稍后再试。\n\n"}} {
+		v := fxView(&s)
+		v.done = &outcome{action: "连接", late: true, sent: tc.sent}
+		if got := render(v); !strings.Contains(got, tc.want) {
+			t.Errorf("sent %v: screen\n%s", tc.sent, got)
+		}
+	}
+	for _, text := range []string{noAnswer, outcomeUnknown, notSent} {
+		if strings.Contains(text, "DAEMON_NOT_RUNNING") || strings.Contains(text, "登录项") {
+			t.Errorf("%q", text)
+		}
 	}
 }
 

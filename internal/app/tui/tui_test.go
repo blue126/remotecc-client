@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -101,6 +104,9 @@ type screen struct {
 	m      tea.Model
 	msgs   chan tea.Msg
 	quit   bool
+	// queryTimeout and actionTimeout, when set before the model starts,
+	// replace those of the package.
+	queryTimeout, actionTimeout time.Duration
 }
 
 // newScreen starts the model against a daemon that answers statuses,
@@ -118,7 +124,7 @@ func newScreenWith(t *testing.T, edit func(*screen)) *screen {
 	d := &daemon{statuses: []control.StatusData{upStatus()}, answers: map[string]codes.Code{}, silent: map[string]bool{}, held: map[string]chan struct{}{}}
 	s := &screen{t: t, daemon: d, dialer: &fake.ControlDialer{Handler: d.handle}, clock: fake.NewClock(fxNow), msgs: make(chan tea.Msg, 16)}
 	edit(s)
-	s.m = newModel(Deps{Control: s.dialer, Clock: s.clock, Location: fxZone, Version: "1.2.3"})
+	s.m = newModel(Deps{Control: s.dialer, Clock: s.clock, Location: fxZone, Version: "1.2.3", queryTimeout: s.queryTimeout, actionTimeout: s.actionTimeout})
 	s.run(s.m.Init())
 	return s
 }
@@ -347,24 +353,55 @@ func TestScreenRefreshWaits(t *testing.T) {
 	s.wantRequests("status", "up", "status")
 }
 
+// wantRecovery checks the step after DAEMON_NOT_RUNNING on got: on macOS
+// the login item step, elsewhere the next step of the registry.
+func wantRecovery(t *testing.T, got string) {
+	t.Helper()
+	entry, _ := codes.Lookup(codes.DaemonNotRunning)
+	if runtime.GOOS == "darwin" {
+		if !strings.Contains(got, "（DAEMON_NOT_RUNNING）\n到“系统设置 → 通用 → 登录项与扩展”重新打开 remotecc") {
+			t.Errorf("no macOS recovery:\n%s", got)
+		}
+		return
+	}
+	if recovery != "" || !strings.Contains(got, "（DAEMON_NOT_RUNNING）\n"+entry.NextStep+"\n") {
+		t.Errorf("recovery %q, screen\n%s", recovery, got)
+	}
+}
+
 // R7: a daemon that cannot be reached, with the recovery step.
 func TestScreenDaemonUnreachable(t *testing.T) {
 	for name, edit := range map[string]func(*screen){
-		"no endpoint": func(s *screen) { s.dialer.Handler, s.dialer.Err = nil, fmt.Errorf("dial: %w", port.ErrNoEndpoint) },
-		"no answer":   func(s *screen) { s.daemon.silent[control.CmdStatus] = true },
+		"no endpoint":     func(s *screen) { s.dialer.Handler, s.dialer.Err = nil, fmt.Errorf("dial: %w", port.ErrNoEndpoint) },
+		"connection ends": func(s *screen) { s.daemon.silent[control.CmdStatus] = true },
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newScreenWith(t, edit)
 			nextOf[statusMsg](s)
 			got := s.view()
-			want := "守护进程未运行（DAEMON_NOT_RUNNING）\n" + nextStep(codes.DaemonNotRunning, recovery) + "\n"
-			if !strings.Contains(got, want) || strings.Contains(got, "连接状态") {
+			if !strings.Contains(got, "\n守护进程未运行（DAEMON_NOT_RUNNING）\n") || strings.Contains(got, "连接状态") {
 				t.Errorf("screen\n%s", got)
 			}
-			if recovery != "" && !strings.Contains(got, "系统设置 → 通用 → 登录项与扩展") {
-				t.Errorf("no recovery:\n%s", got)
-			}
+			wantRecovery(t, got)
 		})
+	}
+}
+
+// R7: a daemon that takes the connection and does not answer in time is no
+// sign that none runs: no DAEMON_NOT_RUNNING, no recovery step.
+func TestScreenStatusTimeout(t *testing.T) {
+	held := make(chan struct{})
+	defer close(held)
+	s := newScreenWith(t, func(s *screen) {
+		s.queryTimeout = 50 * time.Millisecond
+		s.daemon.held[control.CmdStatus] = held
+	})
+	if msg := nextOf[statusMsg](s); !msg.late {
+		t.Errorf("%+v", msg)
+	}
+	got := s.view()
+	if !strings.Contains(got, "\n"+noAnswer+"\n") || strings.Contains(got, "DAEMON_NOT_RUNNING") || strings.Contains(got, "登录项") {
+		t.Errorf("screen\n%s", got)
 	}
 }
 
@@ -443,21 +480,71 @@ func TestScreenConnect(t *testing.T) {
 	}
 }
 
-// R11: an action that gets no answer shows DAEMON_NOT_RUNNING.
+// R11: an action whose daemon cannot be reached shows DAEMON_NOT_RUNNING.
 func TestScreenActionWithoutDaemon(t *testing.T) {
 	s := newScreen(t)
 	nextOf[statusMsg](s)
-	s.mute(control.CmdUp)
+	s.dialer.Handler, s.dialer.Err = nil, fmt.Errorf("dial: %w", port.ErrNoEndpoint)
 	s.press(key('c'))
 	nextOf[actionMsg](s)
 	nextOf[statusMsg](s)
-	if !strings.Contains(s.view(), "\n连接：守护进程未运行（DAEMON_NOT_RUNNING）\n"+nextStep(codes.DaemonNotRunning, recovery)+"\n") {
-		t.Errorf("screen\n%s", s.view())
+	got := s.view()
+	if !strings.Contains(got, "\n连接：守护进程未运行（DAEMON_NOT_RUNNING）\n") {
+		t.Errorf("screen\n%s", got)
+	}
+	wantRecovery(t, got)
+}
+
+// R11: an action that a daemon took but did not answer in time, or whose
+// answer got lost, has an outcome that the next status shows: no
+// DAEMON_NOT_RUNNING and no recovery step.
+func TestScreenActionWithoutAnswer(t *testing.T) {
+	for name, tc := range map[string]struct {
+		edit func(s *screen, held chan struct{})
+		want string
+	}{
+		"connection ends": {func(s *screen, _ chan struct{}) { s.daemon.silent[control.CmdUp] = true }, outcomeUnknown},
+		"newer code":      {func(s *screen, _ chan struct{}) { s.daemon.answers[control.CmdUp] = codes.Code("SOME_LATER_CODE") }, outcomeUnknown},
+		"too late":        {func(s *screen, held chan struct{}) { s.daemon.held[control.CmdUp] = held }, outcomeUnknown},
+		"no handshake": {func(s *screen, held chan struct{}) {
+			// The second connection, that of up, gets no Hello.
+			var n atomic.Int32
+			s.dialer.Handler = func(conn net.Conn) {
+				if n.Add(1) != 2 {
+					s.daemon.handle(conn)
+					return
+				}
+				defer conn.Close()
+				<-held
+			}
+		}, notSent},
+	} {
+		t.Run(name, func(t *testing.T) {
+			held := make(chan struct{})
+			defer close(held)
+			s := newScreenWith(t, func(s *screen) {
+				s.actionTimeout = 50 * time.Millisecond
+				tc.edit(s, held)
+			})
+			nextOf[statusMsg](s)
+			s.press(key('c'))
+			if msg := nextOf[actionMsg](s); !msg.late {
+				t.Errorf("%+v", msg)
+			}
+			nextOf[statusMsg](s)
+			got := s.view()
+			if !strings.Contains(got, "\n连接："+tc.want+"\n") || strings.Contains(got, "DAEMON_NOT_RUNNING") || strings.Contains(got, "登录项") {
+				t.Errorf("screen\n%s", got)
+			}
+			if !strings.Contains(got, "连接状态      已连接\n") {
+				t.Errorf("no status after the action:\n%s", got)
+			}
+		})
 	}
 }
 
-// R11: a sends set-auto-check with the opposite of the value shown, on
-// when no status is known.
+// R11: a sends set-auto-check with the opposite of the value shown, and
+// nothing while no status is known.
 func TestScreenAutoCheck(t *testing.T) {
 	off := upStatus()
 	off.AutoCheck = false
@@ -465,17 +552,12 @@ func TestScreenAutoCheck(t *testing.T) {
 		status *control.StatusData
 		want   string
 	}{
-		"on":        {ptr(upStatus()), `set-auto-check {"state":"off"}`},
-		"off":       {&off, `set-auto-check {"state":"on"}`},
-		"no status": {nil, `set-auto-check {"state":"on"}`},
+		"on":  {ptr(upStatus()), `set-auto-check {"state":"off"}`},
+		"off": {&off, `set-auto-check {"state":"on"}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newScreenWith(t, func(s *screen) {
-				if tc.status == nil {
-					s.mute(control.CmdStatus)
-				} else {
-					s.daemon.statuses = []control.StatusData{*tc.status}
-				}
+				s.daemon.statuses = []control.StatusData{*tc.status}
 			})
 			nextOf[statusMsg](s)
 			s.press(key('a'))
@@ -490,6 +572,26 @@ func TestScreenAutoCheck(t *testing.T) {
 		})
 	}
 
+	// Without a status: nothing is sent, and the screen asks to refresh.
+	for name, edit := range map[string]func(*screen){
+		"no answer yet": func(s *screen) { s.daemon.held[control.CmdStatus] = make(chan struct{}) },
+		"failed":        func(s *screen) { s.mute(control.CmdStatus) },
+	} {
+		s := newScreenWith(t, edit)
+		if name == "failed" {
+			nextOf[statusMsg](s)
+		}
+		if s.press(key('a')) {
+			t.Errorf("%s: a sent something", name)
+		}
+		if got := s.view(); !strings.Contains(got, "\n"+needStatus+"\n"+keys) || slices.ContainsFunc(s.daemon.got(), func(r string) bool { return strings.HasPrefix(r, control.CmdSetAutoCheck) }) {
+			t.Errorf("%s: requests %q, screen\n%s", name, s.daemon.got(), got)
+		}
+		if name == "no answer yet" {
+			close(s.daemon.held[control.CmdStatus])
+		}
+	}
+
 	s := newScreen(t)
 	nextOf[statusMsg](s)
 	s.answer(control.CmdSetAutoCheck, codes.InternalError)
@@ -499,6 +601,104 @@ func TestScreenAutoCheck(t *testing.T) {
 	e, _ := codes.Lookup(codes.InternalError)
 	if !strings.Contains(s.view(), "\n自动检查更新：内部错误（INTERNAL_ERROR）\n"+e.NextStep+"\n") {
 		t.Errorf("screen\n%s", s.view())
+	}
+}
+
+// R11: after an OK set-auto-check the value set shows at once, so that a
+// pressed again before the next status sends the opposite of it; a failed
+// one leaves the value shown.
+func TestScreenAutoCheckTwice(t *testing.T) {
+	s := newScreen(t) // auto check on
+	nextOf[statusMsg](s)
+	held := make(chan struct{})
+	defer close(held)
+	s.hold(control.CmdStatus, held) // the status after the action does not come
+	s.press(key('a'))
+	nextOf[actionMsg](s)
+	if got := s.view(); !strings.Contains(got, "自动检查更新  关\n") {
+		t.Errorf("screen\n%s", got)
+	}
+	s.press(key('a'))
+	nextOf[actionMsg](s)
+	s.waitRequests(5)
+	s.wantRequests("status", `set-auto-check {"state":"off"}`, "status", `set-auto-check {"state":"on"}`, "status")
+	if got := s.view(); !strings.Contains(got, "自动检查更新  开\n") {
+		t.Errorf("screen\n%s", got)
+	}
+
+	s = newScreen(t)
+	nextOf[statusMsg](s)
+	s.hold(control.CmdStatus, held)
+	s.answer(control.CmdSetAutoCheck, codes.InternalError)
+	s.press(key('a'))
+	nextOf[actionMsg](s)
+	if got := s.view(); !strings.Contains(got, "自动检查更新  开\n") {
+		t.Errorf("failed: screen\n%s", got)
+	}
+}
+
+// R7: keys are matched by the key, not by the text it produced: with an
+// input method or another layout, a terminal that reports the key on a
+// PC-101 layout (BaseCode) still works. Esc quits, the Enter of the keypad
+// enters, shift does not matter, and text without a known key gets the hint.
+func TestScreenKeysByBaseCode(t *testing.T) {
+	ime := func(text string, base rune) tea.KeyPressMsg {
+		r := []rune(text)[0]
+		return tea.KeyPressMsg{Code: r, BaseCode: base, Text: text}
+	}
+	s := newScreen(t)
+	nextOf[statusMsg](s)
+	held := make(chan struct{})
+	s.hold(control.CmdUp, held)
+	s.press(ime("从", 'c'))
+	if s.model().waiting != waitingUp {
+		t.Errorf("c by its base code does not connect:\n%s", s.view())
+	}
+	close(held)
+	nextOf[actionMsg](s)
+	nextOf[statusMsg](s)
+	s.press(ime("啊", 'r'))
+	nextOf[statusMsg](s)
+	s.wantRequests("status", "up", "status", "status")
+
+	s.press(ime("中", 0))
+	if s.model().note != keysHint {
+		t.Errorf("no hint for text without a key:\n%s", s.view())
+	}
+
+	for name, k := range map[string]tea.KeyPressMsg{
+		"esc": {Code: tea.KeyEscape}, "q by base code": ime("й", 'q'), "shift+q": {Code: 'q', ShiftedCode: 'Q', Mod: tea.ModShift, Text: "Q"},
+	} {
+		s := newScreen(t)
+		nextOf[statusMsg](s)
+		s.press(k)
+		nextOf[tea.QuitMsg](s)
+		if !s.quit || s.model().enter {
+			t.Errorf("%s: quit %v, enter %v", name, s.quit, s.model().enter)
+		}
+	}
+
+	s = newScreen(t)
+	nextOf[statusMsg](s)
+	s.press(tea.KeyPressMsg{Code: tea.KeyKpEnter})
+	nextOf[tea.QuitMsg](s)
+	if !s.model().enter {
+		t.Error("the Enter of the keypad does not enter")
+	}
+}
+
+// The bounds of the screen follow those of control and of the daemon: the
+// answer of up has the whole of control.CommandTimeout, the handshake
+// before it control.ClientTimeout; the waiting line names the time.
+func TestTimeouts(t *testing.T) {
+	if actionTimeout < control.CommandTimeout+control.ClientTimeout {
+		t.Errorf("actionTimeout %v, CommandTimeout %v, ClientTimeout %v", actionTimeout, control.CommandTimeout, control.ClientTimeout)
+	}
+	if queryTimeout < 2*control.ClientTimeout {
+		t.Errorf("queryTimeout %v", queryTimeout)
+	}
+	if want := fmt.Sprintf("最长等待 %d 分钟", int(control.CommandTimeout.Round(time.Minute)/time.Minute)); !strings.Contains(waitingUp, want) || control.CommandTimeout < time.Minute {
+		t.Errorf("%q", waitingUp)
 	}
 }
 
@@ -525,9 +725,9 @@ func TestScreenBusy(t *testing.T) {
 	}
 }
 
-// R7: q, Q and Ctrl-C quit without entering.
+// R7: q, Q, Esc and Ctrl-C quit without entering.
 func TestScreenQuit(t *testing.T) {
-	for _, k := range []tea.KeyPressMsg{key('q'), key('Q'), ctrlC} {
+	for _, k := range []tea.KeyPressMsg{key('q'), key('Q'), {Code: tea.KeyEscape}, ctrlC} {
 		s := newScreen(t)
 		nextOf[statusMsg](s)
 		s.press(k)
@@ -631,6 +831,71 @@ func TestRun(t *testing.T) {
 			}
 			_ = keys.Close()
 		})
+	}
+}
+
+// R7: once Run has ended with Enter, nothing of the program reads the
+// input any more: what is typed after it is there for mosh. The input is a
+// pipe of the system, as os.Stdin is a file in production.
+func TestRunHandsBackInput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the screen does not run on Windows yet")
+	}
+	d := &daemon{statuses: []control.StatusData{upStatus()}, answers: map[string]codes.Code{}, silent: map[string]bool{}, held: map[string]chan struct{}{}}
+	deps := Deps{Control: &fake.ControlDialer{Handler: d.handle}, Clock: fake.NewClock(fxNow), Location: fxZone, Version: "1.2.3",
+		options: []tea.ProgramOption{tea.WithWindowSize(100, 30)}}
+	in, keys, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	defer keys.Close()
+	var out syncBuffer
+	go func() {
+		deadline := time.Now().Add(10 * time.Second)
+		for !strings.Contains(out.String(), "已连接") {
+			if time.Now().After(deadline) {
+				t.Error("the status never showed")
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		_, _ = keys.WriteString("\r")
+	}()
+	done := make(chan bool, 1)
+	go func() {
+		_, enter, err := deps.Run(in, &out)
+		if err != nil {
+			t.Error(err)
+		}
+		done <- enter
+	}()
+	select {
+	case enter := <-done:
+		if !enter {
+			t.Fatal("Run did not end with Enter")
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatalf("Run did not end; output %q", out.String())
+	}
+
+	if _, err := keys.WriteString("after enter"); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, 0, 16)
+	buf := make([]byte, 16)
+	for len(got) < len("after enter") {
+		n, err := in.Read(buf)
+		got = append(got, buf[:n]...)
+		if err != nil {
+			break
+		}
+	}
+	if string(got) != "after enter" {
+		t.Errorf("read %q after Run, want %q", got, "after enter")
 	}
 }
 

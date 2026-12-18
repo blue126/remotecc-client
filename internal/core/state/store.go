@@ -3,6 +3,7 @@ package state
 import (
 	"errors"
 	"io/fs"
+	"slices"
 	"sync"
 	"time"
 
@@ -159,8 +160,17 @@ type Prepared struct {
 	deviceID string
 	issuedAt time.Time
 	device   []byte
-	state    []byte
+	state    State
+	routes   []string // the names of the routes of the bundle
+	keep     bool     // Commit keeps the choices of the employee
 }
+
+// KeepChoices makes Commit keep the choices of the employee from the
+// state.json it replaces: auto_check, and the route when the bundle has a
+// route of that name. A state.json that is missing or not valid leaves
+// those of the state given to PrepareInstall, as does a route that the
+// bundle does not have.
+func (p *Prepared) KeepChoices() { p.keep = true }
 
 // PrepareInstall checks, without writing anything, that Commit can record the
 // installation of b with the state st.
@@ -170,7 +180,10 @@ func (s *Store) PrepareInstall(b *bundle.Bundle, st State) (*Prepared, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p := &Prepared{store: s, deviceID: b.DeviceID, issuedAt: b.IssuedAt}
+	p := &Prepared{store: s, deviceID: b.DeviceID, issuedAt: b.IssuedAt, state: st}
+	for _, e := range b.Root.Endpoints {
+		p.routes = append(p.routes, e.Name)
+	}
 	if _, err := p.check(); err != nil {
 		return nil, err
 	}
@@ -184,15 +197,39 @@ func (s *Store) PrepareInstall(b *bundle.Bundle, st State) (*Prepared, error) {
 	if p.device, err = device.encode(); err != nil {
 		return nil, ErrInvalid
 	}
-	if p.state, err = st.encode(); err != nil {
+	state, err := st.encode()
+	if err != nil {
 		return nil, ErrInvalid
 	}
-	for _, data := range [][]byte{p.device, p.state} {
+	for _, data := range [][]byte{p.device, state} {
 		if err := checkSize(data); err != nil {
 			return nil, err
 		}
 	}
 	return p, nil
+}
+
+// kept is the state to write: that of PrepareInstall, with the choices of
+// the employee from the current state.json when they are kept. The caller
+// holds the lock.
+func (p *Prepared) kept() State {
+	st := p.state
+	if !p.keep {
+		return st
+	}
+	d, err := p.store.load(p.store.files.State)
+	if err != nil || d.newer() {
+		return st
+	}
+	old, ok := decodeState(d)
+	if !ok {
+		return st
+	}
+	st.AutoCheck = old.AutoCheck
+	if slices.Contains(p.routes, old.Route) {
+		st.Route = old.Route
+	}
+	return st
 }
 
 // check reads the three files and returns the new antirollback.json. The
@@ -213,7 +250,8 @@ func (p *Prepared) check() ([]byte, error) {
 
 // Commit repeats the checks and writes antirollback.json, device.json and
 // state.json, in this order, up to the first error. The last two are replaced
-// as a whole.
+// as a whole; with KeepChoices, state.json keeps the choices of the employee
+// that the one it replaces holds.
 func (p *Prepared) Commit() error {
 	s := p.store
 	s.mu.Lock()
@@ -222,13 +260,20 @@ func (p *Prepared) Commit() error {
 	if err != nil {
 		return err
 	}
+	state, err := p.kept().encode()
+	if err != nil {
+		return ErrInvalid
+	}
+	if err := checkSize(state); err != nil {
+		return err
+	}
 	if err := s.write(s.files.AntiRollback, record); err != nil {
 		return err
 	}
 	if err := s.write(s.files.Device, p.device); err != nil {
 		return err
 	}
-	return s.write(s.files.State, p.state)
+	return s.write(s.files.State, state)
 }
 
 // load reads a file.

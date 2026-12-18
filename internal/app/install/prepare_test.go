@@ -245,6 +245,47 @@ func TestReinstall(t *testing.T) {
 	}
 }
 
+// A reinstall keeps the choices of the employee from state.json: auto_check,
+// and the route while the bundle has it; otherwise, or without a valid
+// state.json, auto_check is on and the route the first of the bundle.
+func TestReinstallKeepsChoices(t *testing.T) {
+	e := newTestEnv(t)
+	wantCode(t, Run(e.deps, Request{}), codes.Installed)
+	s := e.store()
+	wantState := func(name, route string, autoCheck bool) {
+		t.Helper()
+		st, err := s.State()
+		if err != nil || st.Route != route || st.AutoCheck != autoCheck || st.Employee.Value != "501" {
+			t.Errorf("%s: state %+v, %v", name, st, err)
+		}
+	}
+	reinstall := func(name string) {
+		t.Helper()
+		e.svc = fake.NewInstalledService(true)
+		e.deps.Service = e.svc
+		wantCode(t, Run(e.deps, Request{}), codes.Installed)
+		wantCalls(t, e.svc, "Status", "Status", "Stop", "Start")
+	}
+
+	must(t, s.SetAutoCheck(false))
+	must(t, s.SetRoute("备用线路"))
+	reinstall("kept")
+	wantState("kept", "备用线路", false)
+
+	must(t, s.SetRoute("旧线路")) // not in the bundle
+	reinstall("route gone")
+	wantState("route gone", "主线路", false)
+
+	must(t, e.priv.WriteFileAtomic(root+"/state.json", []byte("{"), 0o600))
+	reinstall("corrupt")
+	wantState("corrupt", "主线路", true)
+
+	must(t, s.SetAutoCheck(false))
+	must(t, e.priv.Remove(root+"/state.json"))
+	reinstall("missing")
+	wantState("missing", "主线路", true)
+}
+
 // R7: a run that switched current and then failed leaves current as the
 // version before it unknown; the run that completes trims versions/ to
 // current and the highest other version.

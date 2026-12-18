@@ -373,6 +373,58 @@ func TestCommitKeepsWhatWasRecordedSince(t *testing.T) {
 	}
 }
 
+// KeepChoices keeps auto_check, and the route while the bundle has it, from
+// the state.json that Commit replaces, as it is when Commit runs; without
+// it, or without a valid state.json, the state given to PrepareInstall is
+// written.
+func TestCommitKeepsChoices(t *testing.T) {
+	for name, tc := range map[string]struct {
+		keep      bool
+		route     string // set after PrepareInstall; "" leaves 主线路, not in the bundle
+		old       string // replaces state.json when set
+		wantRoute string
+		wantCheck bool
+	}{
+		"kept":       {keep: true, route: "line2", wantRoute: "line2", wantCheck: false},
+		"route gone": {keep: true, wantRoute: "线路一", wantCheck: false},
+		"not kept":   {keep: false, route: "line2", wantRoute: "线路一", wantCheck: true},
+		"corrupt":    {keep: true, old: "{", wantRoute: "线路一", wantCheck: true},
+		"not valid":  {keep: true, old: withField(t, withField(t, baseState, "auto_check", "false"), "route", `""`), wantRoute: "线路一", wantCheck: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := installed(t)
+			p, err := e.s.PrepareInstall(testBundle(), testState())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.keep {
+				p.KeepChoices()
+			}
+			// What changes after PrepareInstall counts: the daemon may change
+			// state.json until it is stopped.
+			if err := e.s.SetAutoCheck(false); err != nil {
+				t.Fatal(err)
+			}
+			if tc.route != "" {
+				if err := e.s.SetRoute(tc.route); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.old != "" {
+				e.put(e.files.State, tc.old)
+			}
+			if err := p.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			want := testState()
+			want.SchemaVersion, want.Route, want.AutoCheck = 1, tc.wantRoute, tc.wantCheck
+			if st, err := e.newStore().State(); err != nil || st != want {
+				t.Errorf("%+v, %v, want %+v", st, err, want)
+			}
+		})
+	}
+}
+
 // ---- device bundles ----
 
 const vectorDir = "../../../docs/contracts/testdata/bundle-v3"

@@ -279,6 +279,16 @@ func TestUpBudget(t *testing.T) {
 	})
 }
 
+// TestUpBudgetFitsTheClient ties the wait of up to the client: up answers
+// at its deadline, after at most one more read of the handshake, well
+// before control.SendCommand stops waiting for the answer, so that a slow
+// up that succeeds is not taken for a daemon that did not answer.
+func TestUpBudgetFitsTheClient(t *testing.T) {
+	if upBudget+pollInterval >= control.CommandTimeout {
+		t.Errorf("upBudget %v + pollInterval %v, control.CommandTimeout %v", upBudget, pollInterval, control.CommandTimeout)
+	}
+}
+
 func TestTwoUps(t *testing.T) {
 	bubble(t, func(t *testing.T) {
 		e := disconnected(t)

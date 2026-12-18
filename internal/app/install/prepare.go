@@ -63,7 +63,11 @@ func layoutOf(roots paths.Roots, version string) (layout, error) {
 //     the install directory has changed but the data root and install.log.
 //  4. The binary goes to versions/<version>/remotecc and current is switched
 //     to it; wg.key is created, kept or replaced; Commit writes
-//     antirollback.json, device.json and state.json.
+//     antirollback.json, device.json and state.json. state.json keeps the
+//     choices of the employee from the one it replaces, read then, with the
+//     daemon stopped: auto_check, and the route when the new bundle has it
+//     (else its first route); without a valid state.json, auto_check is on
+//     and the route the first of the bundle.
 //  5. A confirmed legacy tunnel is taken down (see stopLegacy): the
 //     switch-over starts, and from here on every failure rolls back (see
 //     rollback). Nothing before this step touches the legacy tunnel.
@@ -95,6 +99,7 @@ func prepare(deps Deps, p *plan, then func(prior port.ServiceStatus) Result) Res
 	if err != nil {
 		return p.stateFailure(err)
 	}
+	prepared.KeepChoices()
 
 	// From here on the install directory changes.
 	if err := deps.PrivFS.MkdirAll(deps.Roots.Data, paths.ProgramDirMode); err != nil {

@@ -331,3 +331,76 @@ func TestSendCommandWaitsLongerForTheAnswer(t *testing.T) {
 	}
 	d.Wait()
 }
+
+// A daemon that took the connection and then did not answer in time, or
+// whose answer to a command that was written got lost, is a NoAnswerError,
+// with Sent once the command was written; a dial that fails and a refusal
+// are not.
+func TestNoAnswer(t *testing.T) {
+	// answers runs a daemon that greets, reads the request and then calls
+	// after.
+	answers := func(after func(conn net.Conn)) *fake.ControlDialer {
+		return &fake.ControlDialer{Handler: func(conn net.Conn) {
+			defer conn.Close()
+			r := bufio.NewReader(conn)
+			greets(`{"v":"1.0"}`)(conn, r)
+			if _, err := r.ReadString('\n'); err != nil {
+				return
+			}
+			after(conn)
+		}}
+	}
+	waits := func(conn net.Conn) { _, _ = conn.Read(make([]byte, 1)) } // until the client gives up
+	silent := &fake.ControlDialer{Handler: func(conn net.Conn) {
+		defer conn.Close()
+		_, _ = bufio.NewReader(conn).ReadString('\n')
+		_, _ = conn.Read(make([]byte, 1))
+	}}
+	for name, tc := range map[string]struct {
+		d        *fake.ControlDialer
+		noAnswer bool
+		sent     bool
+	}{
+		"no handshake":    {silent, true, false},
+		"late answer":     {answers(waits), true, true},
+		"connection ends": {answers(func(net.Conn) {}), true, true},
+		"newer code": {answers(func(conn net.Conn) {
+			_, _ = conn.Write([]byte(`{"id":"1","code":"SOME_LATER_CODE","data":null,"next":null}` + "\n"))
+		}), true, true},
+		"no daemon": {&fake.ControlDialer{}, false, false},
+		"refused":   {&fake.ControlDialer{Err: port.ErrRefused}, false, false},
+		"busy": {&fake.ControlDialer{Handler: func(c net.Conn) {
+			_, _ = c.Write([]byte(`{"id":null,"code":"CONTROL_BUSY","data":null,"next":null}` + "\n"))
+			_ = c.Close()
+		}}, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := sendCommand(context.Background(), tc.d, CmdUp, nil, 50*time.Millisecond, 50*time.Millisecond)
+			var late *NoAnswerError
+			if errors.As(err, &late) != tc.noAnswer || tc.noAnswer && late.Sent != tc.sent {
+				t.Errorf("%v (%T)", err, err)
+			}
+			if tc.noAnswer && CodeOf(err) != codes.DaemonNotRunning {
+				t.Errorf("code %s", CodeOf(err))
+			}
+			tc.d.Wait()
+		})
+	}
+
+	// A status query: a timeout is a NoAnswerError, a connection that ends
+	// is not.
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	d := answers(waits)
+	_, err := QueryStatus(ctx, d)
+	var late *NoAnswerError
+	if !errors.As(err, &late) || late.Sent || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("late status: %v", err)
+	}
+	d.Wait()
+	d = answers(func(net.Conn) {})
+	if _, err := QueryStatus(context.Background(), d); err == nil || errors.As(err, &late) {
+		t.Errorf("ended status: %v", err)
+	}
+	d.Wait()
+}

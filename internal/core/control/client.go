@@ -33,6 +33,38 @@ var (
 	ErrVersion = errors.New("control: the daemon speaks another major version")
 )
 
+// NoAnswerError reports a daemon that took the connection but gave no answer
+// in time, or, once the command was written, no answer that could be read:
+// the connection ended, or the answer broke the protocol, as one with a
+// newer result code would. A daemon took the connection, so this is no sign
+// that none runs; CodeOf still gives DAEMON_NOT_RUNNING for it, and a caller
+// that tells the two apart looks for it first. Its error is that of the
+// read or write: a context error, or ErrProtocol.
+type NoAnswerError struct {
+	// Sent says that the command had been written: the daemon may have
+	// acted on it, and only a later status shows whether it did.
+	Sent bool
+	err  error
+}
+
+func (e *NoAnswerError) Error() string {
+	if e.Sent {
+		return "control: the command was sent but its answer was lost: " + e.err.Error()
+	}
+	return "control: the daemon did not answer in time: " + e.err.Error()
+}
+
+func (e *NoAnswerError) Unwrap() error { return e.err }
+
+// unanswered wraps err in a *NoAnswerError when the command was sent, or
+// when err is a timeout; other errors are returned as they are.
+func unanswered(err error, sent bool) error {
+	if err == nil || !sent && !errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return &NoAnswerError{Sent: sent, err: err}
+}
+
 // Refused is the refusal line that a daemon sends in place of its Hello.
 type Refused struct {
 	// Code is codes.NotAuthorized, codes.ControlBusy or
@@ -53,7 +85,8 @@ type Client struct {
 	conn    net.Conn
 	lines   *lineReader
 	timeout time.Duration
-	next    int // the number of the next request
+	next    int  // the number of the next request
+	sent    bool // the request of the last Call was written
 }
 
 // Open does the handshake on conn and returns the client. It takes over
@@ -175,6 +208,7 @@ func parseResponse(line []byte) (Response, bool) {
 func (c *Client) Call(ctx context.Context, cmd string, args any) (Response, error) {
 	stop := c.limit(ctx)
 	defer stop()
+	c.sent = false
 	id := strconv.Itoa(c.next)
 	c.next++
 	req := Request{ID: id, Cmd: cmd}
@@ -195,6 +229,7 @@ func (c *Client) Call(ctx context.Context, cmd string, args any) (Response, erro
 	if _, err := c.conn.Write(line); err != nil {
 		return Response{}, c.cause(ctx, err)
 	}
+	c.sent = true
 	answer, err := c.lines.next()
 	if err != nil {
 		return Response{}, c.cause(ctx, err)
@@ -251,7 +286,8 @@ func (c *Client) cause(ctx context.Context, err error) error {
 }
 
 // QueryStatus connects to the daemon through d and asks for its status once.
-// CodeOf gives the result code of an error.
+// CodeOf gives the result code of an error. A daemon that took the
+// connection but did not answer in time is a *NoAnswerError.
 func QueryStatus(ctx context.Context, d port.ControlDialer) (StatusData, error) {
 	conn, err := d.Dial(ctx)
 	if err != nil {
@@ -259,17 +295,20 @@ func QueryStatus(ctx context.Context, d port.ControlDialer) (StatusData, error) 
 	}
 	c, err := Open(ctx, conn)
 	if err != nil {
-		return StatusData{}, err
+		return StatusData{}, unanswered(err, false)
 	}
 	defer c.Close()
-	return c.Status(ctx)
+	s, err := c.Status(ctx)
+	return s, unanswered(err, false)
 }
 
 // SendCommand connects to the daemon through d and sends one command, cmd
 // with args (nil for none), and returns the code of the answer, whatever it
 // is. The handshake takes no longer than ClientTimeout, the answer no longer
 // than CommandTimeout, and nothing beyond ctx. CodeOf gives the result code
-// of an error.
+// of an error. A daemon that took the connection but did not answer in time,
+// and any failure to read the answer once the command was written, is a
+// *NoAnswerError.
 func SendCommand(ctx context.Context, d port.ControlDialer, cmd string, args any) (codes.Code, error) {
 	return sendCommand(ctx, d, cmd, args, ClientTimeout, CommandTimeout)
 }
@@ -281,13 +320,13 @@ func sendCommand(ctx context.Context, d port.ControlDialer, cmd string, args any
 	}
 	c, err := open(ctx, conn, handshake)
 	if err != nil {
-		return "", err
+		return "", unanswered(err, false)
 	}
 	defer c.Close()
 	c.timeout = answer
 	resp, err := c.Call(ctx, cmd, args)
 	if err != nil {
-		return "", err
+		return "", unanswered(err, c.sent)
 	}
 	return resp.Code, nil
 }
@@ -296,7 +335,8 @@ func sendCommand(ctx context.Context, d port.ControlDialer, cmd string, args any
 // ControlDialer: NOT_AUTHORIZED for a connection that the system or the
 // daemon refused for the account, the code of another refusal,
 // PROTOCOL_MISMATCH for another major version, and DAEMON_NOT_RUNNING for
-// everything else, since no daemon that works answered.
+// everything else, since no daemon that works answered. That includes a
+// *NoAnswerError, which a caller that can say more looks for first.
 func CodeOf(err error) codes.Code {
 	var refused *Refused
 	switch {

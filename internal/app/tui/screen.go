@@ -39,18 +39,34 @@ const (
 	stale        = "握手过期"
 	staleReasons = "可能原因：设备被停用、超出配额、本机网络"
 
-	keys     = "回车 进入工作区 · c 连接 · d 断开 · a 开关自动检查 · r 刷新 · q 退出"
-	keysHint = "请按下面的一个键。"
+	keys     = "回车 进入工作区 · c 连接 · d 断开 · a 开关自动检查 · r 刷新 · q 或 Esc 退出"
+	keysHint = "请按下面的一个键；字母键没有反应时，请把输入法切换到英文（ABC）。"
+	// needStatus answers a without a status: the value to switch to is not
+	// known.
+	needStatus = "还不知道自动检查更新现在是开还是关，请先按 r 刷新状态。"
+
+	// The daemon took the connection but did not answer in time: it may
+	// run and be busy, so neither DAEMON_NOT_RUNNING nor its recovery step.
+	noAnswer = "守护进程没有及时回答；稍后自动刷新，也可以按 r 重试。"
+	// The command was written and its answer got lost: the daemon may have
+	// done it.
+	outcomeUnknown = "结果未知：守护进程没有及时回答，下一次刷新的状态会显示结果。"
+	// The daemon took the connection and did not answer before the command
+	// was written.
+	notSent = "守护进程没有及时回答，命令没有发出；请稍后再试。"
 
 	// The names of the actions, in front of the copy of their answer.
 	actionUp        = "连接"
 	actionDown      = "断开"
 	actionAutoCheck = "自动检查更新"
 
-	waitingUp   = "正在连接，最长等待 2 分钟……"
 	waitingDown = "正在断开……"
 	waitingAuto = "正在切换自动检查更新……"
 )
+
+// waitingUp says that up runs, and how long the screen waits for its
+// answer, in whole minutes.
+var waitingUp = fmt.Sprintf("正在连接，最长等待 %d 分钟……", control.CommandTimeout.Round(time.Minute)/time.Minute)
 
 // labelWidth is the width of the label column, in terminal cells.
 const labelWidth = 14
@@ -58,19 +74,24 @@ const labelWidth = 14
 // outcome is the answer to an action.
 type outcome struct {
 	action string
-	code   codes.Code
+	code   codes.Code // of the answer, unless late is set
+	late   bool       // no answer in time
+	sent   bool       // with late: the command was written
 }
 
 // view is everything the screen shows. render makes the text of it.
 type view struct {
 	// status is the answer to the last status query, nil when it failed
-	// with failure, or before the first answer, when failure is empty.
+	// with failure, when it got no answer in time (late), or before the
+	// first answer, when failure is empty.
 	status  *control.StatusData
 	failure codes.Code
+	late    bool
 	// done is the answer to the action of the last key line, if any.
 	done *outcome
-	// hint says that the last key was none of keys.
-	hint bool
+	// note, when set, is a line about the last key: the hint about the
+	// keys, or that a needs a status.
+	note string
 	// waiting, when set, says which action runs.
 	waiting string
 	// now is the time of the status, loc the zone of the times shown.
@@ -116,6 +137,9 @@ func render(v view) string {
 			auto = on
 		}
 		row(labelAuto, auto)
+	} else if v.late {
+		line(noAnswer)
+		row(labelVersion, v.version)
 	} else if v.failure == "" {
 		line(loading) // no answer yet
 		row(labelVersion, v.version)
@@ -126,9 +150,16 @@ func render(v view) string {
 	}
 	if d := v.done; d != nil {
 		line("")
-		line(d.action + "：" + copyOf(d.code))
-		if d.code != codes.OK {
-			line(nextStep(d.code, v.recovery))
+		switch {
+		case d.late && d.sent:
+			line(d.action + "：" + outcomeUnknown)
+		case d.late:
+			line(d.action + "：" + notSent)
+		default:
+			line(d.action + "：" + copyOf(d.code))
+			if d.code != codes.OK {
+				line(nextStep(d.code, v.recovery))
+			}
 		}
 	}
 	if v.waiting != "" {
@@ -136,8 +167,8 @@ func render(v view) string {
 		line(v.waiting)
 	}
 	line("")
-	if v.hint {
-		line(keysHint)
+	if v.note != "" {
+		line(v.note)
 	}
 	b.WriteString(keys)
 	return b.String()
