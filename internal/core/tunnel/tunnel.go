@@ -3,6 +3,7 @@ package tunnel
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -42,6 +43,9 @@ type Tunnel struct {
 	clock    port.Clock
 	ifname   string
 	deadline time.Time // end of the self-check window
+	// What SetEndpoint needs of the configuration.
+	hub            [keySize]byte
+	gateway, local netip.Addr
 
 	closed  chan struct{} // closed by the first Close
 	settled chan struct{} // closed when verdict is final
@@ -130,6 +134,7 @@ func up(cfg Config, dev tun.Device, nc port.NetConfig, clock port.Clock, newEngi
 
 	t := &Tunnel{
 		eng: func() engine { return eng }, nc: nc, clock: clock, ifname: ifname,
+		hub: cfg.HubPublicKey, gateway: cfg.Gateway, local: cfg.DeviceAddress,
 		deadline: start.Add(selfCheckWindow),
 		closed:   make(chan struct{}),
 		settled:  make(chan struct{}),
@@ -242,6 +247,25 @@ func (t *Tunnel) Stats() (Stats, error) {
 		return Stats{}, err
 	}
 	return s, nil
+}
+
+// SetEndpoint changes the address of the Hub in place. The interface, its
+// addresses and routes, the sockets and the session stay as they are; the
+// next packet goes to the new address. It refuses with ErrConfig an address
+// that Up would refuse, returns ErrClosed after Close, and ErrEndpoint when
+// the WireGuard device refuses the change, which then leaves the address as
+// it was.
+func (t *Tunnel) SetEndpoint(endpoint netip.AddrPort) error {
+	if err := checkEndpoint(endpoint, t.gateway, t.local); err != nil {
+		return err
+	}
+	// Close waits for this, so the device is not closed meanwhile.
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if isClosed(t.closed) {
+		return ErrClosed
+	}
+	return setEndpoint(t.eng(), t.hub, endpoint)
 }
 
 // Done returns a channel that is closed once the WireGuard device is gone,

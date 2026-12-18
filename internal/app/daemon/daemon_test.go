@@ -63,7 +63,11 @@ func TestCommands(t *testing.T) {
 					t.Errorf("%s: %s", req, got)
 				}
 			}
-			for _, req := range []string{"up", "down", "status"} {
+			// A route of the device, the current one.
+			if got := cl.exchange(`{"id":"2","cmd":"route","args":{"name":"` + firstRoute + `"}}`); got != `{"id":"2","code":"ROUTE_CHANGED","data":null,"next":null}` {
+				t.Errorf("route: %s", got)
+			}
+			for _, req := range []string{"up", "down", "status", "route"} {
 				if got := cl.exchange(`{"id":"2","cmd":"` + req + `","args":{"x":""}}`); got != `{"id":"2","code":"COMMAND_REJECTED","data":null,"next":null}` {
 					t.Errorf("%s: %s", req, got)
 				}

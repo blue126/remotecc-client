@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -23,7 +24,7 @@ type Stats struct {
 }
 
 // This file is the only one that handles UAPI text, which holds the private
-// key. The text does not leave the two functions below, and neither do the
+// key. The text does not leave the functions below, and neither do the
 // errors of wireguard-go, which quote it.
 
 // configure gives the device its identity and its only peer. The listen
@@ -38,6 +39,16 @@ func configure(eng engine, cfg Config) error {
 		hex.EncodeToString(key[:]), hex.EncodeToString(cfg.HubPublicKey[:]), cfg.Endpoint, keepaliveSeconds, cfg.route())
 	if eng.IpcSet(text) != nil {
 		return ErrSetup
+	}
+	return nil
+}
+
+// setEndpoint changes the address of the only peer, which is hub, and
+// nothing else: the session and its keys stay.
+func setEndpoint(eng engine, hub [keySize]byte, endpoint netip.AddrPort) error {
+	text := fmt.Sprintf("public_key=%s\nupdate_only=true\nendpoint=%s\n", hex.EncodeToString(hub[:]), endpoint)
+	if eng.IpcSet(text) != nil {
+		return ErrEndpoint
 	}
 	return nil
 }

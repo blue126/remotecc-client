@@ -159,7 +159,7 @@ func (m *machine) installBundle(b *bundle.Bundle) {
 	store, err := state.New(m.fs, roots())
 	check(err)
 	p, err := store.PrepareInstall(b, state.State{
-		Route: "main", Employee: state.Employee{Kind: port.IdentityUID, Value: employeeUID},
+		Route: b.Root.Endpoints[0].Name, Employee: state.Employee{Kind: port.IdentityUID, Value: employeeUID},
 		EmployeeStateDir: "/Users/e/EmployeeWorkspace/remotecc/demo",
 	})
 	check(err)
@@ -413,4 +413,136 @@ func TestDaemonWithSilentHub(t *testing.T) {
 	if code, s := m.do("status"); code != "OK" || s.Tunnel != control.TunnelStateUp || s.LastHandshake != nil {
 		t.Errorf("status %s, %+v", code, s)
 	}
+}
+
+// TestDaemonSwitchesRoute switches the route of a tunnel that is up, from a
+// route whose host is a name to one whose host is an address, while a UDP
+// session runs through the tunnel; and connects on that route again after a
+// restart.
+func TestDaemonSwitchesRoute(t *testing.T) {
+	const (
+		fast  = "加速"
+		plain = "普通"
+		host  = "hub.example.com"
+	)
+	key := fakehub.NewKey(t)
+	m := newMachine(t, fakehub.Options{Client: key.Public})
+	m.installBundle(&bundle.Bundle{
+		DeviceID: "demo", VMHostname: "oci-hub-vm1", IssuedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		DesktopURL: "https://" + fakehub.Gateway.String() + ":8443/", TLSCertificateSHA256: [32]byte{1},
+		Root: bundle.RootPart{
+			WGKeyFile:     bundle.NewSecret(key.File()),
+			HubPublicKey:  m.hub.Key.Public,
+			DeviceAddress: netip.PrefixFrom(fakehub.DeviceAddress, 32),
+			Gateway:       fakehub.Gateway,
+			Endpoints: []bundle.Endpoint{
+				{Name: fast, Host: host},
+				{Name: plain, Host: m.hub.Endpoint.Addr().String()},
+			},
+			MTU: bundle.DefaultMTU,
+		},
+	})
+	var configures atomic.Int64
+	m.nc.OnConfigure = func(string) error { configures.Add(1); return nil }
+	resolver := &fake.Resolver{Hosts: map[string][]netip.Addr{host: {m.hub.Endpoint.Addr()}}}
+	deps := func(d *daemon.Deps) { d.Resolver = resolver }
+	t.Cleanup(m.stop)
+	m.start(deps)
+
+	m.want("up", "OK")
+	m.onRoute(fast)
+	conn, err := m.current().ListenUDPAddrPort(netip.AddrPortFrom(fakehub.DeviceAddress, 7100))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	exchange := func(payload string) {
+		t.Helper()
+		if err := conn.SetDeadline(time.Now().Add(20 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		to := net.UDPAddrFromAddrPort(netip.AddrPortFrom(fakehub.Gateway, fakehub.ServicePort))
+		if _, err := conn.WriteTo([]byte(payload), to); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, 1500)
+		n, _, err := conn.ReadFrom(buf)
+		if err != nil || string(buf[:n]) != fakehub.Reply(payload) {
+			t.Fatalf("answer %q, %v", buf[:n], err)
+		}
+	}
+	exchange("before")
+	initiations := m.hub.Traffic().HubInitiations
+
+	if got := m.route(plain); got != "ROUTE_CHANGED" {
+		t.Fatalf("route: %s", got)
+	}
+	m.writes++ // state.json
+	exchange("after")
+	m.onRoute(plain)
+	if n := m.hub.Traffic().HubInitiations; n != initiations {
+		t.Errorf("%d handshakes, %d before", n, initiations)
+	}
+	if devs, _ := m.interfaces(); len(devs) != 1 || configures.Load() != 1 || m.nc.Resets != 0 || len(m.nc.Interfaces) != 1 {
+		t.Errorf("%d interfaces, %d configured, %d resets", len(devs), configures.Load(), m.nc.Resets)
+	}
+	if got := m.storedRoute(); got != plain {
+		t.Errorf("stored %q", got)
+	}
+	if got := m.route("主线路"); got != "COMMAND_REJECTED" {
+		t.Errorf("route: %s", got)
+	}
+	if n := len(resolver.Lookups()); n != 1 {
+		t.Errorf("%d lookups", n)
+	}
+
+	// Again, after a restart.
+	conn.Close()
+	m.stop()
+	m.lis = &fake.ControlListener{}
+	m.start(deps)
+	m.want("up", "OK")
+	m.onRoute(plain)
+	if n := len(resolver.Lookups()); n != 1 {
+		t.Errorf("%d lookups", n)
+	}
+}
+
+// route sends a route command and returns the code of the answer.
+func (m *machine) route(name string) string {
+	m.t.Helper()
+	args, err := json.Marshal(control.RouteArgs{Name: name})
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	// The answer to the handshake, and then the one to the command.
+	_, answer, _ := strings.Cut(m.ask(control.CmdRoute, string(args)), "\n")
+	var resp control.Response
+	if err := json.Unmarshal([]byte(answer), &resp); err != nil {
+		m.t.Fatal(err)
+	}
+	return string(resp.Code)
+}
+
+// onRoute checks that the tunnel is up on route.
+func (m *machine) onRoute(route string) {
+	m.t.Helper()
+	code, s := m.do("status")
+	if code != "OK" || s.Tunnel != control.TunnelStateUp || s.Route == nil || *s.Route != route {
+		m.t.Errorf("status %s, %+v", code, s)
+	}
+}
+
+// storedRoute returns the route in state.json.
+func (m *machine) storedRoute() string {
+	m.t.Helper()
+	store, err := state.New(m.fs, roots())
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	st, err := store.State()
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	return st.Route
 }

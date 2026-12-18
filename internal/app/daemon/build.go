@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/netip"
 	"slices"
+	"time"
 
 	"github.com/blue126/remotecc-client/internal/core/bundle"
 	"github.com/blue126/remotecc-client/internal/core/codes"
@@ -17,7 +18,11 @@ import (
 type outcome struct {
 	link   link
 	device deviceInfo
-	route  string
+	// endpoints are the routes of the device; gateway and local are the
+	// inner addresses of the tunnel.
+	endpoints      []bundle.Endpoint
+	gateway, local netip.Addr
+	dest           destination
 
 	fault fault
 	// left names an interface that still has to be reset, if not nil.
@@ -38,10 +43,27 @@ var unwanted = fault{code: codes.TunnelDown}
 
 // plan is what a tunnel is made from, as far as the files give it.
 type plan struct {
-	cfg    tunnel.Config // without Endpoint and Bind
-	host   string
-	device deviceInfo
-	route  string
+	cfg       tunnel.Config // without Endpoint and Bind
+	host      string
+	device    deviceInfo
+	route     string
+	endpoints []bundle.Endpoint
+}
+
+// destination is where the packets of a tunnel go: the route, its host, and
+// the address of the Hub that the host gave.
+type destination struct {
+	route, host string
+	endpoint    netip.AddrPort
+	// resolved is when the host was last looked up, or tried to be; zero
+	// for a host that is an address.
+	resolved time.Time
+}
+
+// literal reports whether host is an address, which is not looked up.
+func literal(host string) bool {
+	a, err := netip.ParseAddr(host)
+	return err == nil && a.Is4()
 }
 
 // deviceInfo is what the status tells of a device.
@@ -67,11 +89,15 @@ func (c *controller) build(g *generation) outcome {
 	if bad.code != "" {
 		return outcome{fault: bad}
 	}
-	addr, bad := c.address(g.ctx, p)
+	addr, bad := c.address(g.ctx, p.host, p.cfg.Gateway, p.cfg.DeviceAddress)
 	if bad.code != "" {
 		return outcome{fault: bad}
 	}
-	p.cfg.Endpoint = netip.AddrPortFrom(addr, bundle.WireGuardPort)
+	dest := destination{route: p.route, host: p.host, endpoint: netip.AddrPortFrom(addr, bundle.WireGuardPort)}
+	if !literal(p.host) {
+		dest.resolved = c.deps.Clock.Now()
+	}
+	p.cfg.Endpoint = dest.endpoint
 	if g.ctx.Err() != nil {
 		return outcome{fault: unwanted}
 	}
@@ -92,7 +118,10 @@ func (c *controller) build(g *generation) outcome {
 		}
 		return outcome{fault: fault{code, upReason(stage), causeOf(stage)}, left: left}
 	}
-	return outcome{link: l, device: p.device, route: p.route}
+	return outcome{
+		link: l, device: p.device, endpoints: p.endpoints,
+		gateway: p.cfg.Gateway, local: p.cfg.DeviceAddress, dest: dest,
+	}
 }
 
 // plan reads the files. The fault has no code when there is none.
@@ -147,29 +176,44 @@ func (c *controller) plan() (plan, fault) {
 			DeviceAddress: local.Addr(),
 			MTU:           dev.MTU,
 		},
-		host:   e.Host,
-		device: infoOf(dev),
-		route:  e.Name,
+		host:      e.Host,
+		device:    infoOf(dev),
+		route:     e.Name,
+		endpoints: dev.Endpoints,
 	}, fault{}
 }
 
 // endpoint returns the endpoint called route, or the first one.
 func endpoint(dev state.Device, route string) bundle.Endpoint {
-	i := slices.IndexFunc(dev.Endpoints, func(e bundle.Endpoint) bool { return e.Name == route })
-	return dev.Endpoints[max(i, 0)]
+	e, ok := find(dev.Endpoints, route)
+	if !ok {
+		return dev.Endpoints[0]
+	}
+	return e
 }
 
-// address returns the address of the Hub. The fault has no code when there
-// is none.
-func (c *controller) address(ctx context.Context, p plan) (netip.Addr, fault) {
-	inner := func(a netip.Addr) bool { return a == p.cfg.Gateway || a == p.cfg.DeviceAddress }
-	if a, err := netip.ParseAddr(p.host); err == nil && a.Is4() {
+// find returns the endpoint called route, compared by equality alone.
+func find(list []bundle.Endpoint, route string) (bundle.Endpoint, bool) {
+	i := slices.IndexFunc(list, func(e bundle.Endpoint) bool { return e.Name == route })
+	if i < 0 {
+		return bundle.Endpoint{}, false
+	}
+	return list[i], true
+}
+
+// address returns the address of the Hub at host, for a tunnel to gateway
+// from local. An address host is not looked up. The fault has no code when
+// there is none.
+func (c *controller) address(ctx context.Context, host string, gateway, local netip.Addr) (netip.Addr, fault) {
+	inner := func(a netip.Addr) bool { return a == gateway || a == local }
+	if literal(host) {
+		a := netip.MustParseAddr(host)
 		if inner(a) {
 			return netip.Addr{}, fault{code: codes.InternalError, reason: reasonInside}
 		}
 		return a, fault{}
 	}
-	list, bad := c.resolve(ctx, p.host)
+	list, bad := c.resolve(ctx, host)
 	if bad.code != "" {
 		return netip.Addr{}, bad
 	}

@@ -424,7 +424,7 @@ func TestNothingSecretShows(t *testing.T) {
 		case control.CmdDown:
 			continue // below
 		case control.CmdRoute:
-			args = `{"name":"main"}`
+			code, args = "ROUTE_CHANGED", `{"name":"main"}`
 		case control.CmdSetAutoCheck:
 			args = `{"state":"on"}`
 		}

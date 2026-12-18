@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -136,5 +137,65 @@ func TestInboundStaysInBounds(t *testing.T) {
 	b.receive(t, fakehub.Other, "inbound, allowed")
 	if n := b.hub.Traffic().HubSentInitiations; n != 0 {
 		t.Errorf("the Hub started %d handshakes", n)
+	}
+}
+
+// endpoint returns what the device has as the address of the Hub.
+func (b *boundary) endpoint(t *testing.T) string {
+	t.Helper()
+	text, err := b.tn.eng().IpcGet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.Lines(text) {
+		if v, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "endpoint="); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+// TestSessionKeepsAcrossSetEndpoint changes the address of the Hub to one
+// where nobody is, and back, with the same socket and the same session.
+func TestSessionKeepsAcrossSetEndpoint(t *testing.T) {
+	b := newBoundary(t)
+	initiations := b.hub.Traffic().HubInitiations
+
+	if err := b.tn.SetEndpoint(b.hub.Endpoint); err != nil { // in place, to the same
+		t.Fatal(err)
+	}
+	b.send(t, fakehub.Gateway, "same")
+	b.receive(t, fakehub.Gateway, fakehub.Reply("same"))
+
+	nowhere := netip.MustParseAddrPort("203.0.113.99:51824")
+	if err := b.tn.SetEndpoint(nowhere); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.endpoint(t); got != nowhere.String() {
+		t.Errorf("endpoint %s", got)
+	}
+	sent := b.hub.Traffic().ClientSent
+	b.send(t, fakehub.Gateway, "lost")
+	// Sending is asynchronous: the packet has to be gone before the address
+	// changes back.
+	if err := b.hub.WaitTraffic(b.ctx, func(tr fakehub.Traffic) bool { return tr.ClientSent > sent }); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.tn.SetEndpoint(b.hub.Endpoint); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.endpoint(t); got != b.hub.Endpoint.String() {
+		t.Errorf("endpoint %s", got)
+	}
+	b.send(t, fakehub.Gateway, "back")
+	b.receive(t, fakehub.Gateway, fakehub.Reply("back"))
+
+	if n := b.hub.Traffic().HubInitiations; n != initiations {
+		t.Errorf("%d handshakes, %d before", n, initiations)
+	}
+	for _, r := range b.hub.Requests() {
+		if r.Payload == "lost" {
+			t.Error("the Hub received what went elsewhere")
+		}
 	}
 }

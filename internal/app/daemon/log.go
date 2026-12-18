@@ -35,6 +35,13 @@ const (
 	msgAccept        = "control_accept_failed"
 	msgControl       = "control_failed"
 	msgCommand       = "command_failed"
+	// Of routes and their hosts.
+	msgRouteChanged       = "route_changed"
+	msgRouteFailed        = "route_change_failed"
+	msgRouteRestoreFailed = "route_restore_failed"
+	msgEndpointChanged    = "endpoint_changed"
+	msgRefreshFailed      = "endpoint_refresh_failed"
+	msgNetEvents          = "net_events_failed"
 )
 
 // Reasons.
@@ -67,6 +74,14 @@ const (
 	reasonDevice      = "device_corrupt"
 	reasonOpen        = "interface_open"
 	reasonPending     = "cleanup_pending"
+	// Of msgRouteFailed, along with reasonResolve, reasonNoAddress,
+	// reasonInside and those of fileReason.
+	reasonPersist = "persist"
+	reasonApply   = "apply"
+	// Of msgEndpointChanged. msgRefreshFailed has those of msgRouteFailed
+	// that can happen to it.
+	reasonStale = "stale_handshake"
+	reasonWake  = "wake"
 	// Of msgCleanupFailed.
 	reasonClose = "close"
 	reasonReset = "reset"

@@ -248,6 +248,8 @@ type stubEngine struct {
 	upErr  error
 	// get is the result of IpcGet.
 	get func() (string, error)
+	// onSet, when set, sees the text of each IpcSet.
+	onSet func(text string)
 
 	gone chan struct{}
 	once sync.Once
@@ -257,7 +259,14 @@ func newStubEngine(get func() (string, error)) *stubEngine {
 	return &stubEngine{get: get, gone: make(chan struct{})}
 }
 
-func (e *stubEngine) IpcSet(string) error                            { e.log.add("IpcSet"); return e.setErr }
+func (e *stubEngine) IpcSet(text string) error {
+	e.log.add("IpcSet")
+	if e.onSet != nil {
+		e.onSet(text)
+	}
+	return e.setErr
+}
+
 func (e *stubEngine) IpcGet() (string, error)                        { e.log.add("IpcGet"); return e.get() }
 func (e *stubEngine) Up() error                                      { e.log.add("Up"); return e.upErr }
 func (e *stubEngine) Close()                                         { e.log.add("Close"); e.lose() }

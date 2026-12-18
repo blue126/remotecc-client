@@ -28,6 +28,9 @@ type Deps struct {
 	Clock     port.Clock
 	NetConfig port.NetConfig
 	Resolver  port.Resolver
+	// NetEvents, when set, tells the daemon of wakes, after which the host of
+	// the route is looked up again; nil means no events.
+	NetEvents port.NetEvents
 	// OpenTUN makes a tunnel interface. It leaves nothing behind when it
 	// fails. Nothing but the daemon uses the device it returns.
 	OpenTUN func(mtu int) (tun.Device, error)
@@ -156,6 +159,7 @@ func locked(ctx context.Context, deps Deps, up upFunc, log *logger) error {
 			control.CmdStatus: control.Handle(c.status),
 			control.CmdUp:     control.Handle(c.up),
 			control.CmdDown:   control.Handle(c.down),
+			control.CmdRoute:  control.Handle(c.route),
 		},
 		Report: log.control,
 	})
@@ -187,6 +191,10 @@ func locked(ctx context.Context, deps Deps, up upFunc, log *logger) error {
 		c.stop()
 	})
 	log.info(msgStarted, "")
+	// The events end before the controller waits for its tasks.
+	events, unfollow := context.WithCancel(ctx)
+	defer unfollow()
+	c.follow(events)
 	c.start()
 	err = srv.Serve(ctx, ln) // closes ln, also when ctx was cancelled meanwhile
 	reason := reasonRequested
@@ -199,6 +207,7 @@ func locked(ctx context.Context, deps Deps, up upFunc, log *logger) error {
 		<-noticed
 	}
 	c.stop()
+	unfollow()
 	if !c.close() {
 		log.info(msgStopped, reasonCleanup)
 		return failed("cannot undo the configuration of an interface", codes.InternalError, errors.Join(ErrCleanup, err))

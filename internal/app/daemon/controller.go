@@ -3,12 +3,14 @@ package daemon
 import (
 	"context"
 	"log/slog"
+	"net/netip"
 	"slices"
 	"sync"
 	"time"
 
 	"golang.zx2c4.com/wireguard/tun"
 
+	"github.com/blue126/remotecc-client/internal/core/bundle"
 	"github.com/blue126/remotecc-client/internal/core/codes"
 	"github.com/blue126/remotecc-client/internal/core/state"
 	"github.com/blue126/remotecc-client/internal/core/tunnel"
@@ -28,11 +30,19 @@ const (
 	retryDelay = 5 * time.Second
 	// resolveTimeout limits the resolution of a host.
 	resolveTimeout = 10 * time.Second
+	// watchInterval is how often the daemon looks whether the host of the
+	// route has to be looked up again, while the tunnel is up on a route
+	// whose host is a name. [ASSUMPTION]
+	watchInterval = 10 * time.Second
+	// resolveAge is how old the last lookup of the host has to be, along
+	// with the handshake, before the watch looks it up again.
+	resolveAge = handshakeAge
 )
 
 // link is the part of tunnel.Tunnel that the daemon uses.
 type link interface {
 	Stats() (tunnel.Stats, error)
+	SetEndpoint(netip.AddrPort) error
 	Done() <-chan struct{}
 	Close() error
 }
@@ -75,7 +85,9 @@ type controller struct {
 	pending *attempt // the next one, waiting for the operation to end
 	retry   *timer
 	poll    *timer
+	watch   *timer // of the host of the route
 	waiters []*waiter
+	changes []*change   // route operations that wait for the slot, in order
 	round   *round      // of down, nil without one
 	debris  []*leftover // what is left to clean up, of any generation
 
@@ -95,12 +107,32 @@ type attempt struct{ gen *generation }
 
 // instance is a tunnel that was published.
 type instance struct {
-	link    link
-	device  deviceInfo
-	route   string
-	retired chan struct{} // closed when it is not the current one any more
-	reading bool          // a poll is running
-	greeted bool          // its first handshake was seen
+	link      link
+	device    deviceInfo
+	endpoints []bundle.Endpoint
+	// gateway and local are the inner addresses of the tunnel.
+	gateway, local netip.Addr
+	// dest changes in route operations alone.
+	dest      destination
+	handshake time.Time     // the latest one seen, zero before the first
+	retired   chan struct{} // closed when it is not the current one any more
+	reading   bool          // a poll is running
+	greeted   bool          // its first handshake was seen
+	checking  bool          // a read of the watch is running
+	refresh   bool          // a refresh of its endpoint is queued
+}
+
+// change is a route operation: a route command, or a refresh of the
+// endpoint of an instance.
+type change struct {
+	// route is the name that the command asks for; empty for a refresh.
+	route string
+	// inst is the instance to refresh, and why the reason for the log.
+	inst *instance
+	why  string
+
+	done chan struct{} // closed when code is final; nil for a refresh
+	code codes.Code    // empty when the daemon stopped first
 }
 
 // waiter is an up that waits.
@@ -195,6 +227,12 @@ func (c *controller) halt() {
 	c.stopped = true
 	c.renew(reasonStopping)
 	c.gen.cancel()
+	for _, ch := range c.changes {
+		if ch.done != nil {
+			close(ch.done) // without a code
+		}
+	}
+	c.changes = nil
 }
 
 // renew begins a generation. What is left of the old one is its operation,
@@ -226,6 +264,9 @@ func (c *controller) aim(connect bool) {
 // greet logs the first handshake of inst, also when that is not the current
 // instance any more.
 func (c *controller) greet(inst *instance, s tunnel.Stats) {
+	if s.LastHandshake.After(inst.handshake) {
+		inst.handshake = s.LastHandshake
+	}
 	if inst.greeted || s.LastHandshake.IsZero() {
 		return
 	}
@@ -310,6 +351,12 @@ func (c *controller) settle() {
 			c.read(slices.ContainsFunc(c.waiters, func(w *waiter) bool { return !w.due }))
 		})
 	}
+	switch {
+	case c.inst == nil || literal(c.inst.dest.host):
+		c.watch.stop()
+	case !c.watch.running():
+		c.watch = c.after(watchInterval, c.check)
+	}
 }
 
 // read looks for a handshake of the current instance, for all waiters if
@@ -381,6 +428,31 @@ func (c *controller) pump() {
 		}
 		c.finish(r, true)
 	}
+	for len(c.changes) > 0 {
+		ch := c.changes[0]
+		c.changes = c.changes[1:]
+		if ch.done == nil {
+			ch.inst.refresh = false
+			if ch.inst != c.inst {
+				continue // not the current one any more
+			}
+			// The next one counts from here, whatever becomes of this one.
+			ch.inst.dest.resolved = c.deps.Clock.Now()
+		}
+		// Whether the tunnel is up is decided here.
+		inst, g := c.inst, c.gen
+		c.operate(func() {
+			code := c.apply(ch, inst, g)
+			c.update(func() {
+				c.busy = false
+				if ch.done != nil {
+					ch.code = code
+					close(ch.done)
+				}
+			})
+		})
+		return
+	}
 	if a := c.pending; a != nil {
 		c.running, c.pending = a, nil
 		c.operate(func() { c.try(a) })
@@ -408,7 +480,11 @@ func (c *controller) finish(r *round, clean bool) {
 
 // publish makes l the current instance.
 func (c *controller) publish(o outcome) {
-	inst := &instance{link: o.link, device: o.device, route: o.route, retired: make(chan struct{})}
+	inst := &instance{
+		link: o.link, device: o.device, endpoints: o.endpoints,
+		gateway: o.gateway, local: o.local, dest: o.dest,
+		retired: make(chan struct{}),
+	}
 	c.inst = inst
 	c.log.change(msgTunnelUp, "")
 	if len(c.waiters) > 0 {

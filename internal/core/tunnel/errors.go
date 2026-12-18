@@ -33,6 +33,9 @@ var (
 	// ErrNoHandshake is the self-check result when no handshake completed
 	// in time.
 	ErrNoHandshake = errors.New("tunnel: no handshake within the self-check window")
+	// ErrEndpoint reports that the WireGuard device refused a new address of
+	// the Hub.
+	ErrEndpoint = errors.New("tunnel: WireGuard endpoint change failed")
 	// ErrClosed reports use of a closed tunnel.
 	ErrClosed = errors.New("tunnel: closed")
 )

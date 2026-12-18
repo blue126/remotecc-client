@@ -63,20 +63,29 @@ func (c Config) validate() error {
 		return bad("the Hub public key is all zero")
 	case c.HubPublicKey == public: // wireguard-go ignores such a peer
 		return bad("the Hub public key is the device's own")
-	case !c.Endpoint.Addr().Is4():
-		return bad("the endpoint is not an IPv4 address")
-	case c.Endpoint.Port() == 0:
-		return bad("the endpoint has no port")
 	case !c.Gateway.Is4():
 		return bad("the gateway is not an IPv4 address")
 	case !c.DeviceAddress.Is4():
 		return bad("the device address is not an IPv4 address")
-	case c.Endpoint.Addr() == c.Gateway:
-		return bad("the endpoint is the gateway")
-	case c.Endpoint.Addr() == c.DeviceAddress:
-		return bad("the endpoint is the device address")
 	case mtu < minMTU || mtu > maxMTU:
 		return bad("the MTU is out of range")
+	}
+	return checkEndpoint(c.Endpoint, c.Gateway, c.DeviceAddress)
+}
+
+// checkEndpoint refuses with ErrConfig an address of the Hub that Up would
+// refuse for a tunnel to gateway from local.
+func checkEndpoint(endpoint netip.AddrPort, gateway, local netip.Addr) error {
+	bad := func(reason string) error { return fmt.Errorf("%w: %s", ErrConfig, reason) }
+	switch {
+	case !endpoint.Addr().Is4():
+		return bad("the endpoint is not an IPv4 address")
+	case endpoint.Port() == 0:
+		return bad("the endpoint has no port")
+	case endpoint.Addr() == gateway:
+		return bad("the endpoint is the gateway")
+	case endpoint.Addr() == local:
+		return bad("the endpoint is the device address")
 	}
 	return nil
 }

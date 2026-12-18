@@ -84,6 +84,34 @@ func (c *controller) down(ctx context.Context, _ control.NoArgs) (control.Result
 	return control.Result{Code: code}, nil
 }
 
+// route handles control.CmdRoute: it selects a route of the current device,
+// and changes the endpoint of the tunnel in place if it is up. It waits for
+// the operation, which runs after the one that is running.
+func (c *controller) route(ctx context.Context, args control.RouteArgs) (control.Result, error) {
+	ch := &change{route: args.Name, done: make(chan struct{})}
+	queued := false
+	c.update(func() {
+		if !c.stopped {
+			c.changes = append(c.changes, ch)
+			queued = true
+		}
+	})
+	if !queued {
+		return control.Result{}, errStopping
+	}
+	select {
+	case <-ch.done:
+	case <-ctx.Done():
+		if !isClosed(ch.done) {
+			return control.Result{}, ctx.Err()
+		}
+	}
+	if ch.code == "" {
+		return control.Result{}, errStopping
+	}
+	return control.Result{Code: ch.code}, nil
+}
+
 // status handles control.CmdStatus.
 func (c *controller) status(ctx context.Context, _ control.NoArgs) (control.Result, error) {
 	result := make(chan control.StatusData, 1)
@@ -129,7 +157,7 @@ func (c *controller) snapshot() control.StatusData {
 	switch {
 	case c.inst != nil:
 		data.Tunnel = control.TunnelStateUp
-		route := c.inst.route
+		route := c.inst.dest.route
 		data.Route = &route
 		dev = &c.inst.device
 	case c.connect:

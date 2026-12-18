@@ -98,6 +98,8 @@ var levels = map[string]string{
 	"target_changed": "INFO", "tunnel_up": "INFO", "tunnel_down": "INFO", "first_handshake": "INFO",
 	"connect_failed": "WARN", "cleanup_failed": "ERROR",
 	"control_peer_refused": "WARN", "control_accept_failed": "WARN", "control_failed": "ERROR", "command_failed": "ERROR",
+	"route_changed": "INFO", "route_change_failed": "WARN", "route_restore_failed": "ERROR",
+	"endpoint_changed": "INFO", "endpoint_refresh_failed": "WARN", "net_events_failed": "WARN",
 }
 
 // check checks what holds for every line.

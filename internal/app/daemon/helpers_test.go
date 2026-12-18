@@ -42,7 +42,7 @@ var (
 const (
 	hubHost    = "hub.example.com"
 	firstRoute = "线路一"
-	otherRoute = "line2"
+	otherRoute = "普通"
 	otherHost  = "203.0.113.31"
 )
 
@@ -64,6 +64,7 @@ type env struct {
 	clock *fake.Clock
 	nc    *fake.NetConfig
 	res   *fake.Resolver
+	ev    *fake.NetEvents
 	deps  Deps
 	log   *logBuffer
 
@@ -117,6 +118,14 @@ type testLink struct {
 	reads     int
 	closes    int
 	clean     bool
+	// endpoint is the address of the Hub, as Up and SetEndpoint left it.
+	// setErr fails SetEndpoint, which then changes nothing; sets counts its
+	// calls.
+	endpoint netip.AddrPort
+	setErr   error
+	sets     int
+	// onSet runs in SetEndpoint, before it does anything.
+	onSet func()
 }
 
 func (l *testLink) shutDown() {
@@ -148,6 +157,30 @@ func (l *testLink) read() (tunnel.Stats, error) {
 		return tunnel.Stats{}, l.err
 	}
 	return tunnel.Stats{LastHandshake: l.handshake}, nil
+}
+
+func (l *testLink) SetEndpoint(e netip.AddrPort) error {
+	if l.onSet != nil {
+		l.onSet()
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.sets++
+	switch {
+	case l.closes > 0:
+		return tunnel.ErrClosed
+	case l.setErr != nil:
+		return l.setErr
+	}
+	l.endpoint = e
+	return nil
+}
+
+// target returns the endpoint and the number of SetEndpoint calls.
+func (l *testLink) target() (netip.AddrPort, int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.endpoint, l.sets
 }
 
 func (l *testLink) Done() <-chan struct{} {
@@ -219,7 +252,7 @@ func scriptedUp(cfg tunnel.Config, dev tun.Device, nc port.NetConfig) (*testLink
 	if _, _, err := cfg.Bind.Open(0); err != nil {
 		return abandon(tunnel.ErrStart)
 	}
-	l := &testLink{dev: dev, bind: cfg.Bind, nc: nc, ifname: name, gone: make(chan struct{})}
+	l := &testLink{dev: dev, bind: cfg.Bind, nc: nc, ifname: name, gone: make(chan struct{}), endpoint: cfg.Endpoint}
 	go func() {
 		if _, err := dev.Read(nil, nil, 0); err != nil {
 			l.shutDown()
@@ -313,6 +346,7 @@ func newEnvAt(t *testing.T, roots paths.Roots) *env {
 		clock: fake.NewClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
 		nc:    &fake.NetConfig{},
 		res:   &fake.Resolver{Hosts: map[string][]netip.Addr{hubHost: {hubAddr}}},
+		ev:    &fake.NetEvents{},
 	}
 	e.log = &logBuffer{}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -328,7 +362,7 @@ func newEnvAt(t *testing.T, roots paths.Roots) *env {
 	e.install(nil)
 	e.deps = Deps{
 		Version: "1.2.3", Roots: e.roots, Lock: e.lock, FS: e.fs, Control: e.lis,
-		Peers: &fake.PeerCred{ByConn: fake.PeerOf}, Clock: e.clock, NetConfig: e.nc, Resolver: e.res,
+		Peers: &fake.PeerCred{ByConn: fake.PeerOf}, Clock: e.clock, NetConfig: e.nc, Resolver: e.res, NetEvents: e.ev,
 		OpenTUN: e.openTUN, Bind: e.bind, Log: e.log.logger(),
 	}
 	return e
