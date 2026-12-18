@@ -478,8 +478,16 @@ func TestInstallPathCheckedAtEnd(t *testing.T) {
 func TestStateDirMode(t *testing.T) {
 	e := newTestEnv(t)
 	must(t, e.home.MkdirAll(stateDir, 0o755))
+	const stale = "/private/tmp/remotecc-legacy-x"
+	e.legacy.Stale = []string{stale}
 	res := Run(e.deps, Request{})
 	wantCode(t, res, codes.StatePathUnsafe)
+	// What became of the new service follows the reason, not the technical
+	// lines (story 3.9).
+	if lines := strings.Split(res.Detail, "\n"); len(lines) < 2 || !strings.HasSuffix(lines[0], "; the new service was removed") ||
+		!slices.Contains(lines, "temporary configurations of the legacy tunnel: removed "+stale) {
+		t.Errorf("detail %q", res.Detail)
+	}
 	if _, err := e.home.Lstat(stateDir + "/client-key"); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("client-key: %v", err)
 	}

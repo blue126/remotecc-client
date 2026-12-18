@@ -599,8 +599,33 @@ func (e *testEnv) wantRecordedLeft(res Result, recorded string) {
 	if st, _ := e.svc.Status(); st != port.ServiceNotInstalled {
 		e.t.Errorf("service %s", st)
 	}
-	if !strings.HasPrefix(res.NextStep, "Uninstall is complete") || !strings.Contains(res.NextStep, recorded) {
+	if res.NextStep != "Uninstall is complete; check the directory named above yourself." {
 		e.t.Errorf("next step %q", res.NextStep)
+	}
+	wantRecordedNote(e.t, res, recorded)
+}
+
+// wantRecordedNote checks that a note, which a terminal and stderr show,
+// names recorded and says it may still hold a private key (story 3.9); the
+// next step does not repeat the path. The note says first that the
+// uninstall is complete when, and only when, it is, which the next step
+// then says too: a script and --json see only the note. An employee step
+// can answer STATE_PATH_UNSAFE itself, so the code does not tell.
+func wantRecordedNote(t *testing.T, res Result, recorded string) {
+	t.Helper()
+	complete := res.NextStep != ""
+	n := 0
+	for _, note := range res.Notes {
+		if strings.Contains(note, recorded) {
+			n++
+			if !strings.Contains(note, "may still hold a private key") || !strings.Contains(note, "Check it yourself") ||
+				strings.HasPrefix(note, "Uninstall is complete, but ") != complete || strings.Contains(note, "complete") != complete {
+				t.Errorf("%s: note %q", res.Code, note)
+			}
+		}
+	}
+	if n != 1 || strings.Contains(res.NextStep, recorded) {
+		t.Errorf("notes %q, next step %q", res.Notes, res.NextStep)
 	}
 }
 
@@ -791,6 +816,73 @@ func TestUninstallRecordedStateDirNotOfDevice(t *testing.T) {
 	if got := e.snapshot(other); !slices.Equal(got, before) {
 		t.Errorf("%s changed on the second run", other)
 	}
+}
+
+// recordOther makes state.json record other, a directory with a private key
+// that is not the employee state directory of the device.
+func (e *testEnv) recordOther(other string) {
+	e.t.Helper()
+	data := e.read(root + "/state.json")
+	must(e.t, e.priv.WriteFileAtomic(root+"/state.json", []byte(strings.ReplaceAll(data, stateDir+`"`, other+`"`)), 0o600))
+	must(e.t, e.home.MkdirAll(other, 0o700))
+	must(e.t, e.home.WriteFileAtomic(other+"/client-key", []byte(opensshKey), 0o600))
+}
+
+// R4: the recorded directory is not the device's and an entry of the install
+// directory cannot be removed: INTERNAL_ERROR, which running uninstall again
+// mends, not STATE_PATH_UNSAFE; the note names the directory all the same,
+// since the state files are gone and the run that mends the entry no longer
+// knows of it (story 3.9).
+func TestUninstallRecordedStateDirAndEntriesLeft(t *testing.T) {
+	e := installedEnv(t)
+	const other = home + "/EmployeeWorkspace/remotecc/other"
+	e.recordOther(other)
+	before := e.snapshot(other)
+	rec := &uninstallRec{failRemove: map[string]error{root + "/staged": errors.New("busy")}}
+	res, _ := e.uninstall(rec)
+	wantCode(t, res, codes.InternalError)
+	wantRecordedNote(t, res, other)
+	if res.NextStep != "" {
+		t.Errorf("next step %q", res.NextStep)
+	}
+	if !strings.Contains(res.Detail, root+"/staged (cannot be removed: busy)") {
+		t.Errorf("detail %q", res.Detail)
+	}
+	e.wantOnlyKept("staged")
+	e.wantStateDirArchived(res, deviceID)
+	if got := e.snapshot(other); !slices.Equal(got, before) {
+		t.Errorf("%s changed", other)
+	}
+
+	res, _ = e.uninstall(nil)
+	wantCode(t, res, codes.OK)
+	if strings.Contains(res.Detail, other) || len(res.Notes) != 0 {
+		t.Errorf("notes %q, detail %q", res.Notes, res.Detail)
+	}
+	e.wantOnlyKept()
+	if got := e.snapshot(other); !slices.Equal(got, before) {
+		t.Errorf("%s changed on the second run", other)
+	}
+}
+
+// R4: the recorded directory is not the device's and an employee step
+// fails: the code of that step, and the note on every run until the state
+// files go (story 3.9).
+func TestUninstallRecordedStateDirEmployeeFails(t *testing.T) {
+	e := installedEnv(t)
+	const other = home + "/EmployeeWorkspace/remotecc/other"
+	e.recordOther(other)
+	e.ufs.failWrite[sshConfig] = errors.New("disk full")
+	res, _ := e.uninstall(nil)
+	e.wantEmployeeFailed(res, codes.SSHConfigWriteFailed)
+	wantRecordedNote(t, res, other)
+	if res.NextStep != "" {
+		t.Errorf("next step %q", res.NextStep)
+	}
+
+	delete(e.ufs.failWrite, sshConfig)
+	res, _ = e.uninstall(nil)
+	e.wantRecordedLeft(res, other)
 }
 
 // R4: an archive directory that cannot be made leaves the employee state
@@ -1513,6 +1605,38 @@ func TestUninstallLegacyHalfArchived(t *testing.T) {
 	if !strings.Contains(res.Legacy.Situation, "configuration is no longer there") {
 		t.Errorf("situation %q", res.Legacy.Situation)
 	}
+	e.wantStateDirArchived(res, deviceID)
+	e.wantOnlyKept()
+}
+
+// R2: removing the keys of the legacy state directory fails after its
+// wg-quick configuration went, which goes first (story 3.9): uninstall then
+// says the legacy tunnel is stopped and that only a new install or the
+// administrator brings a connection back, not the old way.
+func TestUninstallLegacyKeysHalfRemoved(t *testing.T) {
+	e := newTestEnv(t)
+	e.withMigrationConfig(legacyInclude + "\nHost work\n")
+	conf := legacyConfPath(t)
+	e.ufs.failRemove[legacyDir+"/client-key"] = errors.New("operation not permitted")
+	res := Run(e.deps, Request{})
+	delete(e.ufs.failRemove, legacyDir+"/client-key")
+	wantCode(t, res, codes.InternalError)
+	for _, want := range []string{passedVerify, legacyDir + "/client-key", "already removed: " + conf} {
+		if !strings.Contains(res.Detail, want) {
+			t.Errorf("detail lacks %q: %s", want, res.Detail)
+		}
+	}
+	if _, err := e.home.Inspect(conf); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("%s: %v", conf, err)
+	}
+	if _, err := e.home.Inspect(legacyDir + "/client-key"); err != nil {
+		t.Fatalf("client-key: %v", err)
+	}
+	e.lockFiles()
+
+	res = e.uninstallBesideLegacy()
+	wantCode(t, res, codes.OK)
+	wantLegacy(t, res, LegacyStopped, legacyInstallAgain, "is there without "+path.Base(conf))
 	e.wantStateDirArchived(res, deviceID)
 	e.wantOnlyKept()
 }

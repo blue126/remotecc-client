@@ -389,3 +389,137 @@ func TestTrimVersions(t *testing.T) {
 		t.Errorf("missing versions/: %q", w)
 	}
 }
+
+// R2: under the install lock, before anything else changes, install
+// removes the temporary configurations of the legacy tunnel that a killed
+// run left; detail and install.log say what became of them, and one that
+// stays changes neither the result nor the notes (story 3.9).
+func TestPrepareRemovesStaleConfigs(t *testing.T) {
+	const stale, stale2 = "/private/tmp/remotecc-legacy-x", "/private/tmp/remotecc-legacy-y"
+	staleErr := &port.StaleConfigsError{Left: []string{stale2}, Err: errors.New("darwin: " + stale2 + ": operation not permitted")}
+	// atRemoval runs at the start of each RemoveStaleConfigs.
+	atRemoval := func(e *testEnv, f func()) {
+		e.deps.Legacy = staleHook{LegacyTunnel: e.legacy, before: f}
+	}
+	wantLine := func(t *testing.T, e *testEnv, res Result, line string) {
+		t.Helper()
+		if !strings.Contains(res.Detail, line) {
+			t.Errorf("detail lacks %q: %s", line, res.Detail)
+		}
+		if log := e.read(installLogPath); !strings.Contains(log, line) {
+			t.Errorf("install.log lacks %q: %s", line, log)
+		}
+		for _, n := range res.Notes {
+			if strings.Contains(n, "temporary configuration") {
+				t.Errorf("note %q", n)
+			}
+		}
+	}
+
+	t.Run("reinstall: before the daemon is stopped", func(t *testing.T) {
+		e := newTestEnv(t)
+		e.deps.Version = "1.0.0"
+		wantCode(t, Run(e.deps, Request{}), codes.Installed)
+		e.svc = fake.NewInstalledService(true)
+		e.deps.Service = e.svc
+		e.deps.Version = "1.1.0"
+		e.legacy.Stale = []string{stale}
+		n := 0
+		atRemoval(e, func() {
+			n++
+			if c := e.svc.Calls(); !slices.Equal(c, []string{"Status"}) {
+				t.Errorf("service calls before the removal %q", c)
+			}
+			if target, _ := e.priv.Readlink(root + "/current"); target != "versions/1.0.0" {
+				t.Errorf("current %q before the removal", target)
+			}
+		})
+		res := Run(e.deps, Request{})
+		wantCode(t, res, codes.Installed)
+		wantCalls(t, e.svc, "Status", "Status", "Stop", "Start")
+		if n != 1 || len(e.legacy.Stale) != 0 {
+			t.Errorf("calls %d, left %q", n, e.legacy.Stale)
+		}
+		wantLine(t, e, res, "temporary configurations of the legacy tunnel: removed "+stale)
+	})
+
+	t.Run("migration: before the legacy tunnel is stopped", func(t *testing.T) {
+		e := newTestEnv(t)
+		e.withMigrationConfig(legacyInclude + "\n")
+		e.legacy.Stale = []string{stale}
+		res := Run(e.deps, Request{})
+		wantCode(t, res, codes.Installed)
+		h := e.legacy.History()
+		rm, stop := slices.Index(h, "RemoveStaleConfigs"), slices.Index(h, "Stop")
+		if rm < 0 || stop < 0 || rm > stop || slices.Index(h[rm+1:], "RemoveStaleConfigs") >= 0 {
+			t.Errorf("legacy calls %q", h)
+		}
+		wantLine(t, e, res, "temporary configurations of the legacy tunnel: removed "+stale)
+		wantNoSecrets(t, e, res)
+	})
+
+	t.Run("one cannot be removed", func(t *testing.T) {
+		e := newTestEnv(t)
+		e.legacy.Stale, e.legacy.StaleRemoved, e.legacy.StaleErr = []string{stale, stale2}, []string{stale}, staleErr
+		res := Run(e.deps, Request{})
+		wantCode(t, res, codes.Installed)
+		wantLine(t, e, res, "temporary configurations of the legacy tunnel: removed "+stale)
+		wantLine(t, e, res, "temporary configurations of the legacy tunnel: not removed: "+staleErr.Error())
+	})
+
+	t.Run("nothing to remove", func(t *testing.T) {
+		e := newTestEnv(t)
+		res := Run(e.deps, Request{})
+		wantCode(t, res, codes.Installed)
+		if !slices.Contains(e.legacy.History(), "RemoveStaleConfigs") {
+			t.Errorf("legacy calls %q", e.legacy.History())
+		}
+		if strings.Contains(res.Detail, "temporary configuration") || strings.Contains(e.read(installLogPath), "temporary configuration") {
+			t.Errorf("detail %q", res.Detail)
+		}
+	})
+
+	// A bundle superseded before Commit: the lines once, after the reason.
+	t.Run("superseded at commit", func(t *testing.T) {
+		e := newTestEnv(t)
+		e.legacy.Stale = []string{stale}
+		e.deps.Lock = hookLock{InstanceLock: e.lock, before: func() { e.raise("2027-01-01T00:00:00Z") }}
+		res := Run(e.deps, Request{})
+		wantCode(t, res, codes.InternalError)
+		line := "temporary configurations of the legacy tunnel: removed " + stale
+		if strings.Count(res.Detail, line) != 1 || !strings.Contains(res.Detail, "was installed meanwhile; the installation is incomplete") {
+			t.Errorf("detail %q", res.Detail)
+		}
+	})
+
+	// Without the lock, or when a check fails, nothing is removed.
+	for name, setup := range map[string]func(e *testEnv) (release func()){
+		"lock held": func(e *testEnv) func() {
+			release, err := e.lock.Acquire()
+			must(e.t, err)
+			return release
+		},
+		"validate fails": func(e *testEnv) func() {
+			e.legacy.FindErr = errors.New("darwin: the control socket of the tunnel cannot be reached")
+			return func() {}
+		},
+		"version under the lock": func(e *testEnv) func() {
+			e.deps.Lock = hookLock{InstanceLock: e.lock, before: func() { e.highest("5.0.0") }}
+			return func() {}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newTestEnv(t)
+			e.legacy.Stale = []string{stale}
+			release := setup(e)
+			defer release()
+			res := Run(e.deps, Request{})
+			if res.Code == codes.Installed {
+				t.Fatalf("installed: %s", res.Detail)
+			}
+			if slices.Contains(e.legacy.History(), "RemoveStaleConfigs") || !slices.Equal(e.legacy.Stale, []string{stale}) {
+				t.Errorf("legacy calls %q, left %q", e.legacy.History(), e.legacy.Stale)
+			}
+		})
+	}
+}

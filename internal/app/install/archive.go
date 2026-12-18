@@ -46,7 +46,8 @@ type archiveStep struct {
 //  1. removes the lines Include "<legacy directory>/ssh_config" from
 //     ~/.ssh/config, which must still start with the managed block;
 //  2. removes the private keys from the legacy directory (see
-//     keyFiles), once it is sure the legacy tunnel no longer runs;
+//     keyFiles), once it is sure the legacy tunnel no longer runs, its
+//     wg-quick configuration first;
 //  3. moves the directory to paths.LegacyArchiveTarget;
 //  4. removes the private keys from the earlier archives of the device that
 //     the bootstrap script left in the archive directory.
@@ -217,9 +218,9 @@ func (p *plan) removeLegacyKeys(deps Deps, dir string) *archiveStep {
 	return p.removeFiles(files)
 }
 
-// removeFiles removes files as the employee; one already gone counts as
-// removed. When one cannot be removed after others were, the step is
-// INTERNAL_ERROR and names those.
+// removeFiles removes files as the employee, in their order; one already
+// gone counts as removed. When one cannot be removed after others were, the
+// step is INTERNAL_ERROR and names those.
 func (e *employeeFS) removeFiles(files []string) *archiveStep {
 	for i, f := range files {
 		if err := e.ufs.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -238,18 +239,23 @@ func (e *employeeFS) removeFiles(files []string) *archiveStep {
 
 // keyFiles returns the files of dir, a legacy state directory, an archive of
 // one or the employee state directory, that hold a private key. client-key,
-// wg.key and the wg-quick configuration of tunnelName, the tunnel name of
-// the device, count by their name and are not read; any other entry must be a plain file of the employee with
-// one link and at most maxLegacyFile bytes, and is read and judged by
-// isPrivateKey. Any entry that does not qualify, a directory, a link or a
-// special file included, is STATE_PATH_UNSAFE: then nothing of dir is to be
-// removed.
+// wg.key and <tunnelName>.conf, the wg-quick configuration of the tunnel
+// name of the device, count by their name and are not read; any other entry
+// must be a plain file of the employee with one link and at most
+// maxLegacyFile bytes, and is read and judged by isPrivateKey. Any entry
+// that does not qualify, a directory, a link or a special file included, is
+// STATE_PATH_UNSAFE: then nothing of dir is to be removed.
+//
+// <tunnelName>.conf comes first, whatever the order of the directory, so
+// that removing the keys in their order takes it first: a removal that
+// fails halfway never leaves the configuration that the connect command of
+// the bootstrap script uses beside keys that are gone (see findLegacy).
 func (e *employeeFS) keyFiles(dir, tunnelName string) ([]string, *archiveStep) {
 	entries, err := e.ufs.ReadDir(dir)
 	if err != nil {
 		return nil, e.pathStep("list", dir, err)
 	}
-	named := append(append([]string(nil), legacyKeyNames...), tunnelName+".conf")
+	conf := tunnelName + ".conf"
 	var keys, read []string
 	for _, entry := range entries {
 		f := path.Join(dir, entry.Name())
@@ -259,7 +265,9 @@ func (e *employeeFS) keyFiles(dir, tunnelName string) ([]string, *archiveStep) {
 			return nil, s
 		case !exists:
 			continue // removed meanwhile
-		case contains(named, entry.Name()):
+		case entry.Name() == conf:
+			keys = append([]string{f}, keys...)
+		case contains(legacyKeyNames, entry.Name()):
 			keys = append(keys, f)
 		case st.Links != 1:
 			return nil, unsafeStep(fmt.Sprintf("%s has %d hard links", f, st.Links))

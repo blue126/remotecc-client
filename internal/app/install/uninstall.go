@@ -79,8 +79,13 @@ type uninstallFacts struct {
 // The legacy tunnel, its state directory, its archives and its Include in
 // ~/.ssh/config are never changed. A temporary configuration that stays or
 // a failed employee step does not keep step 6 from running; the result is
-// the code of the first step that failed. The detail lists what became of
-// each step, with paths and reasons only, never the content of a file.
+// the code of the first step that failed, else INTERNAL_ERROR when an entry
+// of the install directory stays. A state directory recorded in state.json
+// that is not the one of the device is left as it is: a note names it
+// whenever the employee side ran, since it may still hold a private key,
+// and it makes the result STATE_PATH_UNSAFE only when nothing else failed.
+// The detail lists what became of each step, with paths and reasons only,
+// never the content of a file.
 func Uninstall(deps Deps) Result {
 	if deps.Env == nil || !deps.Env.Elevated() {
 		cmd := sudoCommand("uninstall", nil)
@@ -223,6 +228,7 @@ func removeInstallation(deps Deps, f *uninstallFacts) Result {
 	}
 
 	var code codes.Code
+	var notes []string
 	// What a run of wg-quick killed during a migration left: the private
 	// key of the legacy tunnel in a temporary directory of root. Should one
 	// stay, the state files stay too, so that running uninstall again
@@ -253,6 +259,7 @@ func removeInstallation(deps Deps, f *uninstallFacts) Result {
 		}
 	}
 	var advice *LegacyAdvice
+	noteRecorded := false
 	if f.noEmployee != "" {
 		lines = append(lines, "employee side: "+f.noEmployee)
 	} else if ufs, err := deps.UserFS(f.user); err != nil {
@@ -277,19 +284,25 @@ func removeInstallation(deps Deps, f *uninstallFacts) Result {
 		if target != "" {
 			fields["archive"] = target
 		}
+		// archiveStateDir left the recorded directory as it is, whatever
+		// else failed; running uninstall again does not name it once the
+		// state files are gone, so the person is told now, in a note that
+		// recordedNote words once the result is known.
+		noteRecorded = f.stateDirUnsafe != ""
 	}
 
 	// A recorded directory that is not the one of the device is left to the
 	// employee: running uninstall again would find it the same, so the
-	// state files go all the same (story 3.8).
+	// state files go all the same (story 3.8). It makes the result
+	// STATE_PATH_UNSAFE only when nothing else failed (see below).
 	recordedLeft := code == "" && f.noEmployee == "" && f.stateDirUnsafe != ""
-	if recordedLeft {
-		code = codes.StatePathUnsafe
-	}
 
 	files, err := paths.StateFiles(deps.Roots)
 	if err != nil {
-		return Result{Code: codes.InternalError, Fields: fields, Detail: joinLines(append(lines, err.Error())...), Legacy: advice}
+		if noteRecorded {
+			notes = append(notes, recordedNote(f.stateDir, false))
+		}
+		return Result{Code: codes.InternalError, Fields: fields, Detail: joinLines(append(lines, err.Error())...), Notes: notes, Legacy: advice}
 	}
 	keepState := !employeeDone || staleLeft
 	var left, kept []string
@@ -315,7 +328,6 @@ func removeInstallation(deps Deps, f *uninstallFacts) Result {
 	// With neither state file kept, running uninstall again finds nothing
 	// installed and does not reach the temporary configurations: the
 	// person is told, in a note a terminal shows, how to remove them.
-	var notes []string
 	if staleLeft && len(kept) == 0 {
 		remove := "remove them yourself as named above"
 		if len(staleKept) > 0 {
@@ -328,22 +340,44 @@ func removeInstallation(deps Deps, f *uninstallFacts) Result {
 	if outside := outsideTable(deps, known); len(outside) > 0 {
 		lines = append(lines, "not part of the installation, kept: "+strings.Join(outside, ", "))
 	}
+	// An entry that stays comes before the recorded directory: running
+	// uninstall again removes it, while the directory is the employee's to
+	// deal with either way.
+	complete := false
 	switch {
 	case code != "":
 	case len(left) > 0:
 		code = codes.InternalError
+	case recordedLeft:
+		code, complete = codes.StatePathUnsafe, true
 	default:
 		code = codes.OK
 		fields["stage"] = UninstalledStage
 	}
+	if noteRecorded {
+		notes = append([]string{recordedNote(f.stateDir, complete)}, notes...)
+	}
 	res := Result{Code: code, Fields: fields, Detail: joinLines(lines...), Notes: notes, Legacy: advice}
-	if recordedLeft && len(kept) == 0 && len(left) == 0 {
+	if complete {
 		// Running uninstall again finds it uninstalled, so the next step
-		// names the directory instead.
-		res.NextStep = "Uninstall is complete, but state.json named " + f.stateDir +
-			", which is not the employee state directory of this device; remotecc left it as it is: check it yourself."
+		// points at the note that names the directory instead of naming it
+		// again.
+		res.NextStep = "Uninstall is complete; check the directory named above yourself."
 	}
 	return res
+}
+
+// recordedNote is the note of an uninstall that left dir, the state
+// directory that state.json named, which is not the one of the device: it
+// may still hold a private key. When complete, the uninstall is otherwise
+// done and the note says so first, since a script and --json read only
+// stderr, where the next step of STATE_PATH_UNSAFE follows the notes.
+func recordedNote(dir string, complete bool) string {
+	note := "state.json named " + dir + ", which is not the employee state directory of this device; remotecc left that directory as it is. Check it yourself: it may still hold a private key."
+	if complete {
+		return "Uninstall is complete, but " + note
+	}
+	return note
 }
 
 // Values of the field legacy_tunnel of uninstall: what became of the legacy
@@ -385,7 +419,9 @@ type legacyFinding struct {
 //   - the legacy state directory is there (LegacyStopped): the connect
 //     command of the bootstrap script can bring the tunnel back only while
 //     the directory still holds <tunnel>.conf, which archiving removes
-//     first; otherwise only a new install can;
+//     before any other key (keyFiles puts it first), so that an archive
+//     that failed halfway never leaves it beside keys that are gone;
+//     otherwise only a new install can;
 //   - the legacy archive directory holds archives of the device
 //     (LegacyMigrated): the keys of the legacy tunnel are gone, so only a
 //     new install can.
@@ -613,8 +649,9 @@ func (e *employeeFS) removeEmployeeFiles(f *uninstallFacts, now time.Time) (code
 // employee (see checkArchive and archiveChecked). When state.json records
 // a directory that is not the one of the device below the home directory,
 // that one stays as it is and the one of the device is archived instead;
-// Uninstall answers STATE_PATH_UNSAFE for it but still removes the state
-// files (story 3.8). With no directory there is nothing to do. It returns
+// Uninstall names it in a note and still removes the state files, and
+// answers STATE_PATH_UNSAFE for it when no other step failed (story 3.8).
+// With no directory there is nothing to do. It returns
 // "" with what it did and the target, or the code and why.
 func (e *employeeFS) archiveStateDir(f *uninstallFacts, now time.Time) (codes.Code, string, string) {
 	step := "employee state directory: "

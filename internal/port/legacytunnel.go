@@ -88,7 +88,8 @@ type LegacyTunnel interface {
 	// behind: they hold the private key of the legacy tunnel. Anything else
 	// is left alone. removed lists the paths it removed; err, a
 	// *StaleConfigsError, names each path that is left. Stop and Restore
-	// remove such leftovers too before they write their own.
+	// remove such leftovers too before they write their own; install and
+	// uninstall call it while they hold the install lock.
 	RemoveStaleConfigs() (removed []string, err error)
 }
 

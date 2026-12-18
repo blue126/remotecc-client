@@ -87,7 +87,7 @@ func TestUninstallHuman(t *testing.T) {
 
 	// A complete uninstall that left the recorded state directory says so
 	// instead of running uninstall again (story 3.8).
-	const left = "Uninstall is complete, but state.json named /x, which is not the employee state directory of this device; remotecc left it as it is: check it yourself."
+	const left = "Uninstall is complete; check the directory named above yourself."
 	deps.Uninstall = func() install.Result {
 		return install.Result{Code: codes.StatePathUnsafe, Detail: "x", NextStep: left}
 	}
@@ -152,5 +152,51 @@ func TestUninstallLegacyTunnel(t *testing.T) {
 	stdout, _, _ = runCLI(Commands(), deps, "uninstall")
 	if strings.Contains(stdout, "Legacy tunnel") || !strings.Contains(stdout, "Next step: "+e.CLI.NextStep) {
 		t.Errorf("no legacy state: stdout %q", stdout)
+	}
+}
+
+// R4: the note on the recorded state directory that uninstall left reaches
+// a person in a terminal and scripts on stderr, with or without --json,
+// and says that the uninstall is complete when it is: stderr has no other
+// line that says so. The JSON line stays as it was. With an entry of the
+// install directory left too, the next step is to run uninstall again
+// (story 3.9).
+func TestUninstallRecordedNote(t *testing.T) {
+	const note = "state.json named /Users/alice/x, which is not the employee state directory of this device; remotecc left that directory as it is. Check it yourself: it may still hold a private key."
+	const completeNote = "Uninstall is complete, but " + note
+	const complete = "Uninstall is complete; check the directory named above yourself."
+	answer := install.Result{Code: codes.StatePathUnsafe, Notes: []string{completeNote}, NextStep: complete,
+		Fields: map[string]any{"archive": "/Users/alice/EmployeeWorkspace/remotecc/.archive/demo-20261210-090000"}, Detail: "employee state directory: not touched"}
+	deps := Deps{Uninstall: func() install.Result { return answer }}
+	// A script, and --json in a terminal.
+	for _, c := range []struct {
+		terminal bool
+		args     []string
+	}{{false, []string{"uninstall"}}, {true, []string{"--json", "uninstall"}}} {
+		deps.StdoutIsTerminal = c.terminal
+		stdout, stderr, exit := runCLI(Commands(), deps, c.args...)
+		assertContract(t, loadSchema(t), stdout, stderr, exit, codes.StatePathUnsafe)
+		want := `{"schema_version":1,"code":"STATE_PATH_UNSAFE","archive":"` + answer.Fields["archive"].(string) + `"}` + "\n"
+		if stdout != want || !strings.Contains(stderr, completeNote) || !strings.Contains(stderr, "Uninstall is complete") {
+			t.Errorf("%q: stdout %s, stderr %q", c.args, stdout, stderr)
+		}
+	}
+
+	deps.StdoutIsTerminal = true
+	stdout, _, _ := runCLI(Commands(), deps, "uninstall")
+	if !strings.Contains(stdout, completeNote+"\n") || !strings.Contains(stdout, "Next step: "+complete) || strings.Count(stdout, "/Users/alice/x") != 1 {
+		t.Errorf("terminal: stdout %q", stdout)
+	}
+
+	answer = install.Result{Code: codes.InternalError, Notes: []string{note}, Detail: "install directory: not removed: /x (cannot be removed: busy)"}
+	stdout, _, _ = runCLI(Commands(), deps, "uninstall")
+	if !strings.Contains(stdout, note+"\n") || !strings.Contains(stdout, "Next step: "+uninstallNextStep) {
+		t.Errorf("entries left: stdout %q", stdout)
+	}
+	deps.StdoutIsTerminal = false
+	stdout, stderr, exit := runCLI(Commands(), deps, "uninstall")
+	assertContract(t, loadSchema(t), stdout, stderr, exit, codes.InternalError)
+	if stdout != `{"schema_version":1,"code":"INTERNAL_ERROR"}`+"\n" || !strings.Contains(stderr, note) {
+		t.Errorf("entries left: stdout %s, stderr %q", stdout, stderr)
 	}
 }

@@ -54,7 +54,8 @@ type Result struct {
 	// could not be cleaned up (see cleanOtherDevices): it says which device,
 	// what is wrong, and to run install again once that is fixed. Uninstall
 	// sets it when it is complete but left the state directory that
-	// state.json named, which is not the device's (story 3.8).
+	// state.json named, which is not the device's (story 3.8): a note names
+	// that directory, and the next step says to check it.
 	NextStep string
 	// Legacy, set by uninstall when the device has legacy state, is what a
 	// person is told of the legacy tunnel; the field legacy_tunnel names

@@ -719,3 +719,37 @@ func TestArchiveLegacyRootLink(t *testing.T) {
 		})
 	}
 }
+
+// R2: keyFiles puts the wg-quick configuration of the tunnel first, even
+// when the directory lists client-key and wg.key before it, so that a
+// removal that fails halfway has taken it already (story 3.9).
+func TestKeyFilesConfigurationFirst(t *testing.T) {
+	e := newTestEnv(t)
+	const dir = home + "/keys"
+	must(t, e.home.MkdirAll(dir, 0o700))
+	must(t, e.home.Chown(dir, 501, 20))
+	for name, data := range map[string]string{
+		"client-key":  opensshKey,
+		"wg.key":      wgKeyText,
+		"other.key":   wgKeyText,
+		"known_hosts": "10.77.0.1 ssh-ed25519 AAAA\n",
+		"zz.conf":     "[Interface]\nPrivateKey = " + strings.TrimSpace(wgKeyText) + "\n",
+	} {
+		e.writeLegacy(dir+"/"+name, []byte(data))
+	}
+	if got := e.names(dir); slices.Index(got, "client-key") > slices.Index(got, "zz.conf") {
+		t.Fatalf("the directory lists %q", got)
+	}
+	fsys := &employeeFS{user: alice, ufs: e.ufs}
+	keys, s := fsys.keyFiles(dir, "zz")
+	if s != nil {
+		t.Fatalf("step %+v", *s)
+	}
+	if len(keys) == 0 || keys[0] != dir+"/zz.conf" {
+		t.Errorf("keys %q", keys)
+	}
+	want := []string{dir + "/client-key", dir + "/other.key", dir + "/wg.key", dir + "/zz.conf"}
+	if got := slices.Sorted(slices.Values(keys)); !slices.Equal(got, want) {
+		t.Errorf("keys %q, want %q", got, want)
+	}
+}

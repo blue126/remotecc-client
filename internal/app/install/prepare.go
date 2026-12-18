@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"strings"
 
 	"github.com/blue126/remotecc-client/internal/core/codes"
 	"github.com/blue126/remotecc-client/internal/core/paths"
@@ -51,7 +52,10 @@ func layoutOf(roots paths.Roots, version string) (layout, error) {
 //  1. It reads the running binary and checks with PrepareInstall that the
 //     state files can be written. A failure here changes nothing.
 //  2. It takes the install lock, holding it to the end, and checks the
-//     version again under it.
+//     version again under it. Then it removes the temporary configurations
+//     of the legacy tunnel that a run killed during wg-quick left behind
+//     (see removeStaleConfigs), before anything else changes; whatever
+//     becomes of them leaves the result as it is.
 //  3. A running daemon is stopped through the service manager. When it
 //     ran, or validate left the check to here, no interface other than a
 //     confirmed legacy tunnel may hold the workspace or the device address
@@ -112,6 +116,7 @@ func prepare(deps Deps, p *plan, then func(prior port.ServiceStatus) Result) Res
 	if res := p.checkVersion(deps.Version, record.HighestRelease); res != nil {
 		return *res
 	}
+	p.removeStaleConfigs(deps)
 
 	status, err := deps.Service.Status()
 	if err != nil {
@@ -179,7 +184,7 @@ func prepare(deps Deps, p *plan, then func(prior port.ServiceStatus) Result) Res
 	if err := prepared.Commit(); err != nil {
 		if errors.Is(err, state.ErrSuperseded) || errors.Is(err, state.ErrNewerSchema) {
 			res := p.stateFailure(err)
-			return incomplete(res.Detail)
+			return incomplete(p.reason(&res))
 		}
 		return incomplete("cannot write the state files: " + err.Error())
 	}
@@ -211,6 +216,28 @@ func prepare(deps Deps, p *plan, then func(prior port.ServiceStatus) Result) Res
 	}
 	p.fields["version"] = deps.Version
 	return then(status)
+}
+
+// removeStaleConfigs removes, through Legacy.RemoveStaleConfigs, the
+// temporary configurations of the legacy tunnel that an earlier run killed
+// during wg-quick left behind: they hold its private key. It says what it
+// removed and what it could not in the detail of every result from here on
+// and in install.log, with paths and reasons only; a configuration that
+// stays neither changes the result nor stops the install, and the next run
+// tries again.
+func (p *plan) removeStaleConfigs(deps Deps) {
+	removed, err := deps.Legacy.RemoveStaleConfigs()
+	var lines []string
+	if len(removed) > 0 {
+		lines = append(lines, "temporary configurations of the legacy tunnel: removed "+strings.Join(removed, ", "))
+	}
+	if err != nil {
+		lines = append(lines, "temporary configurations of the legacy tunnel: not removed: "+flat(err))
+	}
+	for _, l := range lines {
+		p.technical = append(p.technical, l)
+		p.log.add("%s", l)
+	}
 }
 
 // previousToKeep is the version that versions/ keeps beside current: the

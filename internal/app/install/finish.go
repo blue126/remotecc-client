@@ -82,10 +82,11 @@ func finish(deps Deps, p *plan, prior port.ServiceStatus) Result {
 			return p.rollback(deps, string(res.Code)+": "+p.reason(res))
 		}
 		if prior == port.ServiceNotInstalled {
+			// After the reason, before the technical lines of the plan.
 			if err := deps.Service.Uninstall(); err != nil {
-				res.Detail += "; the new service could not be removed: " + err.Error()
+				res.Detail = p.detail(p.reason(res) + "; the new service could not be removed: " + err.Error())
 			} else {
-				res.Detail += "; the new service was removed"
+				res.Detail = p.detail(p.reason(res) + "; the new service was removed")
 			}
 		}
 		return *res
