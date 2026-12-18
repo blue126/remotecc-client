@@ -57,7 +57,8 @@ func TestCommands(t *testing.T) {
 			cl := e.dial(peer)
 			for _, req := range []string{
 				`"route","args":{"name":"主线路"}`, `"check-update","args":{}`, `"apply-update","args":null`,
-				`"set-auto-check","args":{"state":"on"}`, `"logs","args":{}`, `"logs","args":{"cursor":"a"}`, `"route"`, `"dial"`,
+				`"logs","args":{}`, `"logs","args":{"cursor":"a"}`, `"route"`, `"dial"`,
+				`"set-auto-check"`, `"set-auto-check","args":{"state":"On"}`, `"set-auto-check","args":{"state":"on","x":""}`,
 			} {
 				if got := cl.exchange(`{"id":"2","cmd":` + req + `}`); got != `{"id":"2","code":"COMMAND_REJECTED","data":null,"next":null}` {
 					t.Errorf("%s: %s", req, got)
@@ -67,7 +68,11 @@ func TestCommands(t *testing.T) {
 			if got := cl.exchange(`{"id":"2","cmd":"route","args":{"name":"` + firstRoute + `"}}`); got != `{"id":"2","code":"ROUTE_CHANGED","data":null,"next":null}` {
 				t.Errorf("route: %s", got)
 			}
-			for _, req := range []string{"up", "down", "status", "route"} {
+			// The current value: nothing is written.
+			if got := cl.exchange(`{"id":"2","cmd":"set-auto-check","args":{"state":"on"}}`); got != `{"id":"2","code":"OK","data":null,"next":null}` {
+				t.Errorf("set-auto-check: %s", got)
+			}
+			for _, req := range []string{"up", "down", "status", "route", "set-auto-check"} {
 				if got := cl.exchange(`{"id":"2","cmd":"` + req + `","args":{"x":""}}`); got != `{"id":"2","code":"COMMAND_REJECTED","data":null,"next":null}` {
 					t.Errorf("%s: %s", req, got)
 				}

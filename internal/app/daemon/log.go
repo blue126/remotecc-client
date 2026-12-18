@@ -42,6 +42,9 @@ const (
 	msgEndpointChanged    = "endpoint_changed"
 	msgRefreshFailed      = "endpoint_refresh_failed"
 	msgNetEvents          = "net_events_failed"
+	// Of the automatic update check.
+	msgAutoCheckChanged = "auto_check_changed"
+	msgAutoCheckFailed  = "auto_check_change_failed"
 )
 
 // Reasons.
@@ -82,6 +85,9 @@ const (
 	// that can happen to it.
 	reasonStale = "stale_handshake"
 	reasonWake  = "wake"
+	// Of msgAutoCheckChanged. msgAutoCheckFailed has those of fileReason.
+	reasonOn  = "on"
+	reasonOff = "off"
 	// Of msgCleanupFailed.
 	reasonClose = "close"
 	reasonReset = "reset"

@@ -120,7 +120,7 @@ func renderTUICopy() []byte {
 	var b bytes.Buffer
 	b.WriteString("<!-- " + generatedBy + " -->\n\n")
 	b.WriteString("# TUI copy\n\n")
-	b.WriteString("The short label and next step the TUI shows for each result code. The TUI keeps no copy of these texts; it reads them from the result code registry at run time. This table is for reference only.\n\n")
+	b.WriteString("The short label and next step the TUI shows for each result code. The TUI keeps no copy of these texts; it reads them from the result code registry at run time. The one exception: on macOS the TUI replaces the next step of DAEMON_NOT_RUNNING with the recovery step in internal/app/tui/recovery_darwin.go. This table is for reference only.\n\n")
 	var rows [][]string
 	for _, e := range codes.All() {
 		rows = append(rows, []string{codeCell(e.Code), cell(e.Label), cell(e.NextStep)})

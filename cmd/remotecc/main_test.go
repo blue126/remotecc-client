@@ -273,3 +273,10 @@ func TestInstallWithoutRoot(t *testing.T) {
 		t.Errorf("stderr = %q", stderr.String())
 	}
 }
+
+// Without arguments remotecc shows the status screen of the tui role.
+func TestNewDepsWiresTheScreen(t *testing.T) {
+	if deps := newDeps(strings.NewReader("")); deps.Screen == nil {
+		t.Error("no status screen")
+	}
+}

@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/blue126/remotecc-client/internal/core/codes"
@@ -110,6 +111,32 @@ func (c *controller) route(ctx context.Context, args control.RouteArgs) (control
 		return control.Result{}, errStopping
 	}
 	return control.Result{Code: ch.code}, nil
+}
+
+// setAutoCheck handles control.CmdSetAutoCheck: it writes the switch to
+// state.json, and status reports it from then on. When the write fails,
+// both stay as they were.
+func (c *controller) setAutoCheck(_ context.Context, args control.AutoCheckArgs) (control.Result, error) {
+	on := args.State == control.SwitchOn
+	c.autoCheckWrite.Lock()
+	defer c.autoCheckWrite.Unlock()
+	if err := c.store.SetAutoCheck(on); err != nil { // writes nothing when unchanged
+		c.log.failed(slog.LevelWarn, msgAutoCheckFailed, fileReason("state", err), causeOf(err))
+		return control.Result{Code: codes.InternalError}, nil
+	}
+	changed := false
+	c.update(func() {
+		changed = c.autoCheck != on
+		c.autoCheck = on
+	})
+	if changed {
+		reason := reasonOff
+		if on {
+			reason = reasonOn
+		}
+		c.log.change(msgAutoCheckChanged, reason)
+	}
+	return control.Result{Code: codes.OK}, nil
 }
 
 // status handles control.CmdStatus.

@@ -19,6 +19,11 @@ import (
 // longer one. [ASSUMPTION]
 const ClientTimeout = 10 * time.Second
 
+// CommandTimeout is the longest SendCommand waits for the answer to its
+// command. It is longer than the 120 s that up waits for a handshake, so
+// that the answer of up arrives. [ASSUMPTION]
+const CommandTimeout = 130 * time.Second
+
 // Errors of a Client. Their texts are fixed and hold nothing of the daemon.
 var (
 	// ErrProtocol reports a line of the daemon that breaks the protocol, or
@@ -260,7 +265,34 @@ func QueryStatus(ctx context.Context, d port.ControlDialer) (StatusData, error) 
 	return c.Status(ctx)
 }
 
-// CodeOf returns the result code for an error of QueryStatus, of Open or of a
+// SendCommand connects to the daemon through d and sends one command, cmd
+// with args (nil for none), and returns the code of the answer, whatever it
+// is. The handshake takes no longer than ClientTimeout, the answer no longer
+// than CommandTimeout, and nothing beyond ctx. CodeOf gives the result code
+// of an error.
+func SendCommand(ctx context.Context, d port.ControlDialer, cmd string, args any) (codes.Code, error) {
+	return sendCommand(ctx, d, cmd, args, ClientTimeout, CommandTimeout)
+}
+
+func sendCommand(ctx context.Context, d port.ControlDialer, cmd string, args any, handshake, answer time.Duration) (codes.Code, error) {
+	conn, err := d.Dial(ctx)
+	if err != nil {
+		return "", err
+	}
+	c, err := open(ctx, conn, handshake)
+	if err != nil {
+		return "", err
+	}
+	defer c.Close()
+	c.timeout = answer
+	resp, err := c.Call(ctx, cmd, args)
+	if err != nil {
+		return "", err
+	}
+	return resp.Code, nil
+}
+
+// CodeOf returns the result code for an error of QueryStatus, of SendCommand, of Open or of a
 // ControlDialer: NOT_AUTHORIZED for a connection that the system or the
 // daemon refused for the account, the code of another refusal,
 // PROTOCOL_MISMATCH for another major version, and DAEMON_NOT_RUNNING for

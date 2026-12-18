@@ -100,6 +100,7 @@ var levels = map[string]string{
 	"control_peer_refused": "WARN", "control_accept_failed": "WARN", "control_failed": "ERROR", "command_failed": "ERROR",
 	"route_changed": "INFO", "route_change_failed": "WARN", "route_restore_failed": "ERROR",
 	"endpoint_changed": "INFO", "endpoint_refresh_failed": "WARN", "net_events_failed": "WARN",
+	"auto_check_changed": "INFO", "auto_check_change_failed": "WARN",
 }
 
 // check checks what holds for every line.

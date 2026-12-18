@@ -102,6 +102,9 @@ type StatusData struct {
 	VMHostname           *string `json:"vm_hostname"`
 	TLSCertificateSHA256 *string `json:"tls_certificate_sha256"`
 	DesktopURL           *string `json:"desktop_url"`
+	// PendingUpdate is the semver of an update that waits to be installed,
+	// nil without one.
+	PendingUpdate *string `json:"pending_update"`
 }
 
 // object decodes line as exactly one JSON object. Keys are kept as they are

@@ -92,8 +92,13 @@ type controller struct {
 	debris  []*leftover // what is left to clean up, of any generation
 
 	device    *deviceInfo // as of the last read of the device file
-	autoCheck bool
-	stateDir  string // the employee state directory, as of the last read of the state file
+	autoCheck bool        // as read at start, then as set-auto-check wrote it
+	stateDir  string      // the employee state directory, as of the last read of the state file
+
+	// autoCheckWrite is held, without mu, by set-auto-check while it writes
+	// auto_check to state.json and then sets autoCheck, so that autoCheck
+	// ends up as the last write left it in state.json.
+	autoCheckWrite sync.Mutex
 }
 
 // generation is the time between two changes by down, or the end.

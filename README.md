@@ -50,7 +50,7 @@ A result of `INSTALLED` means it is done. Install adds a block managed by remote
 ```sh
 remotecc verify --json   # checks the daemon, tunnel, handshake, certificate pin and ssh; CONNECTION_VERIFIED when it passes
 remotecc status --json   # tunnel state, latest handshake, remote desktop address
-remotecc                 # enters the workspace (run it in the employee's own terminal window)
+remotecc                 # status screen (connect, disconnect, automatic update check); Enter enters the workspace (run it in the employee's own terminal window)
 ```
 
 `mosh <employee ID>-vm` or `ssh <employee ID>-vm` also log in.

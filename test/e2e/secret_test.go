@@ -426,7 +426,7 @@ func TestNothingSecretShows(t *testing.T) {
 		case control.CmdRoute:
 			code, args = "ROUTE_CHANGED", `{"name":"main"}`
 		case control.CmdSetAutoCheck:
-			args = `{"state":"on"}`
+			code, args = "OK", `{"state":"on"}`
 		}
 		ask(c.Name, args, code)
 		secret, err := json.Marshal(string(tr.marker[:40]))

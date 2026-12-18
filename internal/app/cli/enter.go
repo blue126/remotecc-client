@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"strings"
 
@@ -28,39 +27,38 @@ var moshKeptEnv = []string{"HOME", "USER", "LOGNAME", "PATH", "TERM", "TMPDIR", 
 const moshLang = "LANG=C.UTF-8"
 
 // enterWorkspace is remotecc without arguments: in an interactive terminal it
-// asks the daemon for the workspace, waits for Enter on deps.Stdin after a
-// prompt on prompt, and runs mosh to the workspace in the foreground with the
-// ssh_config of the device. It writes no file. The result is OK with the exit
-// code of mosh once mosh has ended, whatever that exit code is.
-func enterWorkspace(deps Deps, prompt io.Writer) Result {
-	if deps.Env == nil || deps.Control == nil || deps.Procs == nil || deps.Stdin == nil || deps.LookupEnv == nil {
+// shows the status screen of deps.Screen on screen, with deps.Stdin as its
+// input. When the employee quits there, the result is OK without lines. When
+// the employee presses Enter, it runs mosh to the workspace of the status in
+// the foreground with the ssh_config of the device. It writes no file. The
+// result is then OK with the exit code of mosh once mosh has ended, whatever
+// that exit code is.
+func enterWorkspace(deps Deps, screen io.Writer) Result {
+	if deps.Env == nil || deps.Control == nil || deps.Procs == nil || deps.Stdin == nil || deps.LookupEnv == nil || deps.Screen == nil {
 		return Result{Code: codes.UnsupportedEnvironment, Detail: "entering the workspace is not available on this operating system yet"}
 	}
 	if deps.Env.Elevated() {
 		return Result{Code: codes.NotAuthorized, Detail: rootRefusal("remotecc without a command"), Lines: []string{lineNotRoot}, DetailInLines: true}
 	}
 	if !deps.Env.Interactive() {
-		return Result{Code: codes.InteractiveTerminalRequired, Detail: "remotecc without a command enters the workspace, which needs a terminal on standard input and output"}
+		return Result{Code: codes.InteractiveTerminalRequired, Detail: "remotecc without a command shows the status screen, which needs a terminal on standard input and output"}
+	}
+	s, enter, err := deps.Screen(deps.Stdin, screen)
+	if err != nil {
+		return Result{Code: codes.InternalError, Detail: "the status screen could not run"}
+	}
+	if !enter {
+		return Result{Code: codes.OK, Plain: true}
 	}
 	mosh, ok := deps.Env.FindTool(moshCandidates)
 	if !ok {
 		return Result{Code: codes.UnsupportedEnvironment, Detail: "mosh is not installed: none of " + strings.Join(moshCandidates, ", ") + " exists",
 			Lines: []string{lineNoMosh}, DetailInLines: true}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
-	s, err := control.QueryStatus(ctx, deps.Control)
-	cancel()
-	if err != nil {
-		return Result{Code: control.CodeOf(err), Detail: "the daemon did not answer"}
-	}
 	target, sshConfig, ok := workspaceOf(s)
 	if !ok {
 		return Result{Code: codes.DaemonNotRunning, Detail: "remotecc is not installed on this device: the daemon knows no employee state directory or workspace; run sudo remotecc install",
 			Lines: []string{lineNotInstalled}, DetailInLines: true}
-	}
-	fmt.Fprintf(prompt, "Press Enter to enter the workspace %s (mosh).\n", target)
-	if !waitForEnter(deps.Stdin) {
-		return Result{Code: codes.InteractiveTerminalRequired, Detail: "standard input ended before Enter; nothing was started"}
 	}
 	res, err := deps.Procs.Run(context.Background(), port.Cmd{
 		Path:        mosh,
@@ -110,20 +108,4 @@ func moshEnv(lookup func(string) (string, bool)) []string {
 		}
 	}
 	return append(env, moshLang)
-}
-
-// waitForEnter reads r one byte at a time, so that nothing typed after Enter
-// is taken from mosh, until a newline. It is false when r ends or fails
-// first.
-func waitForEnter(r io.Reader) bool {
-	var b [1]byte
-	for {
-		n, err := r.Read(b[:])
-		if n == 1 && b[0] == '\n' {
-			return true
-		}
-		if err != nil {
-			return false
-		}
-	}
 }

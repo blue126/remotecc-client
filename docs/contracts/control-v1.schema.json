@@ -352,6 +352,13 @@
             "string",
             "null"
           ]
+        },
+        "pending_update": {
+          "description": "Version (SemVer) of an update that waits to be installed; null when there is none.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -364,7 +371,8 @@
         "employee_state_dir",
         "vm_hostname",
         "tls_certificate_sha256",
-        "desktop_url"
+        "desktop_url",
+        "pending_update"
       ],
       "additionalProperties": true
     },
@@ -479,7 +487,8 @@
         "employee_state_dir": "/Users/employee/EmployeeWorkspace/remotecc/demo",
         "vm_hostname": "oci-hub-demo",
         "tls_certificate_sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
-        "desktop_url": "https://192.0.2.10:8443/"
+        "desktop_url": "https://192.0.2.10:8443/",
+        "pending_update": null
       },
       "next": null
     },

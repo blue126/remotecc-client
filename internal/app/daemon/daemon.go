@@ -156,10 +156,11 @@ func locked(ctx context.Context, deps Deps, up upFunc, log *logger) error {
 		Peers:    deps.Peers,
 		Clock:    deps.Clock,
 		Handlers: map[string]control.Handler{
-			control.CmdStatus: control.Handle(c.status),
-			control.CmdUp:     control.Handle(c.up),
-			control.CmdDown:   control.Handle(c.down),
-			control.CmdRoute:  control.Handle(c.route),
+			control.CmdStatus:       control.Handle(c.status),
+			control.CmdUp:           control.Handle(c.up),
+			control.CmdDown:         control.Handle(c.down),
+			control.CmdRoute:        control.Handle(c.route),
+			control.CmdSetAutoCheck: control.Handle(c.setAutoCheck),
 		},
 		Report: log.control,
 	})

@@ -777,7 +777,7 @@ func statusText(tunnel, device, route, handshake string) string {
 		vm, leaf, desktop = testVMHostname, testLeaf, "https://"+fakehub.Gateway.String()+":8443/"
 	}
 	return fmt.Sprintf(`{"version":"1.2.3","device_id":%s,"auto_check":true,"tunnel":%s,"route":%s,"last_handshake":%s,`+
-		`"employee_state_dir":"`+testStateDir+`","vm_hostname":%s,"tls_certificate_sha256":%s,"desktop_url":%s}`,
+		`"employee_state_dir":"`+testStateDir+`","vm_hostname":%s,"tls_certificate_sha256":%s,"desktop_url":%s,"pending_update":null}`,
 		q(device), q(tunnel), q(route), q(handshake), q(vm), q(leaf), q(desktop))
 }
 

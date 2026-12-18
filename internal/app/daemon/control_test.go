@@ -1156,7 +1156,9 @@ func TestStatus(t *testing.T) {
 		e.wantStatus("down", "demo", "", "")
 		e.handshake = e.clock.Now()
 		e.do("up", "OK")
-		want := strings.Replace(statusText("up", "demo2", otherRoute, e.clock.Now().Format(time.RFC3339)), `"auto_check":true`, `"auto_check":false`, 1)
+		// auto_check is read at start alone: the daemon is its only writer
+		// at run time, and install stops it first.
+		want := statusText("up", "demo2", otherRoute, e.clock.Now().Format(time.RFC3339))
 		if got := e.status(); got != want {
 			t.Errorf("status %s", got)
 		}

@@ -97,6 +97,8 @@ func Constraints() ConstraintTable {
 				Description: "sha256 of the DER of the desktop entry's leaf certificate of the device named by device_id, 64 lower-case hex digits, as in the device bundle; null when device_id is null."},
 			{Object: status, Field: "desktop_url",
 				Description: "Desktop entry of the device named by device_id, as desktop_url in the device bundle; null when device_id is null."},
+			{Object: status, Field: "pending_update",
+				Description: "Version (SemVer) of an update that waits to be installed; null when there is none."},
 
 			{Object: "RouteArgs", Field: "name", Pattern: routeNamePattern, MaxLength: bundle.MaxEndpointNameRunes,
 				Description: "Route name: 1 to 32 code points, no white space or control characters (white space other than the space is checked separately by the daemon); looked up among the current device's routes by equality only."},

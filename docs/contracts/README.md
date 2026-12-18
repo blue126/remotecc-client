@@ -50,7 +50,9 @@ From the message types, the command table and the constraint table in
   Members added to the status data are compatible within 1.0: since Story
   1.11 it also carries `employee_state_dir`, `vm_hostname`,
   `tls_certificate_sha256` and `desktop_url`, which `remotecc verify` needs
-  without reading the employee's files.
+  without reading the employee's files, and since Story 2.4
+  `pending_update`, the version of an update that waits to be installed
+  (null until the daemon checks for updates).
 
 From the state file types and their constraint tables in
 `internal/core/state`:

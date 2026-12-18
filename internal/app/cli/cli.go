@@ -12,6 +12,7 @@ import (
 	"github.com/blue126/remotecc-client/internal/app/daemon"
 	"github.com/blue126/remotecc-client/internal/app/install"
 	"github.com/blue126/remotecc-client/internal/core/codes"
+	"github.com/blue126/remotecc-client/internal/core/control"
 	"github.com/blue126/remotecc-client/internal/port"
 )
 
@@ -44,6 +45,13 @@ type Deps struct {
 	Env       port.Env
 	Stdin     io.Reader
 	LookupEnv func(key string) (string, bool)
+	// Screen is the status screen that remotecc without arguments shows
+	// first: it takes keys from in and draws on out until the employee
+	// enters the workspace, when it returns the status of the daemon and
+	// true, or quits, when it returns false. It gives the terminal back as
+	// it found it before it returns. The error says that it could not run.
+	// cmd makes it from the tui role; nil means entering is not available.
+	Screen func(in io.Reader, out io.Writer) (control.StatusData, bool, error)
 	// StdoutIsTerminal says whether standard output is a terminal. Then a
 	// person reads it, and the result is written for people unless --json
 	// is given.
@@ -155,8 +163,9 @@ var helpNames = []string{"help", "--help", "-h"}
 // --json and --verbose may stand anywhere and are removed from the
 // arguments. The exit code is the registry's exit code for the result code.
 //
-// With no arguments it enters the workspace: the prompt goes to stderr, and
-// the output follows once the mosh session has ended.
+// With no arguments it shows the status screen on stderr and, when the
+// employee enters the workspace there, runs mosh; the output follows once
+// the screen, or the mosh session, has ended.
 func Main(args []string, stdout, stderr io.Writer, deps Deps) int {
 	return run(Commands(), args, stdout, stderr, deps)
 }
@@ -207,7 +216,7 @@ type prepared struct {
 }
 
 // prepare runs the subcommand and renders both output streams in memory;
-// only the prompt of entering the workspace goes to stderr at once.
+// only the status screen of entering the workspace goes to stderr at once.
 // A panic anywhere on the way, in the subcommand, in the JSON encoding of
 // its fields or in the rendering of the stderr text, becomes an
 // INTERNAL_ERROR result. Its value is dropped: it may hold anything.
@@ -250,8 +259,8 @@ func render(res Result, usageText string, m mode) prepared {
 }
 
 // dispatch selects and runs a subcommand, or with no arguments enters the
-// workspace, writing its prompt to stderr. The second result says whether
-// the usage text belongs on stderr.
+// workspace, writing its status screen to stderr. The second result says
+// whether the usage text belongs on stderr.
 func dispatch(cmds []Command, args []string, deps Deps, stderr io.Writer) (Result, bool) {
 	if len(args) == 0 {
 		return enterWorkspace(deps, stderr), false
@@ -304,7 +313,7 @@ func usage(cmds []Command) string {
 		width = max(width, len(c.Name))
 	}
 	var b strings.Builder
-	b.WriteString("usage: remotecc [<command>]\n\nWithout a command, remotecc enters the workspace (mosh, in a terminal).\n\ncommands:\n")
+	b.WriteString("usage: remotecc [<command>]\n\nWithout a command, remotecc shows the status screen (in a terminal): connect,\ndisconnect, switch the automatic update check, or press Enter to enter the\nworkspace (mosh).\n\ncommands:\n")
 	for _, c := range cmds {
 		fmt.Fprintf(&b, "  %-*s  %s\n", width, c.Name, c.Summary)
 	}

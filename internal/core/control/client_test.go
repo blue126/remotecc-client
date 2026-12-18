@@ -253,3 +253,81 @@ func TestQueryStatus(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+func TestSendCommand(t *testing.T) {
+	got := make(chan AutoCheckArgs, 1)
+	h := start(t, options{handlers: map[string]Handler{CmdSetAutoCheck: Handle(
+		func(_ context.Context, args AutoCheckArgs) (Result, error) {
+			got <- args
+			return Result{Code: codes.InternalError}, nil
+		})}})
+	d := &fake.ControlDialer{Listener: h.lis, Peer: employee}
+	code, err := SendCommand(context.Background(), d, CmdSetAutoCheck, AutoCheckArgs{State: SwitchOff})
+	if err != nil || code != codes.InternalError {
+		t.Errorf("%s, %v", code, err)
+	}
+	if args := <-got; args.State != SwitchOff {
+		t.Errorf("args %+v", args)
+	}
+	// Without a handler: the code of the daemon, not an error.
+	if code, err := SendCommand(context.Background(), d, CmdUp, nil); err != nil || code != codes.CommandRejected {
+		t.Errorf("%s, %v", code, err)
+	}
+	for _, tc := range []struct {
+		d    *fake.ControlDialer
+		want codes.Code
+	}{
+		{&fake.ControlDialer{}, codes.DaemonNotRunning},
+		{&fake.ControlDialer{Err: port.ErrRefused}, codes.NotAuthorized},
+		{&fake.ControlDialer{Handler: func(c net.Conn) {
+			_, _ = c.Write([]byte(`{"id":null,"code":"CONTROL_BUSY","data":null,"next":null}` + "\n"))
+			_ = c.Close()
+		}}, codes.ControlBusy},
+	} {
+		if _, err := SendCommand(context.Background(), tc.d, CmdDown, nil); CodeOf(err) != tc.want {
+			t.Errorf("%v: %s, want %s", err, CodeOf(err), tc.want)
+		}
+	}
+}
+
+// The answer may take longer than the handshake may: up waits for a
+// handshake of the tunnel.
+func TestSendCommandWaitsLongerForTheAnswer(t *testing.T) {
+	if CommandTimeout <= 120*time.Second || CommandTimeout <= ClientTimeout {
+		t.Errorf("timeout %v", CommandTimeout)
+	}
+	late := func(conn net.Conn) {
+		defer conn.Close()
+		r := bufio.NewReader(conn)
+		greets(`{"v":"1.0"}`)(conn, r)
+		if _, err := r.ReadString('\n'); err != nil {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+		_, _ = conn.Write([]byte(`{"id":"1","code":"TUNNEL_DOWN","data":null,"next":null}` + "\n"))
+	}
+	d := &fake.ControlDialer{Handler: late}
+	code, err := sendCommand(context.Background(), d, CmdUp, nil, 50*time.Millisecond, 5*time.Second)
+	if err != nil || code != codes.TunnelDown {
+		t.Errorf("%s, %v", code, err)
+	}
+	// An answer that comes too late.
+	if _, err := sendCommand(context.Background(), d, CmdUp, nil, time.Second, 50*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) ||
+		CodeOf(err) != codes.DaemonNotRunning {
+		t.Errorf("%v", err)
+	}
+	// A handshake that comes too late.
+	silent := func(conn net.Conn) {
+		defer conn.Close()
+		_, _ = bufio.NewReader(conn).ReadString('\n')
+		time.Sleep(time.Second)
+	}
+	begin := time.Now()
+	if _, err := sendCommand(context.Background(), &fake.ControlDialer{Handler: silent}, CmdUp, nil, 50*time.Millisecond, 5*time.Second); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("%v", err)
+	}
+	if time.Since(begin) > 900*time.Millisecond {
+		t.Errorf("took %v", time.Since(begin))
+	}
+	d.Wait()
+}

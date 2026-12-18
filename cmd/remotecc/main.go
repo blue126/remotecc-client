@@ -1,9 +1,10 @@
 // Command remotecc is the single remotecc binary. The first argument selects
 // the role: daemon, install/uninstall, CLI subcommands, or (with no
-// arguments) entering the workspace. The daemon role, the install and
-// uninstall roles, the CLI subcommands (version, status, verify) and a
-// minimal entry into the workspace (mosh in the foreground, without the TUI)
-// exist so far.
+// arguments) the status screen of the TUI, from which the employee enters
+// the workspace. The daemon role, the install and uninstall roles, the CLI
+// subcommands (version, status, verify) and the status screen with its
+// connection controls and the entry into the workspace (mosh in the
+// foreground) exist so far.
 //
 // One more role is internal: the child of UserFS (userfschild.Role), which
 // root starts as the employee. It is handled before the CLI, so it is not a
@@ -14,10 +15,12 @@ import (
 	"context"
 	"io"
 	"os"
+	"time"
 
 	"github.com/blue126/remotecc-client/internal/app/cli"
 	"github.com/blue126/remotecc-client/internal/app/daemon"
 	"github.com/blue126/remotecc-client/internal/app/install"
+	"github.com/blue126/remotecc-client/internal/app/tui"
 	"github.com/blue126/remotecc-client/internal/app/userfschild"
 	"github.com/blue126/remotecc-client/internal/buildinfo"
 )
@@ -35,11 +38,13 @@ func dispatch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 }
 
 // newDeps returns what the roles take from the system, with stdin as the
-// input on which entering the workspace waits for Enter.
+// input of the status screen.
 func newDeps(stdin io.Reader) cli.Deps {
 	deps := cli.SystemDeps()
 	deps.Stdin = stdin
 	deps.Version = buildinfo.Version
+	// Times on the screen are those of the employee's zone.
+	deps.Screen = tui.Deps{Control: deps.Control, Clock: deps.Clock, Location: time.Local, Version: buildinfo.Version}.Run
 	deps.Daemon = func(ctx context.Context) error { return daemon.System(ctx, buildinfo.Version) }
 	deps.Install = func(req install.Request) install.Result { return install.System(buildinfo.Version, req) }
 	deps.Uninstall = func() install.Result { return install.UninstallSystem(buildinfo.Version) }

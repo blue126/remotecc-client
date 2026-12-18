@@ -41,11 +41,54 @@ func lookupIn(env map[string]string) func(string) (string, bool) {
 	}
 }
 
-// fixtureEnter returns what entering the workspace needs besides Control and
-// Procs: an interactive terminal, mosh of Homebrew on Apple silicon, an Enter
-// on the input and fxParentEnv.
+// fixtureEnter returns what entering the workspace needs besides Control,
+// Procs and Screen: an interactive terminal, mosh of Homebrew on Apple
+// silicon, an Enter on the input and fxParentEnv.
 func fixtureEnter() (port.Env, io.Reader, func(string) (string, bool)) {
 	return &fake.Env{IsInteractive: true, Tools: []string{"/opt/homebrew/bin/mosh"}}, strings.NewReader("\n"), lookupIn(fxParentEnv)
+}
+
+// screenText is what testScreen draws.
+const screenText = "STATUS SCREEN\n"
+
+// screenRun is one call of a testScreen.
+type screenRun struct {
+	in  io.Reader
+	out io.Writer
+}
+
+// testScreen stands for the screen of the tui role, which cli cannot
+// import: it draws screenText, asks the daemon of d for its status once and
+// reads one line of in, a byte at a time. Enter with a status enters; any
+// other line, the end of in, or a status that it cannot get quits; the line
+// "fail" is an error. Each call is recorded in runs.
+func testScreen(d port.ControlDialer, runs *[]screenRun) func(io.Reader, io.Writer) (control.StatusData, bool, error) {
+	return func(in io.Reader, out io.Writer) (control.StatusData, bool, error) {
+		*runs = append(*runs, screenRun{in, out})
+		_, _ = io.WriteString(out, screenText)
+		s, err := control.QueryStatus(context.Background(), d)
+		var line []byte
+		var b [1]byte
+		for {
+			n, err := in.Read(b[:])
+			if n == 1 && b[0] == '\n' {
+				break
+			}
+			if n == 1 {
+				line = append(line, b[0])
+			}
+			if err != nil {
+				return control.StatusData{}, false, nil
+			}
+		}
+		if string(line) == "fail" {
+			return control.StatusData{}, false, errors.New("screen: " + secretMarker)
+		}
+		if err != nil || len(line) > 0 {
+			return control.StatusData{}, false, nil
+		}
+		return s, true, nil
+	}
 }
 
 // enterCase is one run of remotecc without arguments.
@@ -55,6 +98,8 @@ type enterCase struct {
 	stdin *strings.Reader
 	// stderrAtRun is what stderr held when mosh started.
 	stderrAtRun string
+	// screens are the calls of the screen.
+	screens []screenRun
 }
 
 // newEnterCase returns a run against a daemon that answers s, in which mosh
@@ -74,6 +119,7 @@ func newEnterCase(s control.StatusData, exitCode int) *enterCase {
 func (e *enterCase) deps() Deps {
 	d := e.c.deps()
 	d.Env, d.Stdin, d.LookupEnv = e.env, e.stdin, lookupIn(fxParentEnv)
+	d.Screen = testScreen(e.c.dialer, &e.screens)
 	return d
 }
 
@@ -130,16 +176,16 @@ func TestEnterRunsMosh(t *testing.T) {
 			t.Errorf("mosh gets %s", kv)
 		}
 	}
-	// The prompt was on stderr before mosh started, and never on stdout.
-	if !strings.Contains(e.stderrAtRun, "alice-vm") || !strings.Contains(e.stderrAtRun, "Press Enter") {
+	// The screen was on stderr before mosh started, and never on stdout; it
+	// had the input of mosh.
+	if e.stderrAtRun != screenText {
 		t.Errorf("stderr when mosh started = %q", e.stderrAtRun)
 	}
-	if strings.Contains(stdout, "alice-vm") || strings.Contains(stderr, "usage: remotecc") {
-		t.Errorf("stdout %q, stderr %q", stdout, stderr)
+	if len(e.screens) != 1 || e.screens[0].in != io.Reader(e.stdin) {
+		t.Errorf("screens %+v", e.screens)
 	}
-	// Only the line up to Enter was read: the rest is the input of mosh.
-	if rest, _ := io.ReadAll(e.stdin); string(rest) != "after enter" {
-		t.Errorf("left on stdin: %q", rest)
+	if strings.Contains(stdout, "STATUS SCREEN") || strings.Contains(stderr, "usage: remotecc") {
+		t.Errorf("stdout %q, stderr %q", stdout, stderr)
 	}
 	if e.c.dialer.Dials() != 1 || e.c.fetcher.Calls() != 0 {
 		t.Errorf("dials %d, certificates %d", e.c.dialer.Dials(), e.c.fetcher.Calls())
@@ -168,8 +214,8 @@ func TestEnterNeedsATerminal(t *testing.T) {
 	if stdout != `{"schema_version":1,"code":"INTERACTIVE_TERMINAL_REQUIRED"}`+"\n" {
 		t.Errorf("stdout = %q", stdout)
 	}
-	if len(e.c.procs.Calls) != 0 || e.c.dialer.Dials() != 0 {
-		t.Errorf("runs %d, dials %d", len(e.c.procs.Calls), e.c.dialer.Dials())
+	if len(e.c.procs.Calls) != 0 || e.c.dialer.Dials() != 0 || len(e.screens) != 0 {
+		t.Errorf("runs %d, dials %d, screens %d", len(e.c.procs.Calls), e.c.dialer.Dials(), len(e.screens))
 	}
 	if strings.Contains(stderr, "usage: remotecc") {
 		t.Errorf("stderr shows the usage text: %q", stderr)
@@ -207,12 +253,12 @@ func TestEnterRefusesRoot(t *testing.T) {
 	e.env.IsElevated = true
 	stdout, stderr, exit := e.run()
 	assertContract(t, schema, stdout, stderr, exit, codes.NotAuthorized)
-	if len(e.c.procs.Calls) != 0 || e.c.dialer.Dials() != 0 {
-		t.Errorf("runs %d, dials %d", len(e.c.procs.Calls), e.c.dialer.Dials())
+	if len(e.c.procs.Calls) != 0 || e.c.dialer.Dials() != 0 || len(e.screens) != 0 {
+		t.Errorf("runs %d, dials %d, screens %d", len(e.c.procs.Calls), e.c.dialer.Dials(), len(e.screens))
 	}
 }
 
-// R12: without mosh nothing is started.
+// R12: without mosh nothing is started; the screen works without it.
 func TestEnterWithoutMosh(t *testing.T) {
 	schema := loadSchema(t)
 	e := newEnterCase(aliceStatus(), 0)
@@ -227,65 +273,77 @@ func TestEnterWithoutMosh(t *testing.T) {
 	}
 }
 
-// R12: without a daemon, or before install, nothing is started.
+// R12: with a status of a device that is not installed, nothing is
+// started.
 func TestEnterNotInstalled(t *testing.T) {
 	schema := loadSchema(t)
-	cases := map[string]struct {
-		change func(*control.StatusData, *connectDeps)
-		want   codes.Code
-		detail string
-	}{
-		"no daemon": {func(_ *control.StatusData, c *connectDeps) {
-			c.dialer.Handler, c.dialer.Err = nil, fmt.Errorf("dial: %w", port.ErrNoEndpoint)
-		}, codes.DaemonNotRunning, "did not answer"},
-		"refused": {func(_ *control.StatusData, c *connectDeps) {
-			c.dialer.Handler, c.dialer.Err = nil, port.ErrRefused
-		}, codes.NotAuthorized, "did not answer"},
-		"no state directory": {func(s *control.StatusData, _ *connectDeps) { s.EmployeeStateDir = "" },
-			codes.DaemonNotRunning, "not installed"},
-		"no device": {func(s *control.StatusData, _ *connectDeps) {
+	cases := map[string]func(*control.StatusData){
+		"no state directory": func(s *control.StatusData) { s.EmployeeStateDir = "" },
+		"no device": func(s *control.StatusData) {
 			s.DeviceID, s.VMHostname, s.TLSCertificateSHA256, s.DesktopURL = nil, nil, nil, nil
-		}, codes.DaemonNotRunning, "not installed"},
-		"relative state directory": {func(s *control.StatusData, _ *connectDeps) { s.EmployeeStateDir = "remotecc/demo" },
-			codes.DaemonNotRunning, "not installed"},
-		"foreign hostname": {func(s *control.StatusData, _ *connectDeps) { s.VMHostname = ptr("alice") },
-			codes.DaemonNotRunning, "not installed"},
-		"bare prefix": {func(s *control.StatusData, _ *connectDeps) { s.VMHostname = ptr("oci-hub-") },
-			codes.DaemonNotRunning, "not installed"},
+		},
+		"relative state directory": func(s *control.StatusData) { s.EmployeeStateDir = "remotecc/demo" },
+		"foreign hostname":         func(s *control.StatusData) { s.VMHostname = ptr("alice") },
+		"bare prefix":              func(s *control.StatusData) { s.VMHostname = ptr("oci-hub-") },
 	}
-	for name, tc := range cases {
+	for name, change := range cases {
 		t.Run(name, func(t *testing.T) {
 			s := aliceStatus()
-			c := newConnectDeps(s)
-			tc.change(&s, &c)
-			if c.dialer.Err == nil {
-				c.dialer.Handler = scriptedDaemon(s) // the changed status
-			}
-			e := &enterCase{c: c, env: &fake.Env{IsInteractive: true, Tools: []string{"/opt/homebrew/bin/mosh"}}, stdin: strings.NewReader("\n")}
+			change(&s)
+			e := &enterCase{c: newConnectDeps(s), env: &fake.Env{IsInteractive: true, Tools: []string{"/opt/homebrew/bin/mosh"}}, stdin: strings.NewReader("\n")}
 			stdout, stderr, exit := e.run()
-			assertContract(t, schema, stdout, stderr, exit, tc.want)
+			assertContract(t, schema, stdout, stderr, exit, codes.DaemonNotRunning)
 			if len(e.c.procs.Calls) != 0 {
 				t.Errorf("runs %d", len(e.c.procs.Calls))
 			}
-			if !strings.Contains(stderr, tc.detail) {
-				t.Errorf("stderr lacks %q: %q", tc.detail, stderr)
-			}
-			if strings.Contains(stderr, "Press Enter") {
-				t.Errorf("prompted: %q", stderr)
+			if !strings.Contains(stderr, "not installed") {
+				t.Errorf("stderr lacks the reason: %q", stderr)
 			}
 		})
 	}
 }
 
-func TestEnterInputEndsBeforeEnter(t *testing.T) {
-	e := newEnterCase(aliceStatus(), 0)
-	e.stdin = strings.NewReader("no newline")
-	stdout, stderr, exit := e.run()
-	if !strings.Contains(stdout, `"INTERACTIVE_TERMINAL_REQUIRED"`) || exit != 3 {
-		t.Errorf("stdout %q, exit %d", stdout, exit)
+// R7: quitting the screen, or the end of its input, is OK and shows
+// nothing; mosh is not looked for.
+func TestEnterQuit(t *testing.T) {
+	schema := loadSchema(t)
+	for name, input := range map[string]string{"q": "q\n", "end of input": "no newline", "no daemon": "\n"} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnterCase(aliceStatus(), 0)
+			e.stdin = strings.NewReader(input)
+			e.env.Tools = nil
+			if name == "no daemon" {
+				e.c.dialer.Handler, e.c.dialer.Err = nil, fmt.Errorf("dial: %w", port.ErrNoEndpoint)
+			}
+			stdout, stderr, exit := e.run()
+			assertContract(t, schema, stdout, stderr, exit, codes.OK)
+			if stdout != `{"schema_version":1,"code":"OK"}`+"\n" || len(e.c.procs.Calls) != 0 || len(e.screens) != 1 {
+				t.Errorf("stdout %q, runs %d, screens %d", stdout, len(e.c.procs.Calls), len(e.screens))
+			}
+
+			// In a terminal nothing follows the screen.
+			e = newEnterCase(aliceStatus(), 0)
+			e.stdin = strings.NewReader(input)
+			d := e.deps()
+			d.StdoutIsTerminal = true
+			var out, errOut bytes.Buffer
+			if exit := Main(nil, &out, &errOut, d); exit != 0 || out.String() != "" || errOut.String() != screenText {
+				t.Errorf("exit %d, stdout %q, stderr %q", exit, out.String(), errOut.String())
+			}
+		})
 	}
-	if len(e.c.procs.Calls) != 0 || !strings.Contains(stderr, "before Enter") {
-		t.Errorf("runs %d, stderr %q", len(e.c.procs.Calls), stderr)
+}
+
+// A screen that cannot run is INTERNAL_ERROR, without its error.
+func TestEnterScreenFails(t *testing.T) {
+	e := newEnterCase(aliceStatus(), 0)
+	e.stdin = strings.NewReader("fail\n")
+	stdout, stderr, exit := e.run()
+	if stdout != `{"schema_version":1,"code":"INTERNAL_ERROR"}`+"\n" || exit != 1 || len(e.c.procs.Calls) != 0 {
+		t.Errorf("stdout %q, exit %d, runs %d", stdout, exit, len(e.c.procs.Calls))
+	}
+	if strings.Contains(stderr, secretMarker) {
+		t.Errorf("stderr shows the error: %q", stderr)
 	}
 }
 
@@ -304,15 +362,20 @@ func TestEnterMoshCannotRun(t *testing.T) {
 }
 
 func TestEnterUnavailable(t *testing.T) {
-	e := newEnterCase(aliceStatus(), 0)
-	d := e.deps()
-	d.Env = nil
-	var out, errOut bytes.Buffer
-	if exit := Main(nil, &out, &errOut, d); exit != 3 || !strings.Contains(out.String(), `"UNSUPPORTED_ENVIRONMENT"`) {
-		t.Errorf("stdout %q, exit %d", out.String(), exit)
-	}
-	if len(e.c.procs.Calls) != 0 || e.c.dialer.Dials() != 0 {
-		t.Errorf("runs %d, dials %d", len(e.c.procs.Calls), e.c.dialer.Dials())
+	for name, unset := range map[string]func(*Deps){
+		"env":    func(d *Deps) { d.Env = nil },
+		"screen": func(d *Deps) { d.Screen = nil },
+	} {
+		e := newEnterCase(aliceStatus(), 0)
+		d := e.deps()
+		unset(&d)
+		var out, errOut bytes.Buffer
+		if exit := Main(nil, &out, &errOut, d); exit != 3 || !strings.Contains(out.String(), `"UNSUPPORTED_ENVIRONMENT"`) {
+			t.Errorf("%s: stdout %q, exit %d", name, out.String(), exit)
+		}
+		if len(e.c.procs.Calls) != 0 || e.c.dialer.Dials() != 0 || len(e.screens) != 0 {
+			t.Errorf("%s: runs %d, dials %d, screens %d", name, len(e.c.procs.Calls), e.c.dialer.Dials(), len(e.screens))
+		}
 	}
 }
 

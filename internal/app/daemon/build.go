@@ -144,7 +144,9 @@ func (c *controller) plan() (plan, fault) {
 	if err != nil {
 		return refuse(fileReason("state", err), err)
 	}
-	c.update(func() { c.autoCheck, c.stateDir = st.AutoCheck, st.EmployeeStateDir })
+	// autoCheck is not taken from here: the daemon is the only writer of it
+	// at run time, and this read may be older than a set-auto-check.
+	c.update(func() { c.stateDir = st.EmployeeStateDir })
 
 	key, err := c.deps.FS.ReadFile(c.keyPath)
 	secret := bundle.NewSecret(key)

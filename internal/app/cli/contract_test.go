@@ -31,6 +31,7 @@ func fixtureDeps() Deps {
 	d.Install = fixtureInstall
 	d.Uninstall = fixtureUninstall
 	d.Env, d.Stdin, d.LookupEnv = fixtureEnter()
+	d.Screen = testScreen(d.Control, new([]screenRun))
 	return d
 }
 

@@ -508,6 +508,52 @@ func TestDaemonSwitchesRoute(t *testing.T) {
 	}
 }
 
+// R5: set-auto-check is answered, recorded in state.json, reported by status
+// and kept by a restarted daemon.
+func TestDaemonSetsAutoCheck(t *testing.T) {
+	m := startDaemon(t, fakehub.Options{})
+	m.want("up", "OK")
+	autoCheck := func(want bool) {
+		t.Helper()
+		if code, s := m.do("status"); code != "OK" || s.AutoCheck != want || s.PendingUpdate != nil {
+			t.Errorf("status %s, %+v", code, s)
+		}
+		if got := m.storedState().AutoCheck; got != want {
+			t.Errorf("stored auto_check %v, want %v", got, want)
+		}
+	}
+	setAutoCheck := func(s control.Switch) {
+		t.Helper()
+		args, err := json.Marshal(control.AutoCheckArgs{State: s})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, answer, _ := strings.Cut(m.ask(control.CmdSetAutoCheck, string(args)), "\n")
+		if answer != `{"id":"1","code":"OK","data":null,"next":null}`+"\n" {
+			t.Fatalf("set-auto-check %s: %s", s, answer)
+		}
+	}
+	autoCheck(false) // as installed
+	setAutoCheck(control.SwitchOn)
+	m.writes++ // state.json
+	autoCheck(true)
+	setAutoCheck(control.SwitchOn) // unchanged: not written
+	autoCheck(true)
+
+	// Again, after a restart.
+	m.stop()
+	m.lis = &fake.ControlListener{}
+	m.start(nil)
+	autoCheck(true)
+	setAutoCheck(control.SwitchOff)
+	m.writes++
+	autoCheck(false)
+	m.stop()
+	m.lis = &fake.ControlListener{}
+	m.start(nil)
+	autoCheck(false)
+}
+
 // route sends a route command and returns the code of the answer.
 func (m *machine) route(name string) string {
 	m.t.Helper()
@@ -536,6 +582,12 @@ func (m *machine) onRoute(route string) {
 // storedRoute returns the route in state.json.
 func (m *machine) storedRoute() string {
 	m.t.Helper()
+	return m.storedState().Route
+}
+
+// storedState returns state.json.
+func (m *machine) storedState() state.State {
+	m.t.Helper()
 	store, err := state.New(m.fs, roots())
 	if err != nil {
 		m.t.Fatal(err)
@@ -544,5 +596,5 @@ func (m *machine) storedRoute() string {
 	if err != nil {
 		m.t.Fatal(err)
 	}
-	return st.Route
+	return st
 }
