@@ -70,8 +70,10 @@ func (d Deps) timeouts() (query, action time.Duration) {
 // Run shows the status screen, full screen, with in as the keyboard and out
 // as the terminal, and gives the terminal back as it was when it ends.
 //
-// Enter, with a status known, ends it with that status and true; q, Esc or
-// Ctrl-C end it with false. The error says that the screen could not run.
+// Enter on 进入工作区, the item of the menu selected by default, with a
+// status known, ends it with that status and true; q, Esc (without the
+// list of routes open), Ctrl-C or Enter on 退出 end it with false. The
+// error says that the screen could not run.
 func (d Deps) Run(in io.Reader, out io.Writer) (control.StatusData, bool, error) {
 	opts := append([]tea.ProgramOption{tea.WithInput(in), tea.WithOutput(out)}, d.options...)
 	final, err := tea.NewProgram(newModel(d), opts...).Run()
@@ -158,15 +160,21 @@ type model struct {
 	enter    bool   // the employee enters the workspace
 
 	listing bool   // the list of routes shows
+	cursor  int    // the index of the route under the cursor of the list
 	watch   *watch // the watch of the last route switch, nil without one
 	watches int    // the id of the latest watch; a message of an earlier one is dropped
+
+	// sel is the identity of the selected item of the menu, selIndex the
+	// index it had: the item that Enter runs (see highlight and settle).
+	sel      string
+	selIndex int
 
 	width, height int  // of the window, 0 until the program gives them
 	colorless     bool // the terminal shows no colours
 }
 
 func newModel(d Deps) model {
-	return model{deps: d, recovery: recovery, querying: true, seq: 1}
+	return model{deps: d, recovery: recovery, querying: true, seq: 1, sel: itemEnter}
 }
 
 // Init asks for the status and starts the refresh.
@@ -180,6 +188,35 @@ func (m model) ask() (model, tea.Cmd) {
 }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	m, cmd := m.update(msg)
+	return m.settle(), cmd
+}
+
+// settle keeps the selection of the menu on an item: with a status known,
+// an item that has gone hands it to the item now at its index; without a
+// status nothing changes, so that the item comes back with the status.
+func (m model) settle() model {
+	items := m.items()
+	i := highlight(items, m.sel, m.selIndex, m.status != nil)
+	if i >= 0 {
+		m.sel, m.selIndex = items[i].id, i
+	}
+	return m
+}
+
+// items are the items of the menu as the screen shows them.
+func (m model) items() []item { return menuItems(m.status, m.back()) }
+
+// back is the route the menu offers to switch back to, empty unless the
+// watch of a switch prompts.
+func (m model) back() string {
+	if w := m.watch; w != nil && w.prompt {
+		return w.previous
+	}
+	return ""
+}
+
+func (m model) update(msg tea.Msg) (model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case statusMsg:
 		if msg.seq != m.seq {
@@ -264,6 +301,7 @@ func (m *model) follow() {
 		next := *w
 		next.due, next.prompt = false, true
 		m.watch = &next
+		m.sel, m.selIndex = itemBack, 0 // the way back is offered first
 	}
 }
 
@@ -279,10 +317,21 @@ func keyName(k tea.KeyPressMsg) string {
 	return strings.ToLower(name)
 }
 
-// key handles one key.
-func (m model) key(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+// steps are the keys that move the selection of the menu, or the cursor
+// of the list, and by how much.
+var steps = map[string]int{"up": -1, "k": -1, "down": 1, "j": 1}
+
+// key handles one key. The arrows (and k, j) move the selection of the
+// menu, or the cursor of the open list; Enter runs the selected item as
+// its key does, or picks the route under the cursor. Esc closes an open
+// list before it quits.
+func (m model) key(k tea.KeyPressMsg) (model, tea.Cmd) {
 	name := keyName(k)
 	m.note = ""
+	if name == "esc" && m.listing && m.waiting == "" {
+		m.listing = false
+		return m, nil
+	}
 	switch name {
 	case "q", "esc", "ctrl+c":
 		return m, tea.Quit
@@ -290,18 +339,44 @@ func (m model) key(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.waiting != "" {
 		return m, nil // the quit keys alone, until the answer comes
 	}
+	if step, ok := steps[name]; ok {
+		if m.listing {
+			m.cursor = clamp(m.listCursor()+step, 0, max(len(routesOf(m.status))-1, 0))
+		} else {
+			m.move(step)
+		}
+		return m, nil
+	}
+	if name == "enter" {
+		if m.listing {
+			return m.pick(m.listCursor() + 1)
+		}
+		// The key of the selected item; with nothing selected, Enter as
+		// before.
+		items := m.items()
+		if i := highlight(items, m.sel, m.selIndex, m.status != nil); i >= 0 {
+			name = items[i].key
+		}
+		if name == "q" {
+			return m, tea.Quit
+		}
+	}
 	if i, ok := digit(name); ok && m.listing {
 		return m.pick(i)
 	}
 	switch name {
 	case "s":
+		routes := routesOf(m.status)
 		switch {
-		case len(routesOf(m.status)) == 0:
+		case len(routes) == 0:
 			m.listing, m.note = false, needRoutes
 		case m.listing:
 			m.listing = false
 		default:
-			m.listing = true
+			m.listing, m.cursor = true, 0
+			if m.status.Route != nil {
+				m.cursor = max(slices.Index(routes, *m.status.Route), 0)
+			}
 		}
 		return m, nil
 	case "b":
@@ -312,7 +387,7 @@ func (m model) key(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.watch, m.listing, m.done, m.waiting = nil, false, nil, waitingBack
 		return m, m.act(actionMsg{action: actionBack, route: back}, control.CmdRoute, control.RouteArgs{Name: back})
 	}
-	if m.listing && slices.Contains([]string{"enter", "r", "c", "d", "a"}, name) {
+	if m.listing && slices.Contains([]string{"r", "c", "d", "a"}, name) {
 		m.listing = false // another action
 	}
 	switch name {
@@ -347,6 +422,27 @@ func (m model) key(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// move moves the selection of the menu by step, within the menu; with
+// nothing selected, down selects the first item and up the last.
+func (m *model) move(step int) {
+	items := m.items()
+	i := highlight(items, m.sel, m.selIndex, m.status != nil)
+	switch {
+	case i < 0 && step > 0:
+		i = 0
+	case i < 0:
+		i = len(items) - 1
+	default:
+		i = clamp(i+step, 0, len(items)-1)
+	}
+	m.sel, m.selIndex = items[i].id, i
+}
+
+// listCursor is the cursor of the list, within the routes of the status.
+func (m model) listCursor() int {
+	return clamp(m.cursor, 0, max(len(routesOf(m.status))-1, 0))
+}
+
 // digit returns the number of a digit key from 1 to 9.
 func digit(name string) (int, bool) {
 	if len(name) != 1 || name[0] < '1' || name[0] > '9' {
@@ -358,7 +454,7 @@ func digit(name string) (int, bool) {
 // pick sends route with the i-th route of the list, counted from 1, and
 // ends the watch of an earlier switch. Whether the tunnel is up, and on
 // which route, is taken from the status that shows. [ASSUMPTION]
-func (m model) pick(i int) (tea.Model, tea.Cmd) {
+func (m model) pick(i int) (model, tea.Cmd) {
 	routes := routesOf(m.status)
 	switch {
 	case len(routes) == 0: // the last query failed since the list opened
@@ -377,7 +473,7 @@ func (m model) pick(i int) (tea.Model, tea.Cmd) {
 }
 
 // refresh asks for the status, unless a query runs.
-func (m model) refresh() (tea.Model, tea.Cmd) {
+func (m model) refresh() (model, tea.Cmd) {
 	if m.querying {
 		return m, nil
 	}
@@ -385,21 +481,27 @@ func (m model) refresh() (tea.Model, tea.Cmd) {
 }
 
 func (m model) View() tea.View {
+	v := tea.NewView(render(m.view()))
+	v.AltScreen = true // nothing is left behind when mosh starts
+	return v
+}
+
+// view is what the screen shows of m.
+func (m model) view() view {
 	vw := view{
 		status: m.status, failure: m.failure, late: m.late, done: m.done, note: m.note, waiting: m.waiting,
-		now: m.now, loc: m.deps.Location, version: m.deps.Version, recovery: m.recovery, listing: m.listing,
+		now: m.now, loc: m.deps.Location, version: m.deps.Version, recovery: m.recovery,
+		listing: m.listing, cursor: m.cursor, sel: m.sel, selIndex: m.selIndex,
 		width: m.width, height: m.height, colorless: m.colorless,
 	}
 	if w := m.watch; w != nil && w.prompt {
-		vw.back = w.previous
+		vw.back = m.back()
 		vw.prompt = noHandshakeText(w.route)
 		if w.route == accelerated {
 			vw.prompt = prompt
 		}
 	}
-	v := tea.NewView(render(vw))
-	v.AltScreen = true // nothing is left behind when mosh starts
-	return v
+	return vw
 }
 
 // query asks the daemon for its status, as query seq.

@@ -236,6 +236,10 @@ func (s *screen) view() string {
 	return plain(s.raw())
 }
 
+// menu is the menu of the screen, or its list of routes, with the line
+// under it, as plain shows them.
+func (s *screen) menu() string { return menuText(s.model().view()) }
+
 // raw is the screen with its colours and frame.
 func (s *screen) raw() string {
 	s.t.Helper()
@@ -467,7 +471,7 @@ func TestScreenDisconnect(t *testing.T) {
 	nextOf[statusMsg](s)
 	s.wantRequests("status", "down", "status")
 	got := s.view()
-	for _, want := range []string{"\n● 已断开 最近握手 ", "\n断开：成功（OK）\n\n" + keysText("")} {
+	for _, want := range []string{"\n● 已断开 最近握手 ", "\n断开：成功（OK）\n\n▸ 进入工作区\n换线路\n连接\n关闭自动检查更新\n退出\n\n" + menuHint} {
 		if !strings.Contains(got, want) {
 			t.Errorf("screen lacks %q:\n%s", want, got)
 		}
@@ -600,7 +604,7 @@ func TestScreenAutoCheck(t *testing.T) {
 		if s.press(key('a')) {
 			t.Errorf("%s: a sent something", name)
 		}
-		if got := s.view(); !strings.Contains(got, "\n"+needStatus+"\n"+keysText("")) || slices.ContainsFunc(s.daemon.got(), func(r string) bool { return strings.HasPrefix(r, control.CmdSetAutoCheck) }) {
+		if got := s.view(); !strings.HasSuffix(got, "\n连接\n退出\n\n"+needStatus+"\n"+menuHint) || slices.ContainsFunc(s.daemon.got(), func(r string) bool { return strings.HasPrefix(r, control.CmdSetAutoCheck) }) {
 			t.Errorf("%s: requests %q, screen\n%s", name, s.daemon.got(), got)
 		}
 		if name == "no answer yet" {
@@ -727,13 +731,16 @@ func TestScreenBusy(t *testing.T) {
 	defer close(held)
 	s.hold(control.CmdUp, held)
 	s.press(key('c'))
-	for _, k := range []tea.KeyPressMsg{key('c'), key('d'), key('a'), key('r'), enterKey, key('s'), key('1'), key('2'), key('b')} {
+	for _, k := range []tea.KeyPressMsg{key('c'), key('d'), key('a'), key('r'), enterKey, key('s'), key('1'), key('2'), key('b'), downKey, upKey, key('j')} {
 		if s.press(k) {
 			t.Errorf("%s started a command while up runs", k.String())
 		}
 	}
-	if m := s.model(); m.enter || m.listing {
-		t.Errorf("enter %v, list %v while up runs", m.enter, m.listing)
+	if m := s.model(); m.enter || m.listing || m.sel != itemEnter {
+		t.Errorf("enter %v, list %v, selected %q while up runs", m.enter, m.listing, m.sel)
+	}
+	if raw := s.raw(); !strings.Contains(raw, muted.Render(marker)+" "+muted.Render(menuEnter)) || !strings.Contains(raw, muted.Render(menuQuit)) {
+		t.Errorf("the menu is not muted while up runs: %q", raw)
 	}
 	s.press(key('q'))
 	nextOf[tea.QuitMsg](s)
@@ -775,7 +782,7 @@ func TestScreenOtherKey(t *testing.T) {
 		t.Error("x started a command")
 	}
 	got := s.view()
-	if !strings.HasSuffix(got, "\n"+keysHint+"\n"+keysText("")) || strings.Contains(got, "x") {
+	if !strings.HasSuffix(got, "\n"+upRows+"\n\n"+keysHint+"\n"+menuHint) || strings.Contains(got, "x") {
 		t.Errorf("screen\n%s", got)
 	}
 	s.press(key('r'))
@@ -980,7 +987,7 @@ func TestScreenRouteList(t *testing.T) {
 	if s.press(key('s')) {
 		t.Error("s sent something")
 	}
-	if got := s.view(); !strings.HasSuffix(got, "\n\n1 加速（当前）\n2 普通\n"+listHint+"\n\n"+keysText("")) {
+	if got := s.view(); !strings.HasSuffix(got, "\n\n▸ 1 加速（当前）\n2 普通\n\n"+listHint) {
 		t.Errorf("screen\n%s", got)
 	}
 	s.press(key('S'))
@@ -1020,7 +1027,7 @@ func TestScreenRouteListWithoutRoutes(t *testing.T) {
 		if s.press(key('s')) || s.model().listing {
 			t.Errorf("%s: s opened the list or sent something", name)
 		}
-		if got := s.view(); !strings.HasSuffix(got, "\n"+needRoutes+"\n"+keysText("")) {
+		if got := s.view(); !strings.HasSuffix(got, "\n"+needRoutes+"\n"+menuHint) {
 			t.Errorf("%s: screen\n%s", name, got)
 		}
 		s.wantRequests("status")
@@ -1085,7 +1092,7 @@ func TestScreenRoutePick(t *testing.T) {
 	s.press(key('s'))
 	s.press(key('2'))
 	got := s.view()
-	if !strings.Contains(got, "\n\n"+waitingRoute+"\n\n"+keysText("")) || strings.Contains(got, "1 加速") {
+	if !strings.HasSuffix(got, "\n\n"+waitingRoute+"\n\n"+s.menu()) || strings.Contains(got, "1 加速") || strings.Contains(got, listHint) {
 		t.Errorf("screen\n%s", got)
 	}
 	close(held)
@@ -1093,7 +1100,7 @@ func TestScreenRoutePick(t *testing.T) {
 	nextOf[statusMsg](s)
 	s.wantRequests("status", routeTo("普通"), "status")
 	got = s.view()
-	if !strings.Contains(s.raw(), accent.Render("普通")) || !strings.HasSuffix(got, "\n\n换线路：线路已切换（ROUTE_CHANGED）\n\n"+keysText("")) {
+	if !strings.Contains(s.raw(), accent.Render("普通")) || !strings.HasSuffix(got, "\n\n换线路：线路已切换（ROUTE_CHANGED）\n\n"+s.menu()) {
 		t.Errorf("screen\n%s", got)
 	}
 	if s.model().watch == nil {
@@ -1191,7 +1198,7 @@ func TestScreenRouteNotUp(t *testing.T) {
 		s.press(key('2'))
 		nextOf[actionMsg](s)
 		nextOf[statusMsg](s)
-		if got := s.view(); !strings.HasSuffix(got, "\n换线路：线路已切换（ROUTE_CHANGED）\n已选“普通”：隧道现在没有连接，下次连接时使用这条线路。\n\n"+keysText("")) {
+		if got := s.view(); !strings.HasSuffix(got, "\n换线路：线路已切换（ROUTE_CHANGED）\n已选“普通”：隧道现在没有连接，下次连接时使用这条线路。\n\n"+s.menu()) {
 			t.Errorf("%s: screen\n%s", tunnel, got)
 		}
 		if s.model().watch != nil {
@@ -1255,9 +1262,9 @@ func (s *screen) wantPrompt(want bool) {
 func (s *screen) wantOffer(line, back string, want bool) {
 	s.t.Helper()
 	got := s.view()
-	shown := strings.Contains(got, "\n"+line+"\n按 b 切回“"+back+"”。\n") && strings.HasSuffix(got, keysText(back))
+	shown := strings.Contains(got, "\n"+line+"\n按 b 切回“"+back+"”。\n\n▸ 切回“"+back+"”\n") && strings.HasSuffix(got, s.menu())
 	other := line != prompt && strings.Contains(got, prompt) || line == prompt && strings.Contains(got, "还没有握手")
-	if shown != want || other || !want && (strings.Contains(got, prompt) || strings.Contains(got, "还没有握手") || strings.Contains(got, "b 切回")) {
+	if shown != want || other || !want && (strings.Contains(got, prompt) || strings.Contains(got, "还没有握手") || strings.Contains(got, "切回“")) {
 		s.t.Errorf("offer %v, want %v:\n%s", shown, want, got)
 	}
 }
@@ -1397,7 +1404,7 @@ func TestScreenRouteSwitchBack(t *testing.T) {
 	held := make(chan struct{})
 	s.hold(control.CmdRoute, held)
 	s.press(key('b'))
-	if got := s.view(); !strings.Contains(got, "\n\n"+waitingBack+"\n\n"+keysText("")) || strings.Contains(got, "还没有握手") {
+	if got := s.view(); !strings.HasSuffix(got, "\n\n"+waitingBack+"\n\n"+s.menu()) || strings.Contains(got, "还没有握手") || strings.Contains(got, "切回“") {
 		t.Errorf("screen\n%s", got)
 	}
 	close(held)
@@ -1405,7 +1412,7 @@ func TestScreenRouteSwitchBack(t *testing.T) {
 	nextOf[statusMsg](s)
 	s.wantRequests("status", routeTo("普通"), "status", "status", "status", routeTo("加速"), "status")
 	got := s.view()
-	if !strings.HasSuffix(got, "\n\n切回：线路已切换（ROUTE_CHANGED）\n\n"+keysText("")) || !strings.Contains(s.raw(), accent.Render("加速")) {
+	if !strings.HasSuffix(got, "\n\n切回：线路已切换（ROUTE_CHANGED）\n\n"+upMenu) || !strings.Contains(s.raw(), accent.Render("加速")) {
 		t.Errorf("screen\n%s", got)
 	}
 	if s.model().watch != nil {
@@ -1457,7 +1464,7 @@ func TestScreenRouteSameAndOthers(t *testing.T) {
 }
 
 // R7: the size of the window and the colours of the terminal reach the
-// screen: no line wider than the window, the line of keys last in a short
+// screen: no line wider than the window, the menu and its hint last in a short
 // one, and the current route marked with text without colours.
 func TestScreenWindowAndColours(t *testing.T) {
 	s := newScreen(t)
@@ -1475,9 +1482,10 @@ func TestScreenWindowAndColours(t *testing.T) {
 			t.Errorf("line of %d cells: %q", lipgloss.Width(l), stripSGR(l))
 		}
 	}
-	keys := keyLines("", 36)
-	if got := strings.Join(lines[len(lines)-len(keys):], "\n"); got != strings.Join(keys, "\n") {
-		t.Errorf("keys not last:\n%s", stripSGR(s.raw()))
+	v := s.model().view()
+	bottom := slices.Concat(menuLines(v), []string{""}, under(muted.Render(menuHint), 36))
+	if got := strings.Join(lines[len(lines)-len(bottom):], "\n"); got != strings.Join(bottom, "\n") {
+		t.Errorf("menu and hint not last:\n%s", stripSGR(s.raw()))
 	}
 	if s.model().colorless || strings.Contains(s.view(), current) {
 		t.Errorf("colourless before the profile:\n%s", s.view())
@@ -1517,7 +1525,7 @@ func hasColour(out string) bool {
 }
 
 // R7: the whole program on a terminal with colours and with NO_COLOR: the
-// colours show only without NO_COLOR, the frame, the keys and the current
+// colours show only without NO_COLOR, the frame, the menu and the current
 // route show with both.
 func TestRunColours(t *testing.T) {
 	for name, noColor := range map[string]bool{"colours": false, "NO_COLOR": true} {
@@ -1564,7 +1572,7 @@ func TestRunColours(t *testing.T) {
 			if hasColour(got) == noColor {
 				t.Errorf("colour %v with NO_COLOR %v: %q", hasColour(got), noColor, got)
 			}
-			for _, want := range []string{"╭─", "remotecc", "╰", "●", "进入工作区", "退出"} {
+			for _, want := range []string{"╭─", "remotecc", "╰", "●", marker, "进入工作区", "退出", "↑↓ 选择"} {
 				if !strings.Contains(got, want) {
 					t.Errorf("no %q in %q", want, got)
 				}
@@ -1573,5 +1581,259 @@ func TestRunColours(t *testing.T) {
 				t.Errorf("route marked %v with NO_COLOR %v: %q", strings.Contains(got, current), noColor, got)
 			}
 		})
+	}
+}
+
+// ---- the menu (R11, scope addition of 2.8) ----
+
+var (
+	upKey   = tea.KeyPressMsg{Code: tea.KeyUp}
+	downKey = tea.KeyPressMsg{Code: tea.KeyDown}
+	escKey  = tea.KeyPressMsg{Code: tea.KeyEscape}
+)
+
+// imeKey is a key whose input method produced text, with its key on a
+// PC-101 layout as base.
+func imeKey(text string, base rune) tea.KeyPressMsg {
+	return tea.KeyPressMsg{Code: []rune(text)[0], BaseCode: base, Text: text}
+}
+
+// wantSelected checks the identity of the selected item of the menu.
+func (s *screen) wantSelected(want string) {
+	s.t.Helper()
+	if got := s.model().sel; got != want {
+		s.t.Errorf("selected %q, want %q:\n%s", got, want, s.view())
+	}
+}
+
+// R11: ↓ ↓ Enter on a connected screen selects 换线路, then 断开连接, and
+// sends down as d does; ↑ at the first and ↓ at the last item stay; k and j
+// move too, also by their base code under an input method; Enter on 退出
+// quits without entering.
+func TestScreenArrows(t *testing.T) {
+	s := newScreen(t)
+	nextOf[statusMsg](s)
+	if s.press(upKey) {
+		t.Error("up started a command")
+	}
+	s.wantSelected(itemEnter)
+	s.press(downKey)
+	s.wantSelected(itemRoute)
+	s.press(downKey)
+	s.wantSelected(itemConnect)
+	if got := s.view(); !strings.Contains(got, "\n进入工作区\n换线路 加速 → 普通\n▸ 断开连接\n") {
+		t.Errorf("screen\n%s", got)
+	}
+	held := make(chan struct{})
+	s.hold(control.CmdDown, held)
+	s.press(enterKey)
+	if m := s.model(); m.waiting != waitingDown || m.enter {
+		t.Errorf("Enter on 断开连接: waiting %q, enter %v", m.waiting, m.enter)
+	}
+	close(held)
+	nextOf[actionMsg](s)
+	nextOf[statusMsg](s)
+	s.wantRequests("status", "down", "status")
+	s.wantSelected(itemConnect)
+
+	for range 5 {
+		s.press(downKey)
+	}
+	s.wantSelected(itemQuit)
+	s.press(imeKey("看", 'k'))
+	s.wantSelected(itemAuto)
+	s.press(key('j'))
+	s.wantSelected(itemQuit)
+	if s.model().note != "" {
+		t.Errorf("note %q after k or j", s.model().note)
+	}
+	s.press(enterKey)
+	nextOf[tea.QuitMsg](s)
+	if !s.quit || s.model().enter {
+		t.Errorf("Enter on 退出: quit %v, enter %v", s.quit, s.model().enter)
+	}
+}
+
+// R11: Enter on each item runs the action of its key: 换线路 opens the
+// list, 关闭自动检查更新 sends set-auto-check off, 切回 (see
+// TestScreenSwitchBackItem) switches back; Enter with nothing moved enters.
+func TestScreenEnterItems(t *testing.T) {
+	s := newScreen(t)
+	nextOf[statusMsg](s)
+	s.press(downKey)
+	if s.press(enterKey) || !s.model().listing {
+		t.Errorf("Enter on 换线路: list %v", s.model().listing)
+	}
+	s.press(escKey)
+	s.press(downKey)
+	s.press(downKey)
+	s.wantSelected(itemAuto)
+	s.press(enterKey)
+	nextOf[actionMsg](s)
+	nextOf[statusMsg](s)
+	s.wantRequests("status", `set-auto-check {"state":"off"}`, "status")
+	if got := s.view(); !strings.Contains(got, "\n自动检查更新：成功（OK）\n") {
+		t.Errorf("screen\n%s", got)
+	}
+}
+
+// R11: without a status the menu is 连接 and 退出 with nothing selected;
+// Enter asks again as before; ↓ selects the first item and ↑ the last.
+func TestScreenMenuWithoutStatus(t *testing.T) {
+	unreachable := func(s *screen) { s.dialer.Handler, s.dialer.Err = nil, fmt.Errorf("dial: %w", port.ErrNoEndpoint) }
+	s := newScreenWith(t, unreachable)
+	nextOf[statusMsg](s)
+	if got := s.view(); !strings.HasSuffix(got, "\n\n连接\n退出\n\n"+menuHint) {
+		t.Errorf("screen\n%s", got)
+	}
+	s.press(downKey)
+	s.wantSelected(itemConnect)
+	if got := s.view(); !strings.HasSuffix(got, "\n\n▸ 连接\n退出\n\n"+menuHint) {
+		t.Errorf("screen\n%s", got)
+	}
+	s.press(enterKey)
+	if s.model().waiting != waitingUp {
+		t.Errorf("Enter on 连接: waiting %q", s.model().waiting)
+	}
+	nextOf[actionMsg](s)
+	nextOf[statusMsg](s)
+	if got := s.view(); !strings.Contains(got, "\n连接：守护进程未运行（DAEMON_NOT_RUNNING）\n") {
+		t.Errorf("screen\n%s", got)
+	}
+
+	s = newScreenWith(t, unreachable)
+	nextOf[statusMsg](s)
+	s.press(upKey)
+	s.wantSelected(itemQuit)
+	s.press(enterKey)
+	nextOf[tea.QuitMsg](s)
+	if !s.quit || s.model().enter {
+		t.Errorf("Enter on 退出: quit %v, enter %v", s.quit, s.model().enter)
+	}
+}
+
+// R11: the menu follows the status: 断开连接 becomes 连接, 关闭 becomes 打开
+// on the same selected item; an item that goes hands the selection to the
+// item now at its index, which keeps it when the item comes back.
+func TestScreenMenuFollowsState(t *testing.T) {
+	downOff := upStatus()
+	downOff.Tunnel, downOff.LastHandshake, downOff.AutoCheck = control.TunnelStateDown, nil, false
+	noRoutes := upStatus()
+	noRoutes.Routes = nil
+	s := newScreen(t, upStatus(), downOff, downOff, noRoutes, upStatus())
+	nextOf[statusMsg](s)
+	for range 3 {
+		s.press(downKey)
+	}
+	s.wantSelected(itemAuto)
+	s.press(key('r'))
+	nextOf[statusMsg](s)
+	if got := s.view(); !strings.HasSuffix(got, "\n\n进入工作区\n换线路 加速 → 普通\n连接\n▸ 打开自动检查更新\n退出\n\n"+menuHint) {
+		t.Errorf("down, auto check off: screen\n%s", got)
+	}
+	s.wantSelected(itemAuto)
+	s.press(upKey)
+	s.wantSelected(itemConnect)
+	s.press(key('r'))
+	nextOf[statusMsg](s)
+	s.wantSelected(itemConnect)
+	s.press(upKey)
+	s.wantSelected(itemRoute)
+	s.press(key('r'))
+	nextOf[statusMsg](s) // without routes
+	s.wantSelected(itemConnect)
+	if got := s.view(); !strings.HasSuffix(got, "\n\n进入工作区\n▸ 断开连接\n关闭自动检查更新\n退出\n\n"+menuHint) {
+		t.Errorf("no routes: screen\n%s", got)
+	}
+	s.press(key('r'))
+	nextOf[statusMsg](s) // the routes back
+	s.wantSelected(itemConnect)
+	if got := s.view(); !strings.Contains(got, "\n换线路 加速 → 普通\n▸ 断开连接\n") {
+		t.Errorf("routes back: screen\n%s", got)
+	}
+}
+
+// R9: the list of routes moves with the arrows (and k, j) within its
+// routes, opens with the cursor on the current route, Enter picks the
+// route under the cursor as its digit does, Esc closes it without quitting
+// and q quits.
+func TestScreenRouteListKeys(t *testing.T) {
+	s := newScreen(t, onRoute("普通", at(-35*time.Second)))
+	nextOf[statusMsg](s)
+	s.press(key('s'))
+	if m := s.model(); !m.listing || m.cursor != 1 {
+		t.Fatalf("list %v, cursor %d", m.listing, m.cursor)
+	}
+	for _, step := range []struct {
+		k    tea.KeyPressMsg
+		want int
+	}{{downKey, 1}, {upKey, 0}, {upKey, 0}, {key('j'), 1}, {imeKey("看", 'k'), 0}, {downKey, 1}, {downKey, 1}, {upKey, 0}} {
+		if s.press(step.k) {
+			t.Errorf("%s started a command", step.k.String())
+		}
+		if got := s.model().cursor; got != step.want {
+			t.Errorf("%s: cursor %d, want %d", step.k.String(), got, step.want)
+		}
+	}
+	if got := s.view(); !strings.HasSuffix(got, "\n\n▸ 1 加速\n2 普通（当前）\n\n"+listHint) {
+		t.Errorf("screen\n%s", got)
+	}
+	s.wantSelected(itemEnter) // the menu keeps its selection
+
+	if s.press(escKey) || s.model().listing || s.quit {
+		t.Errorf("Esc: list %v, quit %v", s.model().listing, s.quit)
+	}
+	if got := s.view(); !strings.HasSuffix(got, "\n\n"+strings.Replace(upRows, "加速 → 普通", "普通 → 加速", 1)+"\n\n"+menuHint) {
+		t.Errorf("after Esc: screen\n%s", got)
+	}
+	s.answer(control.CmdRoute, codes.RouteChanged)
+	s.press(key('s'))
+	s.press(upKey)
+	if !s.press(enterKey) {
+		t.Fatal("Enter on the list sent nothing")
+	}
+	if m := s.model(); m.listing || m.waiting != waitingRoute {
+		t.Errorf("list %v, waiting %q", m.listing, m.waiting)
+	}
+	nextOf[actionMsg](s)
+	nextOf[statusMsg](s)
+	s.wantRequests("status", routeTo("加速"), "status")
+
+	s = newScreen(t)
+	nextOf[statusMsg](s)
+	s.press(key('s'))
+	s.press(key('q'))
+	nextOf[tea.QuitMsg](s)
+	if !s.quit || s.model().enter {
+		t.Errorf("q on the list: quit %v, enter %v", s.quit, s.model().enter)
+	}
+}
+
+// R9: the prompt puts 切回“X” first in the menu, selected; Enter sends the
+// switch back as b does. When the prompt ends, the item goes and the
+// selection moves to the item now at its place.
+func TestScreenSwitchBackItem(t *testing.T) {
+	s := prompted(t, upStatus())
+	s.wantSelected(itemBack)
+	s.press(enterKey)
+	if m := s.model(); m.waiting != waitingBack || m.enter {
+		t.Errorf("Enter on 切回: waiting %q, enter %v", m.waiting, m.enter)
+	}
+	nextOf[actionMsg](s)
+	nextOf[statusMsg](s)
+	s.wantRequests("status", routeTo("普通"), "status", "status", "status", routeTo("加速"), "status")
+	s.wantSelected(itemEnter)
+
+	s = prompted(t, onRoute("普通", at(31*time.Second)))
+	s.press(downKey)
+	s.press(upKey)
+	s.wantSelected(itemBack)
+	s.tick(4 * time.Second)
+	nextOf[tickMsg](s)
+	nextOf[statusMsg](s)
+	s.wantPrompt(false)
+	s.wantSelected(itemEnter)
+	if got := s.view(); !strings.Contains(got, "\n\n▸ 进入工作区\n") {
+		t.Errorf("screen\n%s", got)
 	}
 }

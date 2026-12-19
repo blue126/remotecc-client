@@ -75,8 +75,8 @@ const (
 	// current marks the route of the tunnel in the list, and in the row of
 	// the routes on a terminal without colours.
 	current = "（当前）"
-	// listHint follows the list of routes.
-	listHint = "按数字键选择线路，按 s 收起。"
+	// listHint is the line under the list of routes.
+	listHint = "↑↓ 选择线路 · 回车 确认 · 数字键直接选 · Esc 收起"
 	// needRoutes answers s without a status that lists the routes.
 	needRoutes = "还不知道这台设备有哪些线路，请先按 r 刷新状态。"
 	// notUp follows ROUTE_CHANGED when the tunnel was not up: the route
@@ -89,10 +89,26 @@ const (
 	// noHandshake shows instead of prompt for a switch to any other route;
 	// %s is that route.
 	noHandshake = "换到“%s”后 30 秒内还没有握手。"
-	// backHint follows prompt, keyBack is the label of b in the line of
-	// keys; %s is the route before the switch.
+	// backHint follows prompt, keyBack is the label of b in the menu; %s
+	// is the route before the switch.
 	backHint = "按 b 切回“%s”。"
 	keyBack  = "切回“%s”"
+
+	// The menu under the card (R11): the labels of its items, the arrow
+	// between the current and the other route in the value of menuRoute,
+	// and the line under it.
+	menuEnter   = "进入工作区"
+	menuRoute   = "换线路"
+	menuUp      = "连接"
+	menuDown    = "断开连接"
+	menuAutoOn  = "打开自动检查更新"
+	menuAutoOff = "关闭自动检查更新"
+	menuQuit    = "退出"
+	routeArrow  = " → "
+	menuHint    = "↑↓ 选择 · 回车 确认 · 字母键仍可用"
+	// marker marks the selected item of the menu and the route under the
+	// cursor of the list.
+	marker = "▸"
 )
 
 // notUpText is the line after ROUTE_CHANGED for route while the tunnel was
@@ -103,27 +119,83 @@ func notUpText(route string) string { return fmt.Sprintf(notUp, route) }
 // that no handshake followed.
 func noHandshakeText(route string) string { return fmt.Sprintf(noHandshake, route) }
 
-// keyItem is a key of the line of keys and what it does. A key of two
-// names joins them with keyOr: each name has its own keycap.
-type keyItem struct{ key, label string }
+// item is an item of the menu: id stays the same while its label
+// changes (连接 and 断开连接), key is the key whose action it runs, value
+// a muted text after the label.
+type item struct{ id, key, label, value string }
 
-const keyOr = " 或 "
-
-var (
-	// keysRoute are the keys up to s; while the screen offers to switch
-	// back, b goes in after them, then keysRest.
-	keysRoute = []keyItem{{"回车", "进入工作区"}, {"c", "连接"}, {"d", "断开"}, {"s", "换线路"}}
-	keysRest  = []keyItem{{"a", "开关自动检查"}, {"r", "刷新"}, {"q" + keyOr + "Esc", "退出"}}
+// The identities of the items of the menu.
+const (
+	itemBack    = "back"
+	itemEnter   = "enter"
+	itemRoute   = "route"
+	itemConnect = "connect"
+	itemAuto    = "auto"
+	itemQuit    = "quit"
 )
 
-// keyItems are the keys of the line of keys, with b when back is set.
-func keyItems(back string) []keyItem {
-	items := slices.Clone(keysRoute)
+// menuItems are the items of the menu for the status s, with the switch
+// back to back first when back is set: 切回, 进入工作区 with a status, 换线路
+// with routes, 连接 or 断开连接, the auto check with a status, 退出.
+func menuItems(s *control.StatusData, back string) []item {
+	var items []item
 	if back != "" {
-		items = append(items, keyItem{"b", fmt.Sprintf(keyBack, back)})
+		items = append(items, item{itemBack, "b", fmt.Sprintf(keyBack, back), ""})
 	}
-	return append(items, keysRest...)
+	if s != nil {
+		items = append(items, item{itemEnter, "enter", menuEnter, ""})
+	}
+	if len(routesOf(s)) > 0 {
+		items = append(items, item{itemRoute, "s", menuRoute, routeValue(s)})
+	}
+	connect := item{itemConnect, "c", menuUp, ""}
+	if s != nil && (s.Tunnel == control.TunnelStateUp || s.Tunnel == control.TunnelStateConnecting) {
+		connect.key, connect.label = "d", menuDown
+	}
+	items = append(items, connect)
+	if s != nil {
+		auto := item{itemAuto, "a", menuAutoOn, ""}
+		if s.AutoCheck {
+			auto.label = menuAutoOff
+		}
+		items = append(items, auto)
+	}
+	return append(items, item{itemQuit, "q", menuQuit, ""})
 }
+
+// routeValue is the value of the item 换线路: the current route and the
+// other one when the device has two and the current one is of them, else
+// the current route, or nothing.
+func routeValue(s *control.StatusData) string {
+	cur, routes := orNone(s.Route), routesOf(s)
+	switch {
+	case cur == none:
+		return ""
+	case len(routes) == 2 && slices.Contains(routes, cur):
+		other := routes[0]
+		if other == cur {
+			other = routes[1]
+		}
+		return cur + routeArrow + other
+	}
+	return cur
+}
+
+// highlight is the index of the selected item of items: the one with the
+// identity sel; without it, with a status known, the item at index, kept
+// in the list; else none, -1.
+func highlight(items []item, sel string, index int, known bool) int {
+	if i := slices.IndexFunc(items, func(it item) bool { return it.id == sel }); i >= 0 {
+		return i
+	}
+	if !known || len(items) == 0 {
+		return -1
+	}
+	return clamp(index, 0, len(items)-1)
+}
+
+// clamp is i kept within lo and hi.
+func clamp(i, lo, hi int) int { return max(lo, min(i, hi)) }
 
 // waitingUp says that up runs, and how long the screen waits for its
 // answer, in whole minutes.
@@ -143,8 +215,9 @@ const (
 	cardPadding = 3
 	// indent is the margin of the lines under the card.
 	indent = 2
-	// keyGap is the space between two keys of the line of keys.
-	keyGap = 3
+	// menuLabelWidth is the width of the label of an item of the menu
+	// that has a value.
+	menuLabelWidth = 18
 )
 
 // The styles of the screen. The colours are ANSI 16 indices, so that they
@@ -157,7 +230,6 @@ var (
 	muted   = lipgloss.NewStyle().Foreground(lipgloss.BrightBlack)
 	accent  = lipgloss.NewStyle().Foreground(lipgloss.Cyan).Bold(true)
 	bold    = lipgloss.NewStyle().Bold(true)
-	keycap  = lipgloss.NewStyle().Bold(true).Padding(0, 1).Background(lipgloss.White).Foreground(lipgloss.Black)
 	cardBox = lipgloss.NewStyle().Border(lipgloss.RoundedBorder(), false, true, true, true).BorderForeground(lipgloss.BrightBlack)
 )
 
@@ -196,10 +268,17 @@ type view struct {
 	version string
 	// recovery, when set, replaces the next step of DAEMON_NOT_RUNNING.
 	recovery string
-	// listing: the list of the routes of status shows.
+	// listing: the list of the routes of status shows, in place of the
+	// menu, with the cursor on the route of that index.
 	listing bool
+	cursor  int
+	// sel is the identity of the selected item of the menu, selIndex the
+	// index it had (see highlight).
+	sel      string
+	selIndex int
 	// back, when set, is the route to switch back to: the screen shows
-	// prompt, the line that no handshake followed the switch, and the key b.
+	// prompt, the line that no handshake followed the switch, and the item
+	// that switches back.
 	back, prompt string
 	// width and height are the size of the window in cells, 0 while it is
 	// not known: nothing is wrapped to the window and nothing cut.
@@ -220,7 +299,8 @@ type line struct{ head, text, measure string }
 var widestShake = time.DateTime + "（" + age(59*time.Minute) + "）"
 
 // render returns the screen: the card, the lines about the last key or
-// action under it, and the line of keys last.
+// action under it, the menu or the list of routes, the note, and the line
+// under the menu or the list last.
 func render(v view) string {
 	top := card(v)
 	var blocks [][]string
@@ -233,31 +313,22 @@ func render(v view) string {
 	if v.waiting != "" {
 		blocks = append(blocks, []string{muted.Render(v.waiting)})
 	}
-	if routes := routesOf(v.status); v.listing && len(routes) > 0 {
-		var list []string
-		for i, r := range routes {
-			if v.status.Route != nil && *v.status.Route == r {
-				r = accent.Render(r) + current
-			}
-			list = append(list, fmt.Sprintf("%d %s", i+1, r))
-		}
-		blocks = append(blocks, append(list, listHint))
-	}
 	for _, block := range blocks {
 		top = append(top, "")
 		for _, l := range block {
 			top = append(top, under(l, v.width)...)
 		}
 	}
-	if len(blocks) > 0 || v.note != "" {
-		top = append(top, "")
+	top = append(top, "")
+	rows, hint := menuLines(v), menuHint
+	if v.listing && len(routesOf(v.status)) > 0 {
+		rows, hint = listLines(v), listHint
 	}
-	var bottom []string
-	if v.note != "" {
-		bottom = under(v.note, v.width)
+	var note []string
+	if v.note != "" && v.note != hint {
+		note = under(v.note, v.width)
 	}
-	bottom = append(bottom, keyLines(v.back, v.width)...)
-	return strings.Join(fit(top, bottom, v.width, v.height), "\n")
+	return strings.Join(fit(top, rows, note, under(muted.Render(hint), v.width), v.width, v.height), "\n")
 }
 
 // outcomeLines are the lines of the answer to an action: the copy of its
@@ -438,40 +509,59 @@ func under(s string, width int) []string {
 	return lines
 }
 
-// keyLines returns the line of keys, with b when back is set, wrapped
-// between two keys to width when it is known, never inside one.
-func keyLines(back string, width int) []string {
-	margin := strings.Repeat(" ", indent)
-	gap := strings.Repeat(" ", keyGap)
+// menuLines returns the menu: an item a line, the selected one marked
+// and in the accent; all of it muted while an action runs (waiting).
+func menuLines(v view) []string {
+	items := menuItems(v.status, v.back)
+	sel := highlight(items, v.sel, v.selIndex, v.status != nil)
 	var lines []string
-	cur, used := margin, indent
-	for _, item := range keyItems(back) {
-		caps := strings.Split(item.key, keyOr)
-		for i := range caps {
-			caps[i] = keycap.Render(caps[i])
-		}
-		text := strings.Join(caps, keyOr) + " " + item.label
-		w := lipgloss.Width(text)
+	for i, it := range items {
+		mark, label, value := "  ", it.label, muted.Render(it.value)
 		switch {
-		case used == indent:
-		case width > 0 && used+keyGap+w > width:
-			lines = append(lines, cur)
-			cur, used = margin, indent
-		default:
-			cur += gap
-			used += keyGap
+		case v.waiting != "":
+			if i == sel {
+				mark = muted.Render(marker) + " "
+			}
+			label = muted.Render(label)
+		case i == sel:
+			mark, label = accent.Render(marker)+" ", accent.Render(label)
 		}
-		cur += text
-		used += w
+		text := label
+		if it.value != "" {
+			text = padTo(label, menuLabelWidth) + value
+		}
+		lines = append(lines, wrapped(line{head: strings.Repeat(" ", indent) + mark, text: text}, v.width)...)
 	}
-	return append(lines, cur)
+	return lines
 }
 
-// fit returns top then bottom, each line wrapped to width when it is
-// known; when height is known and the lines do not fit, lines of top are
-// cut from its end, so that bottom, which ends with the line of keys,
-// stays at the bottom of the window.
-func fit(top, bottom []string, width, height int) []string {
+// listLines returns the list of the routes of the status, numbered, the
+// route of the tunnel marked current, the one under the cursor marked and
+// in the accent.
+func listLines(v view) []string {
+	routes := routesOf(v.status)
+	cursor := clamp(v.cursor, 0, len(routes)-1)
+	var lines []string
+	for i, r := range routes {
+		mark, text := "  ", fmt.Sprintf("%d %s", i+1, r)
+		if v.status.Route != nil && *v.status.Route == r {
+			text += current
+		}
+		if i == cursor {
+			mark, text = accent.Render(marker)+" ", accent.Render(text)
+		}
+		lines = append(lines, wrapped(line{head: strings.Repeat(" ", indent) + mark, text: text}, v.width)...)
+	}
+	return lines
+}
+
+// fit returns top, then rows (the menu or the list), a blank line, note
+// and hint, each line wrapped to width when it is known. When height is
+// known and the lines do not fit, lines of top are cut from its end, so
+// that rows and hint stay at the bottom of the window; when even those do
+// not fit, the note goes, then the blank line, then lines from the top of
+// rows.
+func fit(top, rows, note, hint []string, width, height int) []string {
 	wrap := func(lines []string) []string {
 		if width <= 0 {
 			return lines
@@ -486,7 +576,15 @@ func fit(top, bottom []string, width, height int) []string {
 		}
 		return out
 	}
-	top, bottom = wrap(top), wrap(bottom)
+	top, rows, note, hint = wrap(top), wrap(rows), wrap(note), wrap(hint)
+	gap := []string{""}
+	if height > 0 && len(rows)+len(gap)+len(note)+len(hint) > height {
+		note = nil
+		if len(rows)+len(gap)+len(hint) > height {
+			gap = nil
+		}
+	}
+	bottom := slices.Concat(rows, gap, note, hint)
 	if height > 0 && len(top)+len(bottom) > height {
 		if len(bottom) >= height {
 			return bottom[len(bottom)-height:]
