@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/blue126/remotecc-client/internal/core/codes"
 	"github.com/blue126/remotecc-client/internal/core/control"
@@ -228,7 +230,14 @@ var (
 
 func (s *screen) model() model { return s.m.(model) }
 
+// view is the screen as plain shows it.
 func (s *screen) view() string {
+	s.t.Helper()
+	return plain(s.raw())
+}
+
+// raw is the screen with its colours and frame.
+func (s *screen) raw() string {
 	s.t.Helper()
 	v := s.m.View()
 	if !v.AltScreen {
@@ -280,7 +289,7 @@ func TestScreenShowsStatus(t *testing.T) {
 	nextOf[statusMsg](s)
 	s.wantRequests("status")
 	st := upStatus()
-	if got, want := s.view(), render(fxView(&st)); got != want {
+	if got, want := s.raw(), render(fxView(&st)); got != want {
 		t.Errorf("screen\n%s\nwant\n%s", got, want)
 	}
 }
@@ -315,7 +324,7 @@ func TestScreenPendingUpdate(t *testing.T) {
 	st.PendingUpdate = ptr("1.3.0")
 	s := newScreen(t, st)
 	nextOf[statusMsg](s)
-	if !strings.Contains(s.view(), "待安装更新    1.3.0\n") {
+	if !strings.Contains(s.view(), "待安装 1.3.0 · ") {
 		t.Errorf("screen\n%s", s.view())
 	}
 }
@@ -366,7 +375,7 @@ func wantRecovery(t *testing.T, got string) {
 	t.Helper()
 	entry, _ := codes.Lookup(codes.DaemonNotRunning)
 	if runtime.GOOS == "darwin" {
-		if !strings.Contains(got, "（DAEMON_NOT_RUNNING）\n到“系统设置 → 通用 → 登录项与扩展”重新打开 remotecc") {
+		if !strings.Contains(got, "（DAEMON_NOT_RUNNING）\n到“系统设置 → 通用 → 登录项与扩展”重新打开 remotecc") || !strings.Contains(flat(got), flat("（DAEMON_NOT_RUNNING）"+recovery)) {
 			t.Errorf("no macOS recovery:\n%s", got)
 		}
 		return
@@ -386,7 +395,7 @@ func TestScreenDaemonUnreachable(t *testing.T) {
 			s := newScreenWith(t, edit)
 			nextOf[statusMsg](s)
 			got := s.view()
-			if !strings.Contains(got, "\n守护进程未运行（DAEMON_NOT_RUNNING）\n") || strings.Contains(got, "连接状态") {
+			if !strings.Contains(got, "\n● 守护进程未运行（DAEMON_NOT_RUNNING）\n") || strings.Contains(got, "最近握手") {
 				t.Errorf("screen\n%s", got)
 			}
 			wantRecovery(t, got)
@@ -407,7 +416,7 @@ func TestScreenStatusTimeout(t *testing.T) {
 		t.Errorf("%+v", msg)
 	}
 	got := s.view()
-	if !strings.Contains(got, "\n"+noAnswer+"\n") || strings.Contains(got, "DAEMON_NOT_RUNNING") || strings.Contains(got, "登录项") {
+	if !strings.Contains(got, "\n● "+noAnswer+"\n") || strings.Contains(got, "DAEMON_NOT_RUNNING") || strings.Contains(got, "登录项") {
 		t.Errorf("screen\n%s", got)
 	}
 }
@@ -434,7 +443,7 @@ func TestScreenQueryRefused(t *testing.T) {
 		})
 		nextOf[statusMsg](s)
 		e, _ := codes.Lookup(tc.want)
-		if !strings.Contains(s.view(), "\n"+e.Label+"（"+string(tc.want)+"）\n"+e.NextStep+"\n") {
+		if !strings.Contains(s.view(), "\n● "+e.Label+"（"+string(tc.want)+"）\n"+e.NextStep+"\n") {
 			t.Errorf("%s: screen\n%s", tc.want, s.view())
 		}
 	}
@@ -458,7 +467,7 @@ func TestScreenDisconnect(t *testing.T) {
 	nextOf[statusMsg](s)
 	s.wantRequests("status", "down", "status")
 	got := s.view()
-	for _, want := range []string{"连接状态      已断开\n", "\n断开：成功（OK）\n\n" + keys} {
+	for _, want := range []string{"\n● 已断开 最近握手 ", "\n断开：成功（OK）\n\n" + keysText("")} {
 		if !strings.Contains(got, want) {
 			t.Errorf("screen lacks %q:\n%s", want, got)
 		}
@@ -543,7 +552,7 @@ func TestScreenActionWithoutAnswer(t *testing.T) {
 			if !strings.Contains(got, "\n连接："+tc.want+"\n") || strings.Contains(got, "DAEMON_NOT_RUNNING") || strings.Contains(got, "登录项") {
 				t.Errorf("screen\n%s", got)
 			}
-			if !strings.Contains(got, "连接状态      已连接\n") {
+			if !strings.Contains(got, "\n● 已连接 最近握手 ") {
 				t.Errorf("no status after the action:\n%s", got)
 			}
 		})
@@ -591,7 +600,7 @@ func TestScreenAutoCheck(t *testing.T) {
 		if s.press(key('a')) {
 			t.Errorf("%s: a sent something", name)
 		}
-		if got := s.view(); !strings.Contains(got, "\n"+needStatus+"\n"+keys) || slices.ContainsFunc(s.daemon.got(), func(r string) bool { return strings.HasPrefix(r, control.CmdSetAutoCheck) }) {
+		if got := s.view(); !strings.Contains(got, "\n"+needStatus+"\n"+keysText("")) || slices.ContainsFunc(s.daemon.got(), func(r string) bool { return strings.HasPrefix(r, control.CmdSetAutoCheck) }) {
 			t.Errorf("%s: requests %q, screen\n%s", name, s.daemon.got(), got)
 		}
 		if name == "no answer yet" {
@@ -623,14 +632,14 @@ func TestScreenAutoCheckTwice(t *testing.T) {
 	s.press(key('a'))
 	nextOf[actionMsg](s)
 	s.waitRequests(3) // the status query is on its way before the next key
-	if got := s.view(); !strings.Contains(got, "自动检查更新  关\n") {
+	if got := s.view(); !strings.Contains(got, " 自动检查 关\n") {
 		t.Errorf("screen\n%s", got)
 	}
 	s.press(key('a'))
 	nextOf[actionMsg](s)
 	s.waitRequests(5)
 	s.wantRequests("status", `set-auto-check {"state":"off"}`, "status", `set-auto-check {"state":"on"}`, "status")
-	if got := s.view(); !strings.Contains(got, "自动检查更新  开\n") {
+	if got := s.view(); !strings.Contains(got, " 自动检查 开\n") {
 		t.Errorf("screen\n%s", got)
 	}
 
@@ -640,7 +649,7 @@ func TestScreenAutoCheckTwice(t *testing.T) {
 	s.answer(control.CmdSetAutoCheck, codes.InternalError)
 	s.press(key('a'))
 	nextOf[actionMsg](s)
-	if got := s.view(); !strings.Contains(got, "自动检查更新  开\n") {
+	if got := s.view(); !strings.Contains(got, " 自动检查 开\n") {
 		t.Errorf("failed: screen\n%s", got)
 	}
 }
@@ -766,7 +775,7 @@ func TestScreenOtherKey(t *testing.T) {
 		t.Error("x started a command")
 	}
 	got := s.view()
-	if !strings.HasSuffix(got, "\n"+keysHint+"\n"+keys) || strings.Contains(got, "x") {
+	if !strings.HasSuffix(got, "\n"+keysHint+"\n"+keysText("")) || strings.Contains(got, "x") {
 		t.Errorf("screen\n%s", got)
 	}
 	s.press(key('r'))
@@ -913,7 +922,7 @@ func TestScreenLoading(t *testing.T) {
 	held := make(chan struct{})
 	s := newScreenWith(t, func(s *screen) { s.daemon.held[control.CmdStatus] = held })
 	got := s.view()
-	if !strings.HasPrefix(got, "remotecc\n正在读取连接状态……\n客户端版本    1.2.3\n") || strings.Contains(got, "（") {
+	if !strings.HasPrefix(got, "remotecc 1.2.3\n● 正在读取连接状态……\n") || strings.Contains(got, "（") {
 		t.Errorf("screen\n%s", got)
 	}
 	close(held)
@@ -942,7 +951,7 @@ func TestScreenDropsEarlierStatus(t *testing.T) {
 	nextOf[statusMsg](s)
 	nextOf[statusMsg](s)
 	s.wantRequests("status", "status", "down", "status")
-	if got := s.view(); !strings.Contains(got, "连接状态      已断开\n") || s.model().querying {
+	if got := s.view(); !strings.Contains(got, "\n● 已断开 最近握手 ") || s.model().querying {
 		t.Errorf("querying %v, screen\n%s", s.model().querying, got)
 	}
 }
@@ -971,7 +980,7 @@ func TestScreenRouteList(t *testing.T) {
 	if s.press(key('s')) {
 		t.Error("s sent something")
 	}
-	if got := s.view(); !strings.HasSuffix(got, "\n\n1 加速（当前）\n2 普通\n"+listHint+"\n\n"+keys) {
+	if got := s.view(); !strings.HasSuffix(got, "\n\n1 加速（当前）\n2 普通\n"+listHint+"\n\n"+keysText("")) {
 		t.Errorf("screen\n%s", got)
 	}
 	s.press(key('S'))
@@ -1011,7 +1020,7 @@ func TestScreenRouteListWithoutRoutes(t *testing.T) {
 		if s.press(key('s')) || s.model().listing {
 			t.Errorf("%s: s opened the list or sent something", name)
 		}
-		if got := s.view(); !strings.HasSuffix(got, "\n"+needRoutes+"\n"+keys) {
+		if got := s.view(); !strings.HasSuffix(got, "\n"+needRoutes+"\n"+keysText("")) {
 			t.Errorf("%s: screen\n%s", name, got)
 		}
 		s.wantRequests("status")
@@ -1072,19 +1081,19 @@ func TestScreenRoutePick(t *testing.T) {
 	nextOf[statusMsg](s)
 	held := make(chan struct{})
 	s.hold(control.CmdRoute, held)
+	s.answer(control.CmdRoute, codes.RouteChanged) // before the command can reach the daemon
 	s.press(key('s'))
 	s.press(key('2'))
 	got := s.view()
-	if !strings.Contains(got, "\n\n"+waitingRoute+"\n\n"+keys) || strings.Contains(got, "1 加速") {
+	if !strings.Contains(got, "\n\n"+waitingRoute+"\n\n"+keysText("")) || strings.Contains(got, "1 加速") {
 		t.Errorf("screen\n%s", got)
 	}
-	s.answer(control.CmdRoute, codes.RouteChanged)
 	close(held)
 	nextOf[actionMsg](s)
 	nextOf[statusMsg](s)
 	s.wantRequests("status", routeTo("普通"), "status")
 	got = s.view()
-	if !strings.Contains(got, "当前线路      普通\n") || !strings.HasSuffix(got, "\n\n换线路：线路已切换（ROUTE_CHANGED）\n\n"+keys) {
+	if !strings.Contains(s.raw(), accent.Render("普通")) || !strings.HasSuffix(got, "\n\n换线路：线路已切换（ROUTE_CHANGED）\n\n"+keysText("")) {
 		t.Errorf("screen\n%s", got)
 	}
 	if s.model().watch == nil {
@@ -1182,7 +1191,7 @@ func TestScreenRouteNotUp(t *testing.T) {
 		s.press(key('2'))
 		nextOf[actionMsg](s)
 		nextOf[statusMsg](s)
-		if got := s.view(); !strings.HasSuffix(got, "\n换线路：线路已切换（ROUTE_CHANGED）\n已选“普通”：隧道现在没有连接，下次连接时使用这条线路。\n\n"+keys) {
+		if got := s.view(); !strings.HasSuffix(got, "\n换线路：线路已切换（ROUTE_CHANGED）\n已选“普通”：隧道现在没有连接，下次连接时使用这条线路。\n\n"+keysText("")) {
 			t.Errorf("%s: screen\n%s", tunnel, got)
 		}
 		if s.model().watch != nil {
@@ -1246,7 +1255,7 @@ func (s *screen) wantPrompt(want bool) {
 func (s *screen) wantOffer(line, back string, want bool) {
 	s.t.Helper()
 	got := s.view()
-	shown := strings.Contains(got, "\n"+line+"\n按 b 切回“"+back+"”。\n") && strings.HasSuffix(got, keyLine(back))
+	shown := strings.Contains(got, "\n"+line+"\n按 b 切回“"+back+"”。\n") && strings.HasSuffix(got, keysText(back))
 	other := line != prompt && strings.Contains(got, prompt) || line == prompt && strings.Contains(got, "还没有握手")
 	if shown != want || other || !want && (strings.Contains(got, prompt) || strings.Contains(got, "还没有握手") || strings.Contains(got, "b 切回")) {
 		s.t.Errorf("offer %v, want %v:\n%s", shown, want, got)
@@ -1270,7 +1279,7 @@ func TestScreenRouteWatchPrompts(t *testing.T) {
 			nextOf[statusMsg](s)
 			s.wantRequests("status", routeTo("普通"), "status", "status", "status")
 			s.wantPrompt(true)
-			if got := s.view(); !strings.Contains(got, "\n换线路：线路已切换（ROUTE_CHANGED）\n换到“普通”后 30 秒内还没有握手。\n按 b 切回“加速”。\n") {
+			if got := s.view(); !strings.Contains(got, "\n换线路：线路已切换（ROUTE_CHANGED）\n\n换到“普通”后 30 秒内还没有握手。\n按 b 切回“加速”。\n") {
 				t.Errorf("screen\n%s", got)
 			}
 		})
@@ -1287,7 +1296,7 @@ func TestScreenRouteWatchPromptsAccelerated(t *testing.T) {
 	s.at30()
 	nextOf[statusMsg](s)
 	s.wantOffer(prompt, "普通", true)
-	if got := s.view(); !strings.Contains(got, "\n换线路：线路已切换（ROUTE_CHANGED）\n加速线路需要在个人页确认网络已接入\n按 b 切回“普通”。\n") {
+	if got := s.view(); !strings.Contains(got, "\n换线路：线路已切换（ROUTE_CHANGED）\n\n加速线路需要在个人页确认网络已接入\n按 b 切回“普通”。\n") {
 		t.Errorf("screen\n%s", got)
 	}
 	s.press(key('b'))
@@ -1388,7 +1397,7 @@ func TestScreenRouteSwitchBack(t *testing.T) {
 	held := make(chan struct{})
 	s.hold(control.CmdRoute, held)
 	s.press(key('b'))
-	if got := s.view(); !strings.Contains(got, "\n\n"+waitingBack+"\n\n"+keys) || strings.Contains(got, "还没有握手") {
+	if got := s.view(); !strings.Contains(got, "\n\n"+waitingBack+"\n\n"+keysText("")) || strings.Contains(got, "还没有握手") {
 		t.Errorf("screen\n%s", got)
 	}
 	close(held)
@@ -1396,7 +1405,7 @@ func TestScreenRouteSwitchBack(t *testing.T) {
 	nextOf[statusMsg](s)
 	s.wantRequests("status", routeTo("普通"), "status", "status", "status", routeTo("加速"), "status")
 	got := s.view()
-	if !strings.HasSuffix(got, "\n\n切回：线路已切换（ROUTE_CHANGED）\n\n"+keys) || !strings.Contains(got, "当前线路      加速\n") {
+	if !strings.HasSuffix(got, "\n\n切回：线路已切换（ROUTE_CHANGED）\n\n"+keysText("")) || !strings.Contains(s.raw(), accent.Render("加速")) {
 		t.Errorf("screen\n%s", got)
 	}
 	if s.model().watch != nil {
@@ -1444,5 +1453,125 @@ func TestScreenRouteSameAndOthers(t *testing.T) {
 	}
 	if m, cmd := s.m.Update(watchMsg{id: 1}); cmd != nil || m.(model).watch.due {
 		t.Error("the end of the old watch counts")
+	}
+}
+
+// R7: the size of the window and the colours of the terminal reach the
+// screen: no line wider than the window, the line of keys last in a short
+// one, and the current route marked with text without colours.
+func TestScreenWindowAndColours(t *testing.T) {
+	s := newScreen(t)
+	nextOf[statusMsg](s)
+	s.update(tea.WindowSizeMsg{Width: 36, Height: 12})
+	if m := s.model(); m.width != 36 || m.height != 12 {
+		t.Fatalf("size %dx%d", m.width, m.height)
+	}
+	lines := strings.Split(s.raw(), "\n")
+	if len(lines) > 12 {
+		t.Errorf("%d lines in a window of 12:\n%s", len(lines), stripSGR(s.raw()))
+	}
+	for _, l := range lines {
+		if lipgloss.Width(l) > 36 {
+			t.Errorf("line of %d cells: %q", lipgloss.Width(l), stripSGR(l))
+		}
+	}
+	keys := keyLines("", 36)
+	if got := strings.Join(lines[len(lines)-len(keys):], "\n"); got != strings.Join(keys, "\n") {
+		t.Errorf("keys not last:\n%s", stripSGR(s.raw()))
+	}
+	if s.model().colorless || strings.Contains(s.view(), current) {
+		t.Errorf("colourless before the profile:\n%s", s.view())
+	}
+
+	s.update(tea.WindowSizeMsg{Width: 100, Height: 40})
+	var profile tea.ColorProfileMsg
+	profile.Profile = 2 // ASCII, as with NO_COLOR
+	s.update(profile)
+	if !s.model().colorless || !strings.Contains(s.view(), "加速"+current+" · 普通") {
+		t.Errorf("ASCII: colourless %v:\n%s", s.model().colorless, s.view())
+	}
+	profile.Profile = 3 // ANSI
+	s.update(profile)
+	if s.model().colorless || strings.Contains(s.view(), current) {
+		t.Errorf("ANSI: colourless %v:\n%s", s.model().colorless, s.view())
+	}
+}
+
+// colourSGR matches the parameters of an SGR sequence.
+var colourSGR = regexp.MustCompile(`\x1b\[([0-9;:]*)m`)
+
+// hasColour reports whether out sets a colour, foreground or background.
+func hasColour(out string) bool {
+	for _, m := range colourSGR.FindAllStringSubmatch(out, -1) {
+		for _, p := range strings.FieldsFunc(m[1], func(r rune) bool { return r == ';' || r == ':' }) {
+			var n int
+			if _, err := fmt.Sscan(p, &n); err != nil {
+				continue
+			}
+			if n >= 30 && n <= 38 || n >= 40 && n <= 48 || n >= 90 && n <= 97 || n >= 100 && n <= 107 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// R7: the whole program on a terminal with colours and with NO_COLOR: the
+// colours show only without NO_COLOR, the frame, the keys and the current
+// route show with both.
+func TestRunColours(t *testing.T) {
+	for name, noColor := range map[string]bool{"colours": false, "NO_COLOR": true} {
+		t.Run(name, func(t *testing.T) {
+			env := []string{"TERM=xterm-256color", "TTY_FORCE=1"}
+			if noColor {
+				env = append(env, "NO_COLOR=1")
+			}
+			d := &daemon{statuses: []control.StatusData{upStatus()}, answers: map[string]codes.Code{}, silent: map[string]bool{}, held: map[string]chan struct{}{}}
+			deps := Deps{Control: &fake.ControlDialer{Handler: d.handle}, Clock: fake.NewClock(fxNow), Location: fxZone, Version: "1.2.3",
+				options: []tea.ProgramOption{tea.WithWindowSize(100, 30), tea.WithEnvironment(env)}}
+			in, keys := io.Pipe()
+			defer keys.Close()
+			var out syncBuffer
+			// The status shows, and with NO_COLOR the route marked with text.
+			ready := func(s string) bool {
+				return strings.Contains(s, "已连接") && strings.Contains(s, "退出") && (!noColor || strings.Contains(s, current))
+			}
+			go func() {
+				deadline := time.Now().Add(10 * time.Second)
+				for !ready(out.String()) {
+					if time.Now().After(deadline) {
+						t.Error("the status never showed")
+						break
+					}
+					time.Sleep(time.Millisecond)
+				}
+				_, _ = io.WriteString(keys, "q")
+			}()
+			done := make(chan error, 1)
+			go func() {
+				_, _, err := deps.Run(in, &out)
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(20 * time.Second):
+				t.Fatalf("Run did not end; output %q", out.String())
+			}
+			got := out.String()
+			if hasColour(got) == noColor {
+				t.Errorf("colour %v with NO_COLOR %v: %q", hasColour(got), noColor, got)
+			}
+			for _, want := range []string{"╭─", "remotecc", "╰", "●", "进入工作区", "退出"} {
+				if !strings.Contains(got, want) {
+					t.Errorf("no %q in %q", want, got)
+				}
+			}
+			if strings.Contains(got, current) != noColor {
+				t.Errorf("route marked %v with NO_COLOR %v: %q", strings.Contains(got, current), noColor, got)
+			}
+		})
 	}
 }

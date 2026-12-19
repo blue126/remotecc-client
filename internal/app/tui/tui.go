@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/blue126/remotecc-client/internal/core/codes"
 	"github.com/blue126/remotecc-client/internal/core/control"
@@ -159,6 +160,9 @@ type model struct {
 	listing bool   // the list of routes shows
 	watch   *watch // the watch of the last route switch, nil without one
 	watches int    // the id of the latest watch; a message of an earlier one is dropped
+
+	width, height int  // of the window, 0 until the program gives them
+	colorless     bool // the terminal shows no colours
 }
 
 func newModel(d Deps) model {
@@ -229,6 +233,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmd, m.tick())
 	case tea.KeyPressMsg:
 		return m.key(msg)
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		return m, nil
+	case tea.ColorProfileMsg:
+		// A profile that drops a basic colour shows none.
+		m.colorless = msg.Profile.Convert(lipgloss.Green) == nil
+		return m, nil
 	}
 	return m, nil
 }
@@ -377,6 +388,7 @@ func (m model) View() tea.View {
 	vw := view{
 		status: m.status, failure: m.failure, late: m.late, done: m.done, note: m.note, waiting: m.waiting,
 		now: m.now, loc: m.deps.Location, version: m.deps.Version, recovery: m.recovery, listing: m.listing,
+		width: m.width, height: m.height, colorless: m.colorless,
 	}
 	if w := m.watch; w != nil && w.prompt {
 		vw.back = w.previous

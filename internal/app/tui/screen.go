@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,14 +16,18 @@ import (
 
 // The text of the screen that is not the copy of a result code.
 const (
-	title         = "remotecc"
-	labelTunnel   = "连接状态"
-	labelShake    = "最近握手"
-	labelRoute    = "当前线路"
-	labelEmployee = "员工ID"
-	labelVersion  = "客户端版本"
-	labelPending  = "待安装更新"
-	labelAuto     = "自动检查更新"
+	title      = "remotecc"
+	labelShake = "最近握手"
+	// The groups of the card: the route, the employee, and the update with
+	// its two values.
+	groupRoute    = "线路"
+	groupEmployee = "员工"
+	groupUpdate   = "更新"
+	labelPending  = "待安装"
+	labelAuto     = "自动检查"
+	// daemonVersion follows the version of this program in the title when
+	// the daemon runs another one; %s is that version.
+	daemonVersion = "（守护进程 %s）"
 
 	tunnelUp         = "已连接"
 	tunnelDown       = "已断开"
@@ -33,15 +38,12 @@ const (
 	on               = "开"
 	off              = "关"
 
-	// stale and staleReasons follow the handshake while the tunnel is up
-	// and the last handshake is too old or missing. The reasons are in the
-	// order of the requirement (R7).
+	// stale replaces the state of the tunnel while it is up and the last
+	// handshake is too old or missing; staleReasons follows on the next
+	// line. The reasons are in the order of the requirement (R7).
 	stale        = "握手过期"
 	staleReasons = "可能原因：设备被停用、超出配额、本机网络"
 
-	// keys is the line of keys; while the screen offers to switch back,
-	// keysBack goes in after its route key.
-	keys     = keysRoute + " · a 开关自动检查 · r 刷新 · q 或 Esc 退出"
 	keysHint = "请按下面的一个键；字母键没有反应时，请把输入法切换到英文（ABC）。"
 	// needStatus answers a without a status: the value to switch to is not
 	// known.
@@ -66,12 +68,12 @@ const (
 	waitingAuto = "正在切换自动检查更新……"
 
 	// The route switch (R9).
-	keysRoute    = "回车 进入工作区 · c 连接 · d 断开 · s 换线路"
 	actionRoute  = "换线路"
 	actionBack   = "切回"
 	waitingRoute = "正在换线路……"
 	waitingBack  = "正在切回……"
-	// current marks the route of the tunnel in the list.
+	// current marks the route of the tunnel in the list, and in the row of
+	// the routes on a terminal without colours.
 	current = "（当前）"
 	// listHint follows the list of routes.
 	listHint = "按数字键选择线路，按 s 收起。"
@@ -87,10 +89,10 @@ const (
 	// noHandshake shows instead of prompt for a switch to any other route;
 	// %s is that route.
 	noHandshake = "换到“%s”后 30 秒内还没有握手。"
-	// backHint follows prompt, keysBack is its part of the line of keys;
-	// %s is the route before the switch.
+	// backHint follows prompt, keyBack is the label of b in the line of
+	// keys; %s is the route before the switch.
 	backHint = "按 b 切回“%s”。"
-	keysBack = "b 切回“%s”"
+	keyBack  = "切回“%s”"
 )
 
 // notUpText is the line after ROUTE_CHANGED for route while the tunnel was
@@ -101,20 +103,66 @@ func notUpText(route string) string { return fmt.Sprintf(notUp, route) }
 // that no handshake followed.
 func noHandshakeText(route string) string { return fmt.Sprintf(noHandshake, route) }
 
-// keyLine is the line of keys, with b when back is set.
-func keyLine(back string) string {
-	if back == "" {
-		return keys
+// keyItem is a key of the line of keys and what it does. A key of two
+// names joins them with keyOr: each name has its own keycap.
+type keyItem struct{ key, label string }
+
+const keyOr = " 或 "
+
+var (
+	// keysRoute are the keys up to s; while the screen offers to switch
+	// back, b goes in after them, then keysRest.
+	keysRoute = []keyItem{{"回车", "进入工作区"}, {"c", "连接"}, {"d", "断开"}, {"s", "换线路"}}
+	keysRest  = []keyItem{{"a", "开关自动检查"}, {"r", "刷新"}, {"q" + keyOr + "Esc", "退出"}}
+)
+
+// keyItems are the keys of the line of keys, with b when back is set.
+func keyItems(back string) []keyItem {
+	items := slices.Clone(keysRoute)
+	if back != "" {
+		items = append(items, keyItem{"b", fmt.Sprintf(keyBack, back)})
 	}
-	return keysRoute + " · " + fmt.Sprintf(keysBack, back) + strings.TrimPrefix(keys, keysRoute)
+	return append(items, keysRest...)
 }
 
 // waitingUp says that up runs, and how long the screen waits for its
 // answer, in whole minutes.
 var waitingUp = fmt.Sprintf("正在连接，最长等待 %d 分钟……", control.CommandTimeout.Round(time.Minute)/time.Minute)
 
-// labelWidth is the width of the label column, in terminal cells.
-const labelWidth = 14
+// Widths, in terminal cells.
+const (
+	// labelWidth is the width of the label column of the rows.
+	labelWidth = 10
+	// stateWidth is the width of the state of the tunnel, before the
+	// handshake.
+	stateWidth = 12
+	// The outer width of the card, borders included, before the window
+	// narrows it.
+	cardMin, cardMax = 56, 80
+	// cardPadding is the space between the side borders and the text.
+	cardPadding = 3
+	// indent is the margin of the lines under the card.
+	indent = 2
+	// keyGap is the space between two keys of the line of keys.
+	keyGap = 3
+)
+
+// The styles of the screen. The colours are ANSI 16 indices, so that they
+// follow the theme of the terminal; the program drops them on a terminal
+// without colours, and keeps the bold.
+var (
+	green   = lipgloss.NewStyle().Foreground(lipgloss.Green)
+	yellow  = lipgloss.NewStyle().Foreground(lipgloss.Yellow)
+	red     = lipgloss.NewStyle().Foreground(lipgloss.Red)
+	muted   = lipgloss.NewStyle().Foreground(lipgloss.BrightBlack)
+	accent  = lipgloss.NewStyle().Foreground(lipgloss.Cyan).Bold(true)
+	bold    = lipgloss.NewStyle().Bold(true)
+	keycap  = lipgloss.NewStyle().Bold(true).Padding(0, 1).Background(lipgloss.White).Foreground(lipgloss.Black)
+	cardBox = lipgloss.NewStyle().Border(lipgloss.RoundedBorder(), false, true, true, true).BorderForeground(lipgloss.BrightBlack)
+)
+
+// dot is the mark in front of the state; its colour is the state's.
+const dot = "●"
 
 // outcome is the answer to an action.
 type outcome struct {
@@ -153,96 +201,288 @@ type view struct {
 	// back, when set, is the route to switch back to: the screen shows
 	// prompt, the line that no handshake followed the switch, and the key b.
 	back, prompt string
+	// width and height are the size of the window in cells, 0 while it is
+	// not known: nothing is wrapped to the window and nothing cut.
+	width, height int
+	// colorless: the terminal shows no colours, so the current route is
+	// marked with text.
+	colorless bool
 }
 
-// render returns the screen, which ends with the line of keys.
-func render(v view) string {
-	var b strings.Builder
-	line := func(s string) {
-		b.WriteString(s)
-		b.WriteByte('\n')
-	}
-	row := func(label, value string) { line(padded(label) + value) }
+// line is a line of the card before it is wrapped: head, then text; a
+// line that wraps goes on under text.
+type line struct{ head, text string }
 
-	line(title)
-	if s := v.status; s != nil {
-		row(labelTunnel, tunnelText(s.Tunnel))
-		at, known := handshake(s)
-		if known {
-			row(labelShake, at.In(location(v.loc)).Format(time.DateTime)+"（"+age(v.now.Sub(at))+"）")
-		} else {
-			row(labelShake, none)
-		}
-		if isStale(s, v.now) {
-			row(stale, staleReasons)
-		}
-		row(labelRoute, orNone(s.Route))
-		row(labelEmployee, employeeID(s))
-		version := v.version
-		if s.Version != v.version {
-			version += "（守护进程 " + s.Version + "）"
-		}
-		row(labelVersion, version)
-		row(labelPending, orNone(s.PendingUpdate))
-		auto := off
-		if s.AutoCheck {
-			auto = on
-		}
-		row(labelAuto, auto)
-	} else if v.late {
-		line(noAnswer)
-		row(labelVersion, v.version)
-	} else if v.failure == "" {
-		line(loading) // no answer yet
-		row(labelVersion, v.version)
-	} else {
-		line(copyOf(v.failure))
-		line(nextStep(v.failure, v.recovery))
-		row(labelVersion, v.version)
-	}
-	if v.done != nil || v.back != "" {
-		line("")
-	}
+// render returns the screen: the card, the lines about the last key or
+// action under it, and the line of keys last.
+func render(v view) string {
+	top := card(v)
+	var blocks [][]string
 	if d := v.done; d != nil {
-		switch {
-		case d.late && d.sent:
-			line(d.action + "：" + outcomeUnknown)
-		case d.late:
-			line(d.action + "：" + notSent)
-		default:
-			line(d.action + "：" + copyOf(d.code))
-			if !d.code.Success() {
-				line(nextStep(d.code, v.recovery))
-			}
-		}
-		if d.after != "" {
-			line(d.after)
-		}
+		blocks = append(blocks, outcomeLines(d, v.recovery))
 	}
 	if v.back != "" {
-		line(v.prompt)
-		line(fmt.Sprintf(backHint, v.back))
+		blocks = append(blocks, []string{yellow.Render(v.prompt), fmt.Sprintf(backHint, v.back)})
 	}
 	if v.waiting != "" {
-		line("")
-		line(v.waiting)
+		blocks = append(blocks, []string{muted.Render(v.waiting)})
 	}
 	if routes := routesOf(v.status); v.listing && len(routes) > 0 {
-		line("")
+		var list []string
 		for i, r := range routes {
 			if v.status.Route != nil && *v.status.Route == r {
-				r += current
+				r = accent.Render(r) + current
 			}
-			line(fmt.Sprintf("%d %s", i+1, r))
+			list = append(list, fmt.Sprintf("%d %s", i+1, r))
 		}
-		line(listHint)
+		blocks = append(blocks, append(list, listHint))
 	}
-	line("")
+	for _, block := range blocks {
+		top = append(top, "")
+		for _, l := range block {
+			top = append(top, under(l, v.width)...)
+		}
+	}
+	if len(blocks) > 0 {
+		top = append(top, "")
+	}
+	var bottom []string
 	if v.note != "" {
-		line(v.note)
+		bottom = under(v.note, v.width)
 	}
-	b.WriteString(keyLine(v.back))
-	return b.String()
+	bottom = append(bottom, keyLines(v.back, v.width)...)
+	return strings.Join(fit(top, bottom, v.width, v.height), "\n")
+}
+
+// outcomeLines are the lines of the answer to an action: the copy of its
+// code, green on success and red otherwise, with the next step of a
+// failure, then the line after it.
+func outcomeLines(d *outcome, recovery string) []string {
+	var lines []string
+	switch {
+	case d.late && d.sent:
+		lines = append(lines, d.action+"："+outcomeUnknown)
+	case d.late:
+		lines = append(lines, d.action+"："+notSent)
+	case d.code.Success():
+		lines = append(lines, d.action+"："+green.Render(copyOf(d.code)))
+	default:
+		lines = append(lines, d.action+"："+red.Render(copyOf(d.code)), nextStep(d.code, recovery))
+	}
+	if d.after != "" {
+		lines = append(lines, d.after)
+	}
+	return lines
+}
+
+// card returns the lines of the card: the title in its top border, the
+// state of the tunnel, and the rows.
+func card(v view) []string {
+	body := cardLines(v)
+	version := v.version
+	if s := v.status; s != nil && s.Version != v.version {
+		version += fmt.Sprintf(daemonVersion, s.Version)
+	}
+
+	// The natural width fits the longest line and the title with the
+	// version; the window narrows it.
+	natural := lipgloss.Width("╭─ "+title+"  "+version+" ─╮") + 1
+	for _, l := range body {
+		natural = max(natural, lipgloss.Width(l.head)+lipgloss.Width(l.text)+2*cardPadding+2)
+	}
+	width := min(max(natural, cardMin), cardMax)
+	if v.width > 0 {
+		width = min(width, v.width)
+	}
+	width = max(width, 4)
+	padding := min(max((width-3)/2, 0), cardPadding)
+	inner := width - 2 - 2*padding
+
+	var text []string
+	for _, l := range body {
+		text = append(text, wrapped(l, inner)...)
+	}
+	box := cardBox.Padding(1, padding).Width(width).Render(strings.Join(text, "\n"))
+	return append([]string{titleLine(version, width)}, strings.Split(box, "\n")...)
+}
+
+// titleLine is the top border of a card width cells wide, with the name
+// of the program on the left and version on the right; without version
+// when both do not fit, and without either when the name does not fit.
+func titleLine(version string, width int) string {
+	left := muted.Render("╭─ ") + bold.Render(title) + " "
+	right := " " + version + muted.Render(" ─╮")
+	fill := width - lipgloss.Width(left) - lipgloss.Width(right)
+	if fill < 1 {
+		right = muted.Render("╮")
+		fill = width - lipgloss.Width(left) - lipgloss.Width(right)
+	}
+	if fill < 1 {
+		return muted.Render("╭" + strings.Repeat("─", max(width-2, 0)) + "╮")
+	}
+	return left + muted.Render(strings.Repeat("─", fill)) + right
+}
+
+// cardLines are the lines in the card: the state with its dot, and the
+// rows of a status; the copy of a failure and its next step without one.
+func cardLines(v view) []line {
+	mark := func(style lipgloss.Style) string { return style.Render(dot) + " " }
+	s := v.status
+	switch {
+	case s == nil && v.late:
+		return []line{{mark(yellow), noAnswer}}
+	case s == nil && v.failure == "":
+		return []line{{mark(muted), loading}} // no answer yet
+	case s == nil:
+		return []line{{mark(red), copyOf(v.failure)}, {"  ", nextStep(v.failure, v.recovery)}}
+	}
+
+	state, style := tunnelText(s.Tunnel), red
+	switch s.Tunnel {
+	case control.TunnelStateUp:
+		style = green
+	case control.TunnelStateConnecting:
+		style = yellow
+	}
+	old := isStale(s, v.now)
+	if old {
+		state, style = stale, yellow
+	}
+	shake := none
+	if at, known := handshake(s); known {
+		shake = at.In(location(v.loc)).Format(time.DateTime) + "（" + age(v.now.Sub(at)) + "）"
+	}
+	lines := []line{{mark(style), padTo(state, stateWidth) + muted.Render(labelShake) + " " + shake}}
+	if old {
+		lines = append(lines, line{"  ", yellow.Render(staleReasons)})
+	}
+	auto := off
+	if s.AutoCheck {
+		auto = green.Render(on)
+	}
+	sep := muted.Render(" · ")
+	row := func(label, value string) line { return line{muted.Render(padded(label)), value} }
+	return append(lines,
+		line{},
+		row(groupRoute, routeRow(s, v.colorless)),
+		row(groupEmployee, employeeID(s)),
+		row(groupUpdate, muted.Render(labelPending)+" "+orNone(s.PendingUpdate)+sep+muted.Render(labelAuto)+" "+auto),
+	)
+}
+
+// routeRow is the value of the row of the routes: the routes of the
+// device with the current one in the accent and the others muted, marked
+// with current on a terminal without colours. Without a current route, or
+// with one the device does not list, the current route alone, or none.
+func routeRow(s *control.StatusData, colorless bool) string {
+	cur, routes := orNone(s.Route), routesOf(s)
+	if cur == none {
+		return none
+	}
+	if !slices.Contains(routes, cur) {
+		return accent.Render(cur)
+	}
+	parts := make([]string, len(routes))
+	for i, r := range routes {
+		parts[i] = muted.Render(r)
+		if r == cur {
+			parts[i] = accent.Render(r)
+			if colorless {
+				parts[i] += current
+			}
+		}
+	}
+	return strings.Join(parts, muted.Render(" · "))
+}
+
+// wrapped returns l wrapped to width cells, the lines after the first
+// under its text; l whole when its text would have too little room.
+func wrapped(l line, width int) []string {
+	head := lipgloss.Width(l.head)
+	if width-head < 8 || head+lipgloss.Width(l.text) <= width {
+		return []string{l.head + l.text}
+	}
+	lines := strings.Split(wrap(l.text, width-head), "\n")
+	for i := range lines {
+		if i == 0 {
+			lines[i] = l.head + lines[i]
+		} else {
+			lines[i] = strings.Repeat(" ", head) + lines[i]
+		}
+	}
+	return lines
+}
+
+// under returns the lines of s under the card: indented, and wrapped to
+// width when it is known.
+func under(s string, width int) []string {
+	margin := strings.Repeat(" ", indent)
+	if width-indent < 1 || lipgloss.Width(s)+indent <= width {
+		return []string{margin + s}
+	}
+	lines := strings.Split(wrap(s, width-indent), "\n")
+	for i := range lines {
+		lines[i] = margin + lines[i]
+	}
+	return lines
+}
+
+// keyLines returns the line of keys, with b when back is set, wrapped
+// between two keys to width when it is known, never inside one.
+func keyLines(back string, width int) []string {
+	margin := strings.Repeat(" ", indent)
+	gap := strings.Repeat(" ", keyGap)
+	var lines []string
+	cur, used := margin, indent
+	for _, item := range keyItems(back) {
+		caps := strings.Split(item.key, keyOr)
+		for i := range caps {
+			caps[i] = keycap.Render(caps[i])
+		}
+		text := strings.Join(caps, keyOr) + " " + item.label
+		w := lipgloss.Width(text)
+		switch {
+		case used == indent:
+		case width > 0 && used+keyGap+w > width:
+			lines = append(lines, cur)
+			cur, used = margin, indent
+		default:
+			cur += gap
+			used += keyGap
+		}
+		cur += text
+		used += w
+	}
+	return append(lines, cur)
+}
+
+// fit returns top then bottom, each line wrapped to width when it is
+// known; when height is known and the lines do not fit, lines of top are
+// cut from its end, so that bottom, which ends with the line of keys,
+// stays at the bottom of the window.
+func fit(top, bottom []string, width, height int) []string {
+	wrap := func(lines []string) []string {
+		if width <= 0 {
+			return lines
+		}
+		var out []string
+		for _, l := range lines {
+			if lipgloss.Width(l) <= width {
+				out = append(out, l)
+				continue
+			}
+			out = append(out, strings.Split(wrap(l, width), "\n")...)
+		}
+		return out
+	}
+	top, bottom = wrap(top), wrap(bottom)
+	if height > 0 && len(top)+len(bottom) > height {
+		if len(bottom) >= height {
+			return bottom[len(bottom)-height:]
+		}
+		top = top[:height-len(bottom)]
+	}
+	return append(top, bottom...)
 }
 
 // routesOf returns the routes of the device of s; none without s.
@@ -349,6 +589,9 @@ func location(loc *time.Location) *time.Location {
 }
 
 // padded is label followed by spaces up to labelWidth cells, at least one.
-func padded(label string) string {
-	return label + strings.Repeat(" ", max(labelWidth-lipgloss.Width(label), 1))
+func padded(label string) string { return padTo(label, labelWidth) }
+
+// padTo is s followed by spaces up to width cells, at least one.
+func padTo(s string, width int) string {
+	return s + strings.Repeat(" ", max(width-lipgloss.Width(s), 1))
 }
