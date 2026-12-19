@@ -471,7 +471,7 @@ func TestScreenDisconnect(t *testing.T) {
 	nextOf[statusMsg](s)
 	s.wantRequests("status", "down", "status")
 	got := s.view()
-	for _, want := range []string{"\n● 已断开 最近握手 ", "\n断开：成功（OK）\n\n▸ 进入工作区\n换线路\n连接\n关闭自动检查更新\n退出\n\n" + menuHint} {
+	for _, want := range []string{"\n● 已断开 最近握手 ", "\n断开：成功（OK）\n\n▸ 进入工作区 回车\n换线路 s\n连接 c\n关闭自动检查更新 a\n退出 q\n\n" + menuHint} {
 		if !strings.Contains(got, want) {
 			t.Errorf("screen lacks %q:\n%s", want, got)
 		}
@@ -604,7 +604,7 @@ func TestScreenAutoCheck(t *testing.T) {
 		if s.press(key('a')) {
 			t.Errorf("%s: a sent something", name)
 		}
-		if got := s.view(); !strings.HasSuffix(got, "\n连接\n退出\n\n"+needStatus+"\n"+menuHint) || slices.ContainsFunc(s.daemon.got(), func(r string) bool { return strings.HasPrefix(r, control.CmdSetAutoCheck) }) {
+		if got := s.view(); !strings.HasSuffix(got, "\n连接 c\n退出 q\n\n"+needStatus+"\n"+menuHint) || slices.ContainsFunc(s.daemon.got(), func(r string) bool { return strings.HasPrefix(r, control.CmdSetAutoCheck) }) {
 			t.Errorf("%s: requests %q, screen\n%s", name, s.daemon.got(), got)
 		}
 		if name == "no answer yet" {
@@ -1262,7 +1262,7 @@ func (s *screen) wantPrompt(want bool) {
 func (s *screen) wantOffer(line, back string, want bool) {
 	s.t.Helper()
 	got := s.view()
-	shown := strings.Contains(got, "\n"+line+"\n按 b 切回“"+back+"”。\n\n▸ 切回“"+back+"”\n") && strings.HasSuffix(got, s.menu())
+	shown := strings.Contains(got, "\n"+line+"\n按 b 切回“"+back+"”。\n\n▸ 切回“"+back+"” b\n") && strings.HasSuffix(got, s.menu())
 	other := line != prompt && strings.Contains(got, prompt) || line == prompt && strings.Contains(got, "还没有握手")
 	if shown != want || other || !want && (strings.Contains(got, prompt) || strings.Contains(got, "还没有握手") || strings.Contains(got, "切回“")) {
 		s.t.Errorf("offer %v, want %v:\n%s", shown, want, got)
@@ -1572,7 +1572,7 @@ func TestRunColours(t *testing.T) {
 			if hasColour(got) == noColor {
 				t.Errorf("colour %v with NO_COLOR %v: %q", hasColour(got), noColor, got)
 			}
-			for _, want := range []string{"╭─", "remotecc", "╰", "●", marker, "进入工作区", "退出", "↑↓ 选择"} {
+			for _, want := range []string{"╭─", "remotecc", "╰", "●", marker, "进入工作区", "退出", "回车", "↑↓ 选择"} {
 				if !strings.Contains(got, want) {
 					t.Errorf("no %q in %q", want, got)
 				}
@@ -1621,7 +1621,7 @@ func TestScreenArrows(t *testing.T) {
 	s.wantSelected(itemRoute)
 	s.press(downKey)
 	s.wantSelected(itemConnect)
-	if got := s.view(); !strings.Contains(got, "\n进入工作区\n换线路 加速 → 普通\n▸ 断开连接\n") {
+	if got := s.view(); !strings.Contains(got, "\n进入工作区 回车\n换线路 加速 → 普通 s\n▸ 断开连接 d\n") {
 		t.Errorf("screen\n%s", got)
 	}
 	held := make(chan struct{})
@@ -1683,12 +1683,12 @@ func TestScreenMenuWithoutStatus(t *testing.T) {
 	unreachable := func(s *screen) { s.dialer.Handler, s.dialer.Err = nil, fmt.Errorf("dial: %w", port.ErrNoEndpoint) }
 	s := newScreenWith(t, unreachable)
 	nextOf[statusMsg](s)
-	if got := s.view(); !strings.HasSuffix(got, "\n\n连接\n退出\n\n"+menuHint) {
+	if got := s.view(); !strings.HasSuffix(got, "\n\n连接 c\n退出 q\n\n"+menuHint) {
 		t.Errorf("screen\n%s", got)
 	}
 	s.press(downKey)
 	s.wantSelected(itemConnect)
-	if got := s.view(); !strings.HasSuffix(got, "\n\n▸ 连接\n退出\n\n"+menuHint) {
+	if got := s.view(); !strings.HasSuffix(got, "\n\n▸ 连接 c\n退出 q\n\n"+menuHint) {
 		t.Errorf("screen\n%s", got)
 	}
 	s.press(enterKey)
@@ -1728,7 +1728,7 @@ func TestScreenMenuFollowsState(t *testing.T) {
 	s.wantSelected(itemAuto)
 	s.press(key('r'))
 	nextOf[statusMsg](s)
-	if got := s.view(); !strings.HasSuffix(got, "\n\n进入工作区\n换线路 加速 → 普通\n连接\n▸ 打开自动检查更新\n退出\n\n"+menuHint) {
+	if got := s.view(); !strings.HasSuffix(got, "\n\n进入工作区 回车\n换线路 加速 → 普通 s\n连接 c\n▸ 打开自动检查更新 a\n退出 q\n\n"+menuHint) {
 		t.Errorf("down, auto check off: screen\n%s", got)
 	}
 	s.wantSelected(itemAuto)
@@ -1742,13 +1742,13 @@ func TestScreenMenuFollowsState(t *testing.T) {
 	s.press(key('r'))
 	nextOf[statusMsg](s) // without routes
 	s.wantSelected(itemConnect)
-	if got := s.view(); !strings.HasSuffix(got, "\n\n进入工作区\n▸ 断开连接\n关闭自动检查更新\n退出\n\n"+menuHint) {
+	if got := s.view(); !strings.HasSuffix(got, "\n\n进入工作区 回车\n▸ 断开连接 d\n关闭自动检查更新 a\n退出 q\n\n"+menuHint) {
 		t.Errorf("no routes: screen\n%s", got)
 	}
 	s.press(key('r'))
 	nextOf[statusMsg](s) // the routes back
 	s.wantSelected(itemConnect)
-	if got := s.view(); !strings.Contains(got, "\n换线路 加速 → 普通\n▸ 断开连接\n") {
+	if got := s.view(); !strings.Contains(got, "\n换线路 加速 → 普通 s\n▸ 断开连接 d\n") {
 		t.Errorf("routes back: screen\n%s", got)
 	}
 }
@@ -1833,7 +1833,7 @@ func TestScreenSwitchBackItem(t *testing.T) {
 	nextOf[statusMsg](s)
 	s.wantPrompt(false)
 	s.wantSelected(itemEnter)
-	if got := s.view(); !strings.Contains(got, "\n\n▸ 进入工作区\n") {
+	if got := s.view(); !strings.Contains(got, "\n\n▸ 进入工作区 回车\n") {
 		t.Errorf("screen\n%s", got)
 	}
 }

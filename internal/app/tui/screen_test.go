@@ -84,7 +84,7 @@ func flat(s string) string {
 // upRows is the menu of upStatus, as plain shows it, and upMenu the menu
 // with the line under it.
 const (
-	upRows = "▸ 进入工作区\n换线路 加速 → 普通\n断开连接\n关闭自动检查更新\n退出"
+	upRows = "▸ 进入工作区 回车\n换线路 加速 → 普通 s\n断开连接 d\n关闭自动检查更新 a\n退出 q"
 	upMenu = upRows + "\n\n" + menuHint
 )
 
@@ -264,7 +264,7 @@ func TestRenderFailure(t *testing.T) {
 	v.failure = codes.DaemonNotRunning
 	raw := render(v)
 	got := plain(raw)
-	if !strings.Contains(got, "\n● 守护进程未运行（DAEMON_NOT_RUNNING）\n") || !strings.Contains(flat(raw), flat("守护进程未运行（DAEMON_NOT_RUNNING）"+fxRecovery+"连接退出")) {
+	if !strings.Contains(got, "\n● 守护进程未运行（DAEMON_NOT_RUNNING）\n") || !strings.Contains(flat(raw), flat("守护进程未运行（DAEMON_NOT_RUNNING）"+fxRecovery+"连接c退出q")) {
 		t.Errorf("screen\n%s", got)
 	}
 	if !strings.Contains(raw, red.Render(dot)) {
@@ -328,7 +328,7 @@ func TestRenderHint(t *testing.T) {
 		v.note = note
 		lines := strings.Split(stripSGR(render(v)), "\n")
 		i := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "╰") })
-		want := []string{"", "连接", "退出", "", note, menuHint}
+		want := []string{"", "连接   c", "退出   q", "", note, menuHint}
 		if i < 0 || len(lines) != i+1+len(want) {
 			t.Fatalf("%q: screen\n%s", note, strings.Join(lines, "\n"))
 		}
@@ -461,12 +461,12 @@ func TestRenderMenu(t *testing.T) {
 	v := fxView(&s)
 	v.sel = itemAuto
 	got := render(v)
-	if !strings.HasSuffix(plain(got), "\n进入工作区\n换线路 加速 → 普通\n断开连接\n▸ 关闭自动检查更新\n退出\n\n"+menuHint) ||
+	if !strings.HasSuffix(plain(got), "\n进入工作区 回车\n换线路 加速 → 普通 s\n断开连接 d\n▸ 关闭自动检查更新 a\n退出 q\n\n"+menuHint) ||
 		!strings.Contains(got, accent.Render(marker)+" "+accent.Render(menuAutoOff)) {
 		t.Errorf("screen\n%q", got)
 	}
 	v.colorless = true
-	if got := plain(render(v)); !strings.Contains(got, "\n▸ 关闭自动检查更新\n") {
+	if got := plain(render(v)); !strings.Contains(got, "\n▸ 关闭自动检查更新 a\n") {
 		t.Errorf("colourless:\n%s", got)
 	}
 	v.colorless, v.waiting = false, waitingDown
@@ -516,7 +516,7 @@ func TestRenderNoAnswer(t *testing.T) {
 // status.
 func TestRenderLoading(t *testing.T) {
 	raw := render(fxView(nil))
-	if got := plain(raw); got != "remotecc 1.2.3\n● "+loading+"\n\n连接\n退出\n\n"+menuHint || !strings.Contains(raw, muted.Render(dot)) {
+	if got := plain(raw); got != "remotecc 1.2.3\n● "+loading+"\n\n连接 c\n退出 q\n\n"+menuHint || !strings.Contains(raw, muted.Render(dot)) {
 		t.Errorf("screen\n%q", raw)
 	}
 }
@@ -599,7 +599,7 @@ func TestRenderPrompt(t *testing.T) {
 	v.done = &outcome{action: actionRoute, code: codes.RouteChanged}
 	v.back, v.prompt = "普通", prompt
 	want := "\n\n换线路：线路已切换（ROUTE_CHANGED）\n\n加速线路需要在个人页确认网络已接入\n按 b 切回“普通”。\n\n" +
-		"▸ 切回“普通”\n进入工作区\n换线路 加速 → 普通\n断开连接\n关闭自动检查更新\n退出\n\n" + menuHint
+		"▸ 切回“普通” b\n进入工作区 回车\n换线路 加速 → 普通 s\n断开连接 d\n关闭自动检查更新 a\n退出 q\n\n" + menuHint
 	got := render(v)
 	if !strings.HasSuffix(plain(got), want) || !strings.Contains(got, yellow.Render(prompt)) {
 		t.Errorf("screen\n%s", plain(got))
@@ -617,7 +617,7 @@ func TestRenderNoHandshake(t *testing.T) {
 	v.done = &outcome{action: actionRoute, code: codes.RouteChanged}
 	v.back, v.prompt = "加速", noHandshakeText("普通")
 	want := "\n\n换线路：线路已切换（ROUTE_CHANGED）\n\n换到“普通”后 30 秒内还没有握手。\n按 b 切回“加速”。\n\n" +
-		"▸ 切回“加速”\n进入工作区\n换线路 普通 → 加速\n断开连接\n关闭自动检查更新\n退出\n\n" + menuHint
+		"▸ 切回“加速” b\n进入工作区 回车\n换线路 普通 → 加速 s\n断开连接 d\n关闭自动检查更新 a\n退出 q\n\n" + menuHint
 	if got := plain(render(v)); !strings.HasSuffix(got, want) || strings.Contains(got, prompt) {
 		t.Errorf("screen\n%s", got)
 	}
@@ -798,5 +798,49 @@ func TestRenderGolden(t *testing.T) {
 				t.Errorf("screen differs from %s:\n%s\nwant\n%s", path, got, want)
 			}
 		})
+	}
+}
+
+// R11: each item of the menu shows its key, muted, in a column aligned on
+// the right (回车 for Enter, b for the switch back); a window too narrow for
+// the column drops the keys before any label wraps.
+func TestMenuKeys(t *testing.T) {
+	s := upStatus()
+	v := fxView(&s)
+	v.back = "普通"
+	lines := menuLines(v)
+	wantKeys := []string{"b", "回车", "s", "d", "a", "q"}
+	if len(lines) != len(wantKeys) {
+		t.Fatalf("menu\n%s", strings.Join(lines, "\n"))
+	}
+	right := lipgloss.Width(stripSGR(lines[0]))
+	for i, l := range lines {
+		text := stripSGR(l)
+		if !strings.HasSuffix(text, "   "+wantKeys[i]) && !strings.HasSuffix(text, " "+wantKeys[i]) || lipgloss.Width(text) != right {
+			t.Errorf("line %d %q: want key %q ending at cell %d", i, text, wantKeys[i], right)
+		}
+		if !strings.Contains(l, muted.Render(wantKeys[i])) {
+			t.Errorf("key %q not muted: %q", wantKeys[i], l)
+		}
+	}
+	for _, width := range []int{right, right - 1, 24} {
+		v.width = width
+		lines := menuLines(v)
+		keys := width >= right
+		for _, l := range lines {
+			text := stripSGR(l)
+			if lipgloss.Width(text) > width {
+				t.Errorf("width %d: line %q wider", width, text)
+			}
+			if strings.HasSuffix(text, " q") != keys && strings.Contains(text, "退出") {
+				t.Errorf("width %d: keys shown %v, want %v: %q", width, !keys, keys, text)
+			}
+		}
+		if width == right-1 && len(lines) != len(wantKeys) {
+			t.Errorf("width %d: a label wrapped although dropping the keys was enough:\n%s", width, strings.Join(lines, "\n"))
+		}
+	}
+	if menuHint != "↑↓ 选择 · 回车 确认 · r 刷新" {
+		t.Errorf("hint %q", menuHint)
 	}
 }

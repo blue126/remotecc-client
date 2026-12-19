@@ -105,7 +105,9 @@ const (
 	menuAutoOff = "关闭自动检查更新"
 	menuQuit    = "退出"
 	routeArrow  = " → "
-	menuHint    = "↑↓ 选择 · 回车 确认 · 字母键仍可用"
+	menuHint    = "↑↓ 选择 · 回车 确认 · r 刷新"
+	// keyEnter is the name of Enter in the column of keys of the menu.
+	keyEnter = "回车"
 	// marker marks the selected item of the menu and the route under the
 	// cursor of the list.
 	marker = "▸"
@@ -218,6 +220,9 @@ const (
 	// menuLabelWidth is the width of the label of an item of the menu
 	// that has a value.
 	menuLabelWidth = 18
+	// keyGap is the least space between the text of an item of the menu
+	// and the column of its keys.
+	keyGap = 3
 )
 
 // The styles of the screen. The colours are ANSI 16 indices, so that they
@@ -510,11 +515,14 @@ func under(s string, width int) []string {
 }
 
 // menuLines returns the menu: an item a line, the selected one marked
-// and in the accent; all of it muted while an action runs (waiting).
+// and in the accent, the key of each item muted in a column on the right;
+// all of it muted while an action runs (waiting). When the window is too
+// narrow for the column, the keys go before any label wraps.
 func menuLines(v view) []string {
 	items := menuItems(v.status, v.back)
 	sel := highlight(items, v.sel, v.selIndex, v.status != nil)
-	var lines []string
+	heads, texts, keys := make([]string, len(items)), make([]string, len(items)), make([]string, len(items))
+	textWidth, keyWidth := 0, 0
 	for i, it := range items {
 		mark, label, value := "  ", it.label, muted.Render(it.value)
 		switch {
@@ -530,7 +538,23 @@ func menuLines(v view) []string {
 		if it.value != "" {
 			text = padTo(label, menuLabelWidth) + value
 		}
-		lines = append(lines, wrapped(line{head: strings.Repeat(" ", indent) + mark, text: text}, v.width)...)
+		heads[i], texts[i], keys[i] = strings.Repeat(" ", indent)+mark, text, it.key
+		if keys[i] == "enter" {
+			keys[i] = keyEnter
+		}
+		textWidth = max(textWidth, lipgloss.Width(heads[i])+lipgloss.Width(text))
+		keyWidth = max(keyWidth, lipgloss.Width(keys[i]))
+	}
+	withKeys := v.width <= 0 || textWidth+keyGap+keyWidth <= v.width
+	var lines []string
+	for i := range items {
+		if !withKeys {
+			lines = append(lines, wrapped(line{head: heads[i], text: texts[i]}, v.width)...)
+			continue
+		}
+		used := lipgloss.Width(heads[i]) + lipgloss.Width(texts[i])
+		pad := textWidth - used + keyGap + keyWidth - lipgloss.Width(keys[i])
+		lines = append(lines, heads[i]+texts[i]+strings.Repeat(" ", pad)+muted.Render(keys[i]))
 	}
 	return lines
 }
