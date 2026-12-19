@@ -2,9 +2,11 @@ package tui
 
 import (
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -294,12 +296,52 @@ func TestRenderOutcome(t *testing.T) {
 	}
 }
 
+// A note alone keeps its blank line after the card, as when another block
+// shows (Design Notes → Layout).
 func TestRenderHint(t *testing.T) {
 	s := upStatus()
 	v := fxView(&s)
 	v.note = keysHint
-	if got := plain(render(v)); !strings.HasSuffix(got, "\n请按下面的一个键；字母键没有反应时，请把输入法切换到英文（ABC）。\n"+keysText("")) {
+	if got := plain(render(v)); !strings.HasSuffix(got, "\n更新 待安装 无 · 自动检查 开\n\n请按下面的一个键；字母键没有反应时，请把输入法切换到英文（ABC）。\n"+keysText("")) {
 		t.Errorf("screen\n%s", got)
+	}
+	for _, note := range []string{keysHint, needStatus, needRoutes} {
+		v := fxView(nil)
+		v.note = note
+		lines := strings.Split(stripSGR(render(v)), "\n")
+		i := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "╰") })
+		if i < 0 || i+2 >= len(lines) || lines[i+1] != "" || strings.TrimSpace(lines[i+2]) != note {
+			t.Errorf("%q not one blank line after the card:\n%s", note, strings.Join(lines, "\n"))
+		}
+	}
+}
+
+// The card keeps its width while the age of the handshake grows, and from
+// one state with a status to another: its right border does not move on a
+// refresh (Design Notes → Size).
+func TestRenderCardWidth(t *testing.T) {
+	widths := map[int]string{} // a case of each width
+	for _, d := range []time.Duration{0, 5 * time.Second, 35 * time.Second, 59 * time.Second, time.Minute, 3 * time.Minute,
+		59 * time.Minute, time.Hour, 23 * time.Hour, 50 * time.Hour, 400 * 24 * time.Hour, -1} {
+		for _, tunnel := range []control.TunnelState{control.TunnelStateUp, control.TunnelStateDown, control.TunnelStateConnecting, "broken"} {
+			s := upStatus()
+			s.Tunnel, s.LastHandshake = tunnel, at(-d)
+			if d < 0 {
+				s.LastHandshake = nil
+			}
+			lines := strings.Split(render(fxView(&s)), "\n")
+			for _, l := range lines[:len(lines)-1] { // all but the keys
+				if strings.HasPrefix(stripSGR(l), "╭") || strings.HasPrefix(stripSGR(l), "╰") || strings.HasPrefix(stripSGR(l), "│") {
+					w := lipgloss.Width(l)
+					if _, seen := widths[w]; !seen {
+						widths[w] = fmt.Sprintf("%s, handshake %v ago", tunnel, d)
+					}
+				}
+			}
+		}
+	}
+	if len(widths) != 1 {
+		t.Errorf("card widths %v", widths)
 	}
 }
 

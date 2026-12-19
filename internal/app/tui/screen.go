@@ -210,8 +210,14 @@ type view struct {
 }
 
 // line is a line of the card before it is wrapped: head, then text; a
-// line that wraps goes on under text.
-type line struct{ head, text string }
+// line that wraps goes on under text. measure, when set, stands for text
+// in the natural width of the card.
+type line struct{ head, text, measure string }
+
+// widestShake is the widest value of the handshake: the status line is
+// measured with it, so that the card keeps its width while the age of the
+// handshake grows, and from one state with a status to another.
+var widestShake = time.DateTime + "（" + age(59*time.Minute) + "）"
 
 // render returns the screen: the card, the lines about the last key or
 // action under it, and the line of keys last.
@@ -243,7 +249,7 @@ func render(v view) string {
 			top = append(top, under(l, v.width)...)
 		}
 	}
-	if len(blocks) > 0 {
+	if len(blocks) > 0 || v.note != "" {
 		top = append(top, "")
 	}
 	var bottom []string
@@ -288,7 +294,11 @@ func card(v view) []string {
 	// version; the window narrows it.
 	natural := lipgloss.Width("╭─ "+title+"  "+version+" ─╮") + 1
 	for _, l := range body {
-		natural = max(natural, lipgloss.Width(l.head)+lipgloss.Width(l.text)+2*cardPadding+2)
+		text := l.text
+		if l.measure != "" {
+			text = l.measure
+		}
+		natural = max(natural, lipgloss.Width(l.head)+lipgloss.Width(text)+2*cardPadding+2)
 	}
 	width := min(max(natural, cardMin), cardMax)
 	if v.width > 0 {
@@ -330,11 +340,11 @@ func cardLines(v view) []line {
 	s := v.status
 	switch {
 	case s == nil && v.late:
-		return []line{{mark(yellow), noAnswer}}
+		return []line{{head: mark(yellow), text: noAnswer}}
 	case s == nil && v.failure == "":
-		return []line{{mark(muted), loading}} // no answer yet
+		return []line{{head: mark(muted), text: loading}} // no answer yet
 	case s == nil:
-		return []line{{mark(red), copyOf(v.failure)}, {"  ", nextStep(v.failure, v.recovery)}}
+		return []line{{head: mark(red), text: copyOf(v.failure)}, {head: "  ", text: nextStep(v.failure, v.recovery)}}
 	}
 
 	state, style := tunnelText(s.Tunnel), red
@@ -352,16 +362,17 @@ func cardLines(v view) []line {
 	if at, known := handshake(s); known {
 		shake = at.In(location(v.loc)).Format(time.DateTime) + "（" + age(v.now.Sub(at)) + "）"
 	}
-	lines := []line{{mark(style), padTo(state, stateWidth) + muted.Render(labelShake) + " " + shake}}
+	lead := padTo(state, stateWidth) + labelShake + " "
+	lines := []line{{mark(style), padTo(state, stateWidth) + muted.Render(labelShake) + " " + shake, lead + widestShake}}
 	if old {
-		lines = append(lines, line{"  ", yellow.Render(staleReasons)})
+		lines = append(lines, line{head: "  ", text: yellow.Render(staleReasons)})
 	}
 	auto := off
 	if s.AutoCheck {
 		auto = green.Render(on)
 	}
 	sep := muted.Render(" · ")
-	row := func(label, value string) line { return line{muted.Render(padded(label)), value} }
+	row := func(label, value string) line { return line{head: muted.Render(padded(label)), text: value} }
 	return append(lines,
 		line{},
 		row(groupRoute, routeRow(s, v.colorless)),
