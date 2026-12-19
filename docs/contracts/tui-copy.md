@@ -2,7 +2,7 @@
 
 # TUI copy
 
-The short label and next step the TUI shows for each result code. The TUI keeps no copy of these texts; it reads them from the result code registry at run time. The one exception: on macOS the TUI replaces the next step of DAEMON_NOT_RUNNING with the recovery step in internal/app/tui/recovery_darwin.go. A daemon that takes the connection but does not answer in time has no result code on the screen: the TUI shows its own text (internal/app/tui/screen.go), since DAEMON_NOT_RUNNING would be wrong. This table is for reference only.
+The short label and next step the TUI shows for each result code. The TUI keeps no copy of these texts; it reads them from the result code registry at run time. The one exception: on macOS the TUI replaces the next step of DAEMON_NOT_RUNNING with the recovery step in internal/app/tui/recovery_darwin.go. A daemon that takes the connection but does not answer in time has no result code on the screen: the TUI shows its own text (internal/app/tui/screen.go), since DAEMON_NOT_RUNNING would be wrong. The route switch has three texts of the TUI's own, in the same file: after ROUTE_CHANGED for a switch made while the tunnel was not up, a line such as 已选“普通”：隧道现在没有连接，下次连接时使用这条线路。 with the name of the route picked; and when no handshake follows within 30 s a switch made while the tunnel was up, for a switch to the route 加速 the prompt of FR-21, 加速线路需要在个人页确认网络已接入, and for a switch to any other route a neutral line such as 换到“普通”后 30 秒内还没有握手。 with the name of that route, both with the key b that switches back to the previous route. This table is for reference only.
 
 | Result code | Label | Next step |
 | --- | --- | --- |

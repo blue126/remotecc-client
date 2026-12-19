@@ -28,6 +28,7 @@ func upStatus() control.StatusData {
 		Route: ptr("加速"), LastHandshake: ptr(fxNow.Add(-35 * time.Second).Format(time.RFC3339)),
 		EmployeeStateDir: "/Users/alice/EmployeeWorkspace/remotecc/alice", VMHostname: ptr("oci-hub-alice"),
 		TLSCertificateSHA256: ptr(strings.Repeat("0a", 32)), DesktopURL: ptr("https://192.0.2.10:8443/"),
+		Routes: &[]string{"加速", "普通"},
 	}
 }
 
@@ -48,7 +49,7 @@ func TestRenderUp(t *testing.T) {
 		"待安装更新    无",
 		"自动检查更新  开",
 		"",
-		"回车 进入工作区 · c 连接 · d 断开 · a 开关自动检查 · r 刷新 · q 或 Esc 退出",
+		"回车 进入工作区 · c 连接 · d 断开 · s 换线路 · a 开关自动检查 · r 刷新 · q 或 Esc 退出",
 	}, "\n")
 	if got := render(fxView(&s)); got != want {
 		t.Errorf("screen\n%s\nwant\n%s", got, want)
@@ -246,5 +247,76 @@ func TestPadded(t *testing.T) {
 		if got := padded(label); got != want {
 			t.Errorf("%q: %q", label, got)
 		}
+	}
+}
+
+// R9: the list of routes in the order of the status, the route of the
+// tunnel marked; none without a tunnel.
+func TestRenderRoutes(t *testing.T) {
+	s := upStatus()
+	v := fxView(&s)
+	v.listing = true
+	if got := render(v); !strings.HasSuffix(got, "自动检查更新  开\n\n1 加速（当前）\n2 普通\n按数字键选择线路，按 s 收起。\n\n"+keys) {
+		t.Errorf("screen\n%s", got)
+	}
+	s.Tunnel, s.Route = control.TunnelStateDown, nil
+	if got := render(v); !strings.Contains(got, "\n1 加速\n2 普通\n") {
+		t.Errorf("down: screen\n%s", got)
+	}
+	s.Routes = nil
+	if got := render(v); strings.Contains(got, listHint) {
+		t.Errorf("a list without routes:\n%s", got)
+	}
+}
+
+// R9: ROUTE_CHANGED has no next step; a failure has the one of the
+// registry; the line after the copy follows it.
+func TestRenderRouteOutcome(t *testing.T) {
+	s := upStatus()
+	v := fxView(&s)
+	v.done = &outcome{action: actionRoute, code: codes.RouteChanged, after: notUpText("普通")}
+	if got := render(v); !strings.Contains(got, "\n\n换线路：线路已切换（ROUTE_CHANGED）\n已选“普通”：隧道现在没有连接，下次连接时使用这条线路。\n\n"+keys) {
+		t.Errorf("screen\n%s", got)
+	}
+	for _, c := range []codes.Code{codes.RouteApplyFailed, codes.CommandRejected} {
+		v.done = &outcome{action: actionRoute, code: c}
+		e, _ := codes.Lookup(c)
+		if got := render(v); !strings.Contains(got, "\n换线路："+e.Label+"（"+string(c)+"）\n"+e.NextStep+"\n") {
+			t.Errorf("%s: screen\n%s", c, got)
+		}
+	}
+}
+
+// R9: the prompt of FR-21 after the answer to a switch to 加速, and b in
+// the line of keys.
+func TestRenderPrompt(t *testing.T) {
+	s := onRoute("加速", at(-35*time.Second))
+	v := fxView(&s)
+	v.done = &outcome{action: actionRoute, code: codes.RouteChanged}
+	v.back, v.prompt = "普通", prompt
+	want := "\n\n换线路：线路已切换（ROUTE_CHANGED）\n加速线路需要在个人页确认网络已接入\n按 b 切回“普通”。\n\n" +
+		"回车 进入工作区 · c 连接 · d 断开 · s 换线路 · b 切回“普通” · a 开关自动检查 · r 刷新 · q 或 Esc 退出"
+	if got := render(v); !strings.HasSuffix(got, want) {
+		t.Errorf("screen\n%s", got)
+	}
+	v.done = nil
+	if got := render(v); !strings.Contains(got, "自动检查更新  开\n\n"+prompt+"\n") {
+		t.Errorf("without an outcome: screen\n%s", got)
+	}
+}
+
+// R9: the neutral line after a switch to another route, with the same b.
+func TestRenderNoHandshake(t *testing.T) {
+	s := onRoute("普通", at(-35*time.Second))
+	v := fxView(&s)
+	v.done = &outcome{action: actionRoute, code: codes.RouteChanged}
+	v.back, v.prompt = "加速", noHandshakeText("普通")
+	want := "\n\n换线路：线路已切换（ROUTE_CHANGED）\n换到“普通”后 30 秒内还没有握手。\n按 b 切回“加速”。\n\n" +
+		"回车 进入工作区 · c 连接 · d 断开 · s 换线路 · b 切回“加速” · a 开关自动检查 · r 刷新 · q 或 Esc 退出"
+	if got := render(v); !strings.HasSuffix(got, want) || strings.Contains(got, prompt) {
+		t.Errorf("screen\n%s", got)
+	}
+	if watchTime != 30*time.Second {
+		t.Errorf("the line says 30 s, the watch waits %v", watchTime)
 	}
 }

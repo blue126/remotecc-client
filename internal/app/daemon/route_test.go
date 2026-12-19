@@ -74,6 +74,16 @@ func (e *env) wantTarget(want netip.AddrPort, sets int) {
 	}
 }
 
+// wantHandshakes checks how many handshakes the latest tunnel was asked to
+// start since Up.
+func (e *env) wantHandshakes(n int) {
+	e.t.Helper()
+	e.settle()
+	if got := e.last().started(); got != n {
+		e.t.Errorf("%d handshakes started, want %d", got, n)
+	}
+}
+
 // wantOneInterface checks that the tunnel is still the first one, on the
 // interface that was configured once.
 func (e *env) wantOneInterface() {
@@ -102,6 +112,7 @@ func TestRouteSwitch(t *testing.T) {
 		e.route(otherRoute).want("ROUTE_CHANGED")
 		e.wantCounts(before, counts{reads: 2}) // state.json, before and to change it
 		e.wantTarget(otherEndpoint, 1)
+		e.wantHandshakes(1)
 		e.wantWrites(1)
 		e.wantStatus("up", "demo", otherRoute, "")
 		if got := e.storedRoute(); got != otherRoute {
@@ -113,6 +124,7 @@ func TestRouteSwitch(t *testing.T) {
 		e.route(firstRoute).want("ROUTE_CHANGED")
 		e.wantCounts(before, counts{lookups: 1, reads: 2})
 		e.wantTarget(firstEndpoint, 2)
+		e.wantHandshakes(2)
 		e.wantWrites(1)
 		e.wantStatus("up", "demo", firstRoute, "")
 		e.wantOneInterface()
@@ -131,6 +143,7 @@ func TestRouteSame(t *testing.T) {
 		e.route(firstRoute).want("ROUTE_CHANGED")
 		e.wantCounts(before, counts{lookups: 1, reads: 2})
 		e.wantTarget(movedEndpoint, 1)
+		e.wantHandshakes(1) // the endpoint was set again
 		e.wantWrites(0)
 		e.wantStatus("up", "demo", firstRoute, "")
 		e.wantOneInterface()
@@ -148,6 +161,7 @@ func TestRouteUnknown(t *testing.T) {
 			e.route(name).want("COMMAND_REJECTED")
 		}
 		e.wantTarget(firstEndpoint, 0)
+		e.wantHandshakes(0)
 		e.wantCounts(counts{}, counts{opens: 1, lookups: 1, reads: 4})
 		e.wantStatus("up", "demo", firstRoute, "")
 		e.do("down", "OK")
@@ -186,6 +200,7 @@ func TestRouteResolveFails(t *testing.T) {
 		e.pass(resolveTimeout)
 		c.want("ROUTE_APPLY_FAILED")
 		e.wantTarget(otherEndpoint, 0)
+		e.wantHandshakes(0)
 		e.wantWrites(0)
 		e.wantStatus("up", "demo", otherRoute, "")
 		if got := e.storedRoute(); got != otherRoute {
@@ -226,6 +241,7 @@ func TestRouteApplyFails(t *testing.T) {
 		e.last().setErr = tunnel.ErrEndpoint
 		e.route(otherRoute).want("ROUTE_APPLY_FAILED")
 		e.wantTarget(firstEndpoint, 1)
+		e.wantHandshakes(0)
 		e.wantWrites(2) // the route, and the old one again
 		e.wantStatus("up", "demo", firstRoute, "")
 		if got := e.storedRoute(); got != firstRoute {
@@ -234,6 +250,30 @@ func TestRouteApplyFails(t *testing.T) {
 		e.wantLog("route_change_failed apply")
 		e.finish()
 	})
+}
+
+// TestRouteHandshakeFails has a WireGuard device that cannot start the
+// handshake after the switch: it is logged, and the route has changed.
+func TestRouteHandshakeFails(t *testing.T) {
+	for reason, err := range map[string]error{"send": tunnel.ErrHandshake, "closed": tunnel.ErrClosed} {
+		t.Run(reason, func(t *testing.T) {
+			bubble(t, func(t *testing.T) {
+				e := connected(t)
+				e.wantLog(begun...)
+				e.last().handshakeErr = err
+				e.route(otherRoute).want("ROUTE_CHANGED")
+				e.wantTarget(otherEndpoint, 1)
+				e.wantHandshakes(1)
+				e.wantWrites(1)
+				e.wantStatus("up", "demo", otherRoute, "")
+				if got := e.storedRoute(); got != otherRoute {
+					t.Errorf("stored %q", got)
+				}
+				e.wantLog("route_changed", "route_handshake_failed "+reason)
+				e.finish()
+			})
+		})
+	}
 }
 
 // TestRouteRestoreFails cannot put the old route back.
@@ -275,6 +315,7 @@ func TestRoutePersistFails(t *testing.T) {
 		e.fs.FailWrite(e.files.State.Path, nil, false)
 		e.fs.FailRead(e.files.State.Path, nil)
 		e.wantTarget(firstEndpoint, 0)
+		e.wantHandshakes(0)
 		e.wantWrites(tc.writes)
 		e.wantStatus("up", "demo", firstRoute, "")
 		if got := e.storedRoute(); got != firstRoute {
@@ -299,6 +340,7 @@ func TestRouteWhileDown(t *testing.T) {
 		if got := e.configs[len(e.configs)-1].Endpoint; got != otherEndpoint {
 			t.Errorf("endpoint %v", got)
 		}
+		e.wantHandshakes(0) // Up makes its own
 		e.wantStatus("up", "demo", otherRoute, "2026-01-01T00:00:00Z")
 		e.finish()
 	})
@@ -337,6 +379,7 @@ func TestRouteWhileRetrying(t *testing.T) {
 		e.wantWrites(1)
 		e.wantStatus("up", "demo", otherRoute, "")
 		e.wantTarget(otherEndpoint, 0)
+		e.wantHandshakes(0)
 		e.finish()
 	})
 }
@@ -355,6 +398,7 @@ func TestRouteWhileConnecting(t *testing.T) {
 		g.open()
 		c.want("ROUTE_CHANGED")
 		e.wantTarget(otherEndpoint, 1)
+		e.wantHandshakes(1)
 		e.wantWrites(1)
 		e.wantStatus("up", "demo", otherRoute, "")
 		e.wantOneInterface()
@@ -433,6 +477,7 @@ func TestRefreshWithoutHandshake(t *testing.T) {
 		e.pass(time.Second)
 		e.wantCounts(before, counts{lookups: 2})
 		e.wantTarget(movedEndpoint, 1)
+		e.wantHandshakes(0)
 		e.res.Err = errInjected
 		e.pass(resolveAge)
 		e.wantCounts(before, counts{lookups: 3})
@@ -442,6 +487,7 @@ func TestRefreshWithoutHandshake(t *testing.T) {
 		e.pass(time.Second)
 		e.wantCounts(before, counts{lookups: 4})
 		e.wantTarget(movedEndpoint, 1)
+		e.wantHandshakes(0)
 		e.wantStatus("up", "demo", firstRoute, "")
 		e.wantOneInterface()
 		e.wantWrites(0)

@@ -87,7 +87,7 @@ func Constraints() []Constraint {
 			Description: "Desktop entry of the workspace: https:// followed by ssh_gateway followed by :8443/."},
 		{Object: root, Field: "tls_certificate_sha256", Pattern: sha256Hex,
 			Description: "sha256 of the DER of the desktop entry's leaf certificate, 64 lower-case hex digits."},
-		{Object: root, Field: "endpoints", MinItems: n(1), MaxItems: n(8),
+		{Object: root, Field: "endpoints", MinItems: n(1), MaxItems: n(MaxEndpoints),
 			Description: "Hub routes; the first is the default. The port is fixed and not written in the manifest."},
 		{Object: root, Field: "issued_at", Pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`,
 			Description: "Issue time, UTC, without fractional seconds; must be a real date and time."},

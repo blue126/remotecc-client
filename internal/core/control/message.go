@@ -105,6 +105,12 @@ type StatusData struct {
 	// PendingUpdate is the semver of an update that waits to be installed,
 	// nil without one.
 	PendingUpdate *string `json:"pending_update"`
+	// Routes are the names of the routes of the device of DeviceID, in the
+	// order of the device bundle (the first is the default); nil when
+	// DeviceID is. A pointer, as the other members that may be null: a
+	// client tells a daemon without this member from a device without
+	// routes by nil.
+	Routes *[]string `json:"routes"`
 }
 
 // object decodes line as exactly one JSON object. Keys are kept as they are

@@ -126,6 +126,9 @@ type testLink struct {
 	sets     int
 	// onSet runs in SetEndpoint, before it does anything.
 	onSet func()
+	// handshakeErr fails Handshake; handshakes counts its calls.
+	handshakeErr error
+	handshakes   int
 }
 
 func (l *testLink) shutDown() {
@@ -174,6 +177,23 @@ func (l *testLink) SetEndpoint(e netip.AddrPort) error {
 	}
 	l.endpoint = e
 	return nil
+}
+
+func (l *testLink) Handshake() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.handshakes++
+	if l.closes > 0 {
+		return tunnel.ErrClosed
+	}
+	return l.handshakeErr
+}
+
+// started returns the number of Handshake calls.
+func (l *testLink) started() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.handshakes
 }
 
 // target returns the endpoint and the number of SetEndpoint calls.
@@ -772,13 +792,14 @@ func statusText(tunnel, device, route, handshake string) string {
 		}
 		return `"` + s + `"`
 	}
-	vm, leaf, desktop := "", "", ""
+	vm, leaf, desktop, routes := "", "", "", "null"
 	if device != "" {
 		vm, leaf, desktop = testVMHostname, testLeaf, "https://"+fakehub.Gateway.String()+":8443/"
+		routes = `["` + firstRoute + `","` + otherRoute + `"]`
 	}
 	return fmt.Sprintf(`{"version":"1.2.3","device_id":%s,"auto_check":true,"tunnel":%s,"route":%s,"last_handshake":%s,`+
-		`"employee_state_dir":"`+testStateDir+`","vm_hostname":%s,"tls_certificate_sha256":%s,"desktop_url":%s,"pending_update":null}`,
-		q(device), q(tunnel), q(route), q(handshake), q(vm), q(leaf), q(desktop))
+		`"employee_state_dir":"`+testStateDir+`","vm_hostname":%s,"tls_certificate_sha256":%s,"desktop_url":%s,"pending_update":null,"routes":%s}`,
+		q(device), q(tunnel), q(route), q(handshake), q(vm), q(leaf), q(desktop), routes)
 }
 
 // What install writes of the device and of the employee, unless a test

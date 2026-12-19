@@ -56,6 +56,7 @@ const (
 // Constraints returns the constraint table of the control schema.
 func Constraints() ConstraintTable {
 	const hello, request, response, status = "Hello", "Request", "Response", "StatusData"
+	maxRoutes := bundle.MaxEndpoints
 	return ConstraintTable{
 		Fields: []bundle.Constraint{
 			{Object: hello, Field: "v", Pattern: versionPattern,
@@ -99,6 +100,8 @@ func Constraints() ConstraintTable {
 				Description: "Desktop entry of the device named by device_id, as desktop_url in the device bundle; null when device_id is null."},
 			{Object: status, Field: "pending_update",
 				Description: "Version (SemVer) of an update that waits to be installed; null when there is none."},
+			{Object: status, Field: "routes", MaxItems: &maxRoutes,
+				Description: "Names of the routes of the device named by device_id, in the order of the device bundle (the first is the default); null when device_id is null. A client switches routes with route and one of these names."},
 
 			{Object: "RouteArgs", Field: "name", Pattern: routeNamePattern, MaxLength: bundle.MaxEndpointNameRunes,
 				Description: "Route name: 1 to 32 code points, no white space or control characters (white space other than the space is checked separately by the daemon); looked up among the current device's routes by equality only."},
@@ -129,6 +132,7 @@ func Examples() []json.RawMessage {
 	vmHostname := "oci-hub-" + device
 	leaf := strings.Repeat("0a", 32)
 	desktop := "https://192.0.2.10:8443/"
+	routes := []string{route, "备用线路"}
 	status, ok := success("3", Result{Code: codes.OK, Data: StatusData{
 		Version:              "1.2.3",
 		DeviceID:             &device,
@@ -140,6 +144,7 @@ func Examples() []json.RawMessage {
 		VMHostname:           &vmHostname,
 		TLSCertificateSHA256: &leaf,
 		DesktopURL:           &desktop,
+		Routes:               &routes,
 	}})
 	if !ok {
 		panic("control: the status example does not encode")

@@ -2,18 +2,21 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/netip"
 
 	"github.com/blue126/remotecc-client/internal/core/bundle"
 	"github.com/blue126/remotecc-client/internal/core/codes"
+	"github.com/blue126/remotecc-client/internal/core/tunnel"
 	"github.com/blue126/remotecc-client/internal/port"
 )
 
 // Route operations. They take the slot of the operations, so that an
 // attempt that is running ends first, and one that is pending reads the
 // route that the operation leaves. None of them touches the interface, its
-// addresses or routes: they change the endpoint of the tunnel in place.
+// addresses or routes: they change the endpoint of the tunnel in place, and
+// a switch then starts a handshake.
 
 // apply runs ch as the operation. inst and g were the current instance and
 // generation when it started. The code is that of a route command, and
@@ -32,7 +35,10 @@ func (c *controller) apply(ch *change, inst *instance, g *generation) codes.Code
 // switchRoute changes the route of inst, which is up: it looks the host up,
 // records the route, and then changes the endpoint. If the last step fails,
 // the record is put back. Persisting before applying keeps the rollback to
-// a write of a file. The end of g, by down, cancels the lookup.
+// a write of a file. The end of g, by down, cancels the lookup. Once the
+// endpoint has changed, it starts a handshake there, so that a route that
+// works shows a new handshake soon; if that fails, the route has changed
+// all the same.
 func (c *controller) switchRoute(inst *instance, g *generation, route string) codes.Code {
 	e, ok := find(inst.endpoints, route)
 	if !ok {
@@ -70,6 +76,13 @@ func (c *controller) switchRoute(inst *instance, g *generation, route string) co
 	}
 	c.update(func() { inst.dest = dest })
 	c.log.change(msgRouteChanged, "")
+	if err := inst.link.Handshake(); err != nil {
+		reason := reasonSend
+		if errors.Is(err, tunnel.ErrClosed) {
+			reason = reasonClosed
+		}
+		c.log.failed(slog.LevelWarn, msgRouteHandshakeFailed, reason, causeOf(err))
+	}
 	return codes.RouteChanged
 }
 

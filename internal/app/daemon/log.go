@@ -39,9 +39,12 @@ const (
 	msgRouteChanged       = "route_changed"
 	msgRouteFailed        = "route_change_failed"
 	msgRouteRestoreFailed = "route_restore_failed"
-	msgEndpointChanged    = "endpoint_changed"
-	msgRefreshFailed      = "endpoint_refresh_failed"
-	msgNetEvents          = "net_events_failed"
+	// msgRouteHandshakeFailed is the handshake after a switch, which
+	// stands.
+	msgRouteHandshakeFailed = "route_handshake_failed"
+	msgEndpointChanged      = "endpoint_changed"
+	msgRefreshFailed        = "endpoint_refresh_failed"
+	msgNetEvents            = "net_events_failed"
 	// Of the automatic update check.
 	msgAutoCheckChanged = "auto_check_changed"
 	msgAutoCheckFailed  = "auto_check_change_failed"
@@ -81,6 +84,10 @@ const (
 	// reasonInside and those of fileReason.
 	reasonPersist = "persist"
 	reasonApply   = "apply"
+	// Of msgRouteHandshakeFailed: the tunnel was closed meanwhile, or the
+	// WireGuard device could not send the initiation.
+	reasonClosed = "closed"
+	reasonSend   = "send"
 	// Of msgEndpointChanged. msgRefreshFailed has those of msgRouteFailed
 	// that can happen to it.
 	reasonStale = "stale_handshake"

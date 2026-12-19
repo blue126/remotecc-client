@@ -36,6 +36,9 @@ var (
 	// ErrEndpoint reports that the WireGuard device refused a new address of
 	// the Hub.
 	ErrEndpoint = errors.New("tunnel: WireGuard endpoint change failed")
+	// ErrHandshake reports that the WireGuard device could not start a
+	// handshake with the Hub.
+	ErrHandshake = errors.New("tunnel: WireGuard handshake initiation failed")
 	// ErrClosed reports use of a closed tunnel.
 	ErrClosed = errors.New("tunnel: closed")
 )

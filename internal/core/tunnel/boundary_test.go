@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.zx2c4.com/wireguard/device"
+
 	"github.com/blue126/remotecc-client/internal/core/bundle"
 	"github.com/blue126/remotecc-client/internal/port/fake"
 	"github.com/blue126/remotecc-client/test/e2e/fakehub"
@@ -197,5 +199,54 @@ func TestSessionKeepsAcrossSetEndpoint(t *testing.T) {
 		if r.Payload == "lost" {
 			t.Error("the Hub received what went elsewhere")
 		}
+	}
+}
+
+// TestHandshakeAfterSetEndpoint changes the address of the Hub in place
+// and starts a handshake there, within RekeyTimeout of the first handshake,
+// where wireguard-go alone would send no initiation: exactly one more
+// initiation reaches the Hub, a new handshake completes, and the socket and
+// the session stay.
+func TestHandshakeAfterSetEndpoint(t *testing.T) {
+	b := newBoundary(t)
+	before := b.hub.Traffic().HubInitiations
+	first, err := b.tn.Stats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The Hub drops an initiation that comes within HandshakeInitationRate
+	// of the one before it (flood protection), as a person switching routes
+	// never would.
+	time.Sleep(time.Until(first.LastHandshake.Add(2 * device.HandshakeInitationRate)))
+	if err := b.tn.SetEndpoint(b.hub.Endpoint); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.tn.Handshake(); err != nil {
+		t.Fatal(err)
+	}
+	if since := time.Since(first.LastHandshake); since >= device.RekeyTimeout {
+		t.Fatalf("handshake started %v after the first one, not within the rate limit", since)
+	}
+	if err := b.hub.WaitTraffic(b.ctx, func(tr fakehub.Traffic) bool { return tr.HubInitiations > before }); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		s, err := b.tn.Stats()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.LastHandshake.After(first.LastHandshake) {
+			break
+		}
+		select {
+		case <-b.ctx.Done():
+			t.Fatal("no new handshake")
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	b.send(t, fakehub.Gateway, "after")
+	b.receive(t, fakehub.Gateway, fakehub.Reply("after"))
+	if n := b.hub.Traffic().HubInitiations; n != before+1 {
+		t.Errorf("%d handshakes, %d before", n, before)
 	}
 }

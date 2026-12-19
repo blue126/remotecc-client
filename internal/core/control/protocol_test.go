@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/blue126/remotecc-client/internal/core/bundle"
 	"github.com/blue126/remotecc-client/internal/core/codes"
 	"github.com/blue126/remotecc-client/internal/port"
 	"github.com/blue126/remotecc-client/internal/port/fake"
@@ -445,7 +446,7 @@ func TestReadsFollowIdentification(t *testing.T) {
 
 func TestStatusData(t *testing.T) {
 	line, ok := success("1", Result{Code: codes.OK, Data: StatusData{Version: "1.2.3", Tunnel: TunnelStateDown}})
-	if want := `{"id":"1","code":"OK","data":{"version":"1.2.3","device_id":null,"auto_check":false,"tunnel":"down","route":null,"last_handshake":null,"employee_state_dir":"","vm_hostname":null,"tls_certificate_sha256":null,"desktop_url":null,"pending_update":null},"next":null}` + "\n"; !ok || string(line) != want {
+	if want := `{"id":"1","code":"OK","data":{"version":"1.2.3","device_id":null,"auto_check":false,"tunnel":"down","route":null,"last_handshake":null,"employee_state_dir":"","vm_hostname":null,"tls_certificate_sha256":null,"desktop_url":null,"pending_update":null,"routes":null},"next":null}` + "\n"; !ok || string(line) != want {
 		t.Errorf("%s, want %s", line, want)
 	}
 
@@ -454,9 +455,16 @@ func TestStatusData(t *testing.T) {
 	dir := "/" + strings.Repeat("\u2028", 341) // 1024 bytes, state.json's limit
 	vm, leaf, desktop := "oci-hub-a"+strings.Repeat("9", 19), strings.Repeat("f", 64), "https://255.255.255.255:8443/"
 	pending := strings.Repeat("9", 64)
+	// The most routes, of the longest names of code points of four bytes
+	// each, which JSON spells as they are; the names cannot hold white space
+	// such as U+2028.
+	routes := make([]string, bundle.MaxEndpoints)
+	for i := range routes {
+		routes[i] = strings.Repeat(string(rune(0x1F600+i)), bundle.MaxEndpointNameRunes) // distinct, as in a bundle
+	}
 	line, ok = success(strings.Repeat("i", maxID), Result{Code: codes.OK, Data: StatusData{
 		Version: strings.Repeat("9", 64), DeviceID: &device, AutoCheck: true, Tunnel: TunnelStateConnecting, Route: &route, LastHandshake: &at,
-		EmployeeStateDir: dir, VMHostname: &vm, TLSCertificateSHA256: &leaf, DesktopURL: &desktop, PendingUpdate: &pending,
+		EmployeeStateDir: dir, VMHostname: &vm, TLSCertificateSHA256: &leaf, DesktopURL: &desktop, PendingUpdate: &pending, Routes: &routes,
 	}})
 	if !ok || len(line) > MaxLine {
 		t.Fatalf("%d bytes, %v", len(line), ok)
@@ -467,7 +475,7 @@ func TestStatusData(t *testing.T) {
 	}
 	want := `{"version":"` + strings.Repeat("9", 64) + `","device_id":"` + device + `","auto_check":true,"tunnel":"connecting","route":"` +
 		strings.Repeat(`\u2028`, 32) + `","last_handshake":"` + at + `","employee_state_dir":"/` + strings.Repeat(`\u2028`, 341) +
-		`","vm_hostname":"` + vm + `","tls_certificate_sha256":"` + leaf + `","desktop_url":"` + desktop + `","pending_update":"` + pending + `"}`
+		`","vm_hostname":"` + vm + `","tls_certificate_sha256":"` + leaf + `","desktop_url":"` + desktop + `","pending_update":"` + pending + `","routes":["` + strings.Join(routes, `","`) + `"]}`
 	if string(resp.Data) != want {
 		t.Errorf("%s, want %s", resp.Data, want)
 	}

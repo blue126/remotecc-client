@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -28,6 +29,10 @@ const (
 // refreshInterval is how often the screen asks for the status by itself,
 // so that a handshake that grows old shows without a key. [ASSUMPTION]
 const refreshInterval = 5 * time.Second
+
+// watchTime is how long after a route switch on a tunnel that was up the
+// screen waits for a handshake before it offers the way back (FR-21).
+const watchTime = 30 * time.Second
 
 // Deps carries what the screen needs from outside the package.
 type Deps struct {
@@ -92,17 +97,47 @@ type (
 		late   bool       // the daemon took the connection but did not answer in time
 		at     time.Time
 	}
-	// actionMsg is the answer to a command.
+	// actionMsg is the answer to a command. The fields up to sent are
+	// filled in by act; the others are set by the key, for Update.
 	actionMsg struct {
 		action string
-		code   codes.Code     // of the answer, unless late is set
-		late   bool           // no answer in time (control.NoAnswerError)
-		sent   bool           // with late: the command was written
-		state  control.Switch // the state set-auto-check sent
+		code   codes.Code // of the answer, unless late is set
+		late   bool       // no answer in time (control.NoAnswerError)
+		sent   bool       // with late: the command was written
+		at     time.Time  // when the answer, or its failure, came
+
+		state control.Switch // the state set-auto-check sent
+		// route is the route the command picked; previous the route of the
+		// tunnel and up whether it was up, as the last status before the key
+		// showed them.
+		route, previous string
+		up              bool
 	}
 	// tickMsg is the time to ask for the status again.
 	tickMsg struct{}
+	// watchMsg is the end of the time a watch waits for a handshake.
+	watchMsg struct{ id int }
 )
+
+// accelerated is the name of the route that needs the network to be
+// confirmed on the personal page (FR-21): the name wsctl's
+// ROUTE_ACCELERATED signs.
+const accelerated = "加速"
+
+// watch follows a route switch on a tunnel that was up, until a status
+// shows a handshake later than at (see follow).
+type watch struct {
+	id int
+	// route is the route switched to; previous the route before the
+	// switch, the one b switches back to.
+	route, previous string
+	// at is when the answer to the switch came.
+	at time.Time
+	// due: watchTime has passed, and the next status decides.
+	due bool
+	// prompt: no handshake came in time; the screen offers b.
+	prompt bool
+}
 
 // model is the state of the screen. Its methods take and return copies.
 type model struct {
@@ -120,6 +155,10 @@ type model struct {
 	seq      int    // the number of the latest query; earlier answers are dropped
 	waiting  string // the text of the action that runs, empty without one
 	enter    bool   // the employee enters the workspace
+
+	listing bool   // the list of routes shows
+	watch   *watch // the watch of the last route switch, nil without one
+	watches int    // the id of the latest watch; a message of an earlier one is dropped
 }
 
 func newModel(d Deps) model {
@@ -144,6 +183,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.querying = false
 		m.status, m.failure, m.late, m.now = msg.status, msg.code, msg.late, msg.at
+		if len(routesOf(m.status)) == 0 {
+			m.listing = false // nothing to pick from; s gives the note
+		}
+		m.follow()
 		return m, nil
 	case actionMsg:
 		m.waiting = ""
@@ -155,7 +198,29 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			s.AutoCheck = msg.state == control.SwitchOn
 			m.status = &s
 		}
+		if msg.action == actionRoute && !msg.late && msg.code == codes.RouteChanged {
+			switch {
+			case !msg.up:
+				m.done.after = notUpText(msg.route)
+			case msg.previous != "" && msg.route != msg.previous:
+				m.watches++
+				m.watch = &watch{id: m.watches, route: msg.route, previous: msg.previous, at: msg.at}
+				m, cmd := m.ask()
+				return m, tea.Batch(cmd, m.wait(m.watches))
+			}
+		}
 		return m.ask()
+	case watchMsg:
+		if m.watch == nil || m.watch.id != msg.id {
+			return m, nil // a watch that has ended
+		}
+		w := *m.watch
+		w.due = true
+		m.watch = &w
+		if m.waiting != "" {
+			return m, nil // the status after the action decides
+		}
+		return m.ask() // the answer to it decides, even a failure
 	case tickMsg:
 		if m.querying || m.waiting != "" {
 			return m, m.tick()
@@ -166,6 +231,29 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.key(msg)
 	}
 	return m, nil
+}
+
+// follow applies the status just taken to the watch: a handshake later
+// than the switch ends it, prompt included; without one, a watch that is
+// due prompts. A failed query has no handshake. The handshake has whole
+// seconds, cut off: one in the second of the answer may be later than the
+// answer, and counts.
+func (m *model) follow() {
+	w := m.watch
+	if w == nil {
+		return
+	}
+	if m.status != nil {
+		if at, ok := handshake(m.status); ok && !at.Before(w.at.Truncate(time.Second)) {
+			m.watch = nil
+			return
+		}
+	}
+	if w.due {
+		next := *w
+		next.due, next.prompt = false, true
+		m.watch = &next
+	}
 }
 
 // keyName is the name of a key as the keys are matched: its keystroke,
@@ -191,6 +279,31 @@ func (m model) key(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.waiting != "" {
 		return m, nil // the quit keys alone, until the answer comes
 	}
+	if i, ok := digit(name); ok && m.listing {
+		return m.pick(i)
+	}
+	switch name {
+	case "s":
+		switch {
+		case len(routesOf(m.status)) == 0:
+			m.listing, m.note = false, needRoutes
+		case m.listing:
+			m.listing = false
+		default:
+			m.listing = true
+		}
+		return m, nil
+	case "b":
+		if m.watch == nil || !m.watch.prompt {
+			break // the hint
+		}
+		back := m.watch.previous
+		m.watch, m.listing, m.done, m.waiting = nil, false, nil, waitingBack
+		return m, m.act(actionMsg{action: actionBack, route: back}, control.CmdRoute, control.RouteArgs{Name: back})
+	}
+	if m.listing && slices.Contains([]string{"enter", "r", "c", "d", "a"}, name) {
+		m.listing = false // another action
+	}
 	switch name {
 	case "enter":
 		if m.status != nil {
@@ -202,10 +315,10 @@ func (m model) key(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.refresh()
 	case "c":
 		m.done, m.waiting = nil, waitingUp
-		return m, m.act(actionUp, control.CmdUp, nil)
+		return m, m.act(actionMsg{action: actionUp}, control.CmdUp, nil)
 	case "d":
-		m.done, m.waiting = nil, waitingDown
-		return m, m.act(actionDown, control.CmdDown, nil)
+		m.done, m.waiting, m.watch = nil, waitingDown, nil
+		return m, m.act(actionMsg{action: actionDown}, control.CmdDown, nil)
 	case "a":
 		// The opposite of what is shown; nothing without a status.
 		if m.status == nil {
@@ -217,10 +330,39 @@ func (m model) key(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			state = control.SwitchOff
 		}
 		m.done, m.waiting = nil, waitingAuto
-		return m, m.act(actionAutoCheck, control.CmdSetAutoCheck, control.AutoCheckArgs{State: state})
+		return m, m.act(actionMsg{action: actionAutoCheck, state: state}, control.CmdSetAutoCheck, control.AutoCheckArgs{State: state})
 	}
 	m.note = keysHint
 	return m, nil
+}
+
+// digit returns the number of a digit key from 1 to 9.
+func digit(name string) (int, bool) {
+	if len(name) != 1 || name[0] < '1' || name[0] > '9' {
+		return 0, false
+	}
+	return int(name[0] - '0'), true
+}
+
+// pick sends route with the i-th route of the list, counted from 1, and
+// ends the watch of an earlier switch. Whether the tunnel is up, and on
+// which route, is taken from the status that shows. [ASSUMPTION]
+func (m model) pick(i int) (tea.Model, tea.Cmd) {
+	routes := routesOf(m.status)
+	switch {
+	case len(routes) == 0: // the last query failed since the list opened
+		m.listing, m.note = false, needRoutes
+		return m, nil
+	case i > len(routes):
+		m.note = listHint
+		return m, nil
+	}
+	msg := actionMsg{action: actionRoute, route: routes[i-1], up: m.status.Tunnel == control.TunnelStateUp}
+	if m.status.Route != nil {
+		msg.previous = *m.status.Route
+	}
+	m.listing, m.watch, m.done, m.waiting = false, nil, nil, waitingRoute
+	return m, m.act(msg, control.CmdRoute, control.RouteArgs{Name: msg.route})
 }
 
 // refresh asks for the status, unless a query runs.
@@ -232,10 +374,18 @@ func (m model) refresh() (tea.Model, tea.Cmd) {
 }
 
 func (m model) View() tea.View {
-	v := tea.NewView(render(view{
+	vw := view{
 		status: m.status, failure: m.failure, late: m.late, done: m.done, note: m.note, waiting: m.waiting,
-		now: m.now, loc: m.deps.Location, version: m.deps.Version, recovery: m.recovery,
-	}))
+		now: m.now, loc: m.deps.Location, version: m.deps.Version, recovery: m.recovery, listing: m.listing,
+	}
+	if w := m.watch; w != nil && w.prompt {
+		vw.back = w.previous
+		vw.prompt = noHandshakeText(w.route)
+		if w.route == accelerated {
+			vw.prompt = prompt
+		}
+	}
+	v := tea.NewView(render(vw))
 	v.AltScreen = true // nothing is left behind when mosh starts
 	return v
 }
@@ -260,21 +410,18 @@ func (m model) query() tea.Cmd {
 	}
 }
 
-// act sends a command and answers with the code of its answer. Only a
-// daemon that could not be reached gives DAEMON_NOT_RUNNING: one that took
-// the connection and did not answer in time, or whose answer got lost,
-// leaves the outcome to the next status.
-func (m model) act(action, cmd string, args any) tea.Cmd {
+// act sends a command and answers with msg, which gets the code of its
+// answer and the time it came. Only a daemon that could not be reached
+// gives DAEMON_NOT_RUNNING: one that took the connection and did not answer
+// in time, or whose answer got lost, leaves the outcome to the next status.
+func (m model) act(msg actionMsg, cmd string, args any) tea.Cmd {
 	d := m.deps
 	_, timeout := d.timeouts()
-	msg := actionMsg{action: action}
-	if a, ok := args.(control.AutoCheckArgs); ok {
-		msg.state = a.State
-	}
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		code, err := control.SendCommand(ctx, d.Control, cmd, args)
+		msg.at = d.Clock.Now()
 		var late *control.NoAnswerError
 		switch {
 		case errors.As(err, &late):
@@ -285,6 +432,16 @@ func (m model) act(action, cmd string, args any) tea.Cmd {
 			msg.code = code
 		}
 		return msg
+	}
+}
+
+// wait ends the watch id after watchTime on the clock of deps. A watch
+// that ended before leaves its timer to run out; its message is dropped.
+func (m model) wait(id int) tea.Cmd {
+	c := m.deps.Clock
+	return func() tea.Msg {
+		<-c.NewTimer(watchTime).C()
+		return watchMsg{id: id}
 	}
 }
 

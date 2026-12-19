@@ -69,10 +69,17 @@ func literal(host string) bool {
 // deviceInfo is what the status tells of a device.
 type deviceInfo struct {
 	id, vmHostname, leaf, desktopURL string
+	// routes are the names of the endpoints, in the order of the device
+	// file. The slice is never changed once made.
+	routes []string
 }
 
 func infoOf(dev state.Device) deviceInfo {
-	return deviceInfo{id: dev.DeviceID, vmHostname: dev.VMHostname, leaf: dev.TLSCertificateSHA256, desktopURL: dev.DesktopURL}
+	routes := make([]string, len(dev.Endpoints))
+	for i, e := range dev.Endpoints {
+		routes[i] = e.Name
+	}
+	return deviceInfo{id: dev.DeviceID, vmHostname: dev.VMHostname, leaf: dev.TLSCertificateSHA256, desktopURL: dev.DesktopURL, routes: routes}
 }
 
 // build makes a tunnel. It opens no interface while something is left to

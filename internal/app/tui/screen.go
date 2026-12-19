@@ -39,7 +39,9 @@ const (
 	stale        = "握手过期"
 	staleReasons = "可能原因：设备被停用、超出配额、本机网络"
 
-	keys     = "回车 进入工作区 · c 连接 · d 断开 · a 开关自动检查 · r 刷新 · q 或 Esc 退出"
+	// keys is the line of keys; while the screen offers to switch back,
+	// keysBack goes in after its route key.
+	keys     = keysRoute + " · a 开关自动检查 · r 刷新 · q 或 Esc 退出"
 	keysHint = "请按下面的一个键；字母键没有反应时，请把输入法切换到英文（ABC）。"
 	// needStatus answers a without a status: the value to switch to is not
 	// known.
@@ -62,7 +64,50 @@ const (
 
 	waitingDown = "正在断开……"
 	waitingAuto = "正在切换自动检查更新……"
+
+	// The route switch (R9).
+	keysRoute    = "回车 进入工作区 · c 连接 · d 断开 · s 换线路"
+	actionRoute  = "换线路"
+	actionBack   = "切回"
+	waitingRoute = "正在换线路……"
+	waitingBack  = "正在切回……"
+	// current marks the route of the tunnel in the list.
+	current = "（当前）"
+	// listHint follows the list of routes.
+	listHint = "按数字键选择线路，按 s 收起。"
+	// needRoutes answers s without a status that lists the routes.
+	needRoutes = "还不知道这台设备有哪些线路，请先按 r 刷新状态。"
+	// notUp follows ROUTE_CHANGED when the tunnel was not up: the route
+	// takes effect with the next connection. %s is the route.
+	notUp = "已选“%s”：隧道现在没有连接，下次连接时使用这条线路。"
+	// prompt shows when no handshake came within watchTime of a switch to
+	// the route accelerated on a tunnel that was up; the text is that of
+	// FR-21.
+	prompt = "加速线路需要在个人页确认网络已接入"
+	// noHandshake shows instead of prompt for a switch to any other route;
+	// %s is that route.
+	noHandshake = "换到“%s”后 30 秒内还没有握手。"
+	// backHint follows prompt, keysBack is its part of the line of keys;
+	// %s is the route before the switch.
+	backHint = "按 b 切回“%s”。"
+	keysBack = "b 切回“%s”"
 )
+
+// notUpText is the line after ROUTE_CHANGED for route while the tunnel was
+// not up.
+func notUpText(route string) string { return fmt.Sprintf(notUp, route) }
+
+// noHandshakeText is the line after a switch to route, not accelerated,
+// that no handshake followed.
+func noHandshakeText(route string) string { return fmt.Sprintf(noHandshake, route) }
+
+// keyLine is the line of keys, with b when back is set.
+func keyLine(back string) string {
+	if back == "" {
+		return keys
+	}
+	return keysRoute + " · " + fmt.Sprintf(keysBack, back) + strings.TrimPrefix(keys, keysRoute)
+}
 
 // waitingUp says that up runs, and how long the screen waits for its
 // answer, in whole minutes.
@@ -77,6 +122,8 @@ type outcome struct {
 	code   codes.Code // of the answer, unless late is set
 	late   bool       // no answer in time
 	sent   bool       // with late: the command was written
+	// after, when set, is a line of the screen after the copy.
+	after string
 }
 
 // view is everything the screen shows. render makes the text of it.
@@ -101,6 +148,11 @@ type view struct {
 	version string
 	// recovery, when set, replaces the next step of DAEMON_NOT_RUNNING.
 	recovery string
+	// listing: the list of the routes of status shows.
+	listing bool
+	// back, when set, is the route to switch back to: the screen shows
+	// prompt, the line that no handshake followed the switch, and the key b.
+	back, prompt string
 }
 
 // render returns the screen, which ends with the line of keys.
@@ -148,8 +200,10 @@ func render(v view) string {
 		line(nextStep(v.failure, v.recovery))
 		row(labelVersion, v.version)
 	}
-	if d := v.done; d != nil {
+	if v.done != nil || v.back != "" {
 		line("")
+	}
+	if d := v.done; d != nil {
 		switch {
 		case d.late && d.sent:
 			line(d.action + "：" + outcomeUnknown)
@@ -157,21 +211,46 @@ func render(v view) string {
 			line(d.action + "：" + notSent)
 		default:
 			line(d.action + "：" + copyOf(d.code))
-			if d.code != codes.OK {
+			if !d.code.Success() {
 				line(nextStep(d.code, v.recovery))
 			}
 		}
+		if d.after != "" {
+			line(d.after)
+		}
+	}
+	if v.back != "" {
+		line(v.prompt)
+		line(fmt.Sprintf(backHint, v.back))
 	}
 	if v.waiting != "" {
 		line("")
 		line(v.waiting)
 	}
+	if routes := routesOf(v.status); v.listing && len(routes) > 0 {
+		line("")
+		for i, r := range routes {
+			if v.status.Route != nil && *v.status.Route == r {
+				r += current
+			}
+			line(fmt.Sprintf("%d %s", i+1, r))
+		}
+		line(listHint)
+	}
 	line("")
 	if v.note != "" {
 		line(v.note)
 	}
-	b.WriteString(keys)
+	b.WriteString(keyLine(v.back))
 	return b.String()
+}
+
+// routesOf returns the routes of the device of s; none without s.
+func routesOf(s *control.StatusData) []string {
+	if s == nil || s.Routes == nil {
+		return nil
+	}
+	return *s.Routes
 }
 
 // copyOf is the label of a result code, and the code: 成功（OK）.

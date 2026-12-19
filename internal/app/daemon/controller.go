@@ -43,6 +43,7 @@ const (
 type link interface {
 	Stats() (tunnel.Stats, error)
 	SetEndpoint(netip.AddrPort) error
+	Handshake() error
 	Done() <-chan struct{}
 	Close() error
 }

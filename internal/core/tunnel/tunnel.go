@@ -28,10 +28,29 @@ type engine interface {
 	Up() error
 	Close()
 	Wait() chan struct{}
+	// Handshake sends a handshake initiation to the peer hub now, also
+	// within RekeyTimeout (5 s) of the previous one.
+	Handshake(hub [keySize]byte) error
+}
+
+// wgEngine is a WireGuard device that can start a handshake.
+type wgEngine struct{ *device.Device }
+
+// Handshake expires the current keypairs first: wireguard-go sends no
+// initiation within RekeyTimeout of the previous one, and the expiry lifts
+// that limit. Packets sent until the handshake completes wait in the queue
+// of the peer and go out on the new keypair.
+func (e wgEngine) Handshake(hub [keySize]byte) error {
+	peer := e.LookupPeer(device.NoisePublicKey(hub))
+	if peer == nil {
+		return ErrHandshake
+	}
+	peer.ExpireCurrentKeypairs()
+	return peer.SendHandshakeInitiation(false)
 }
 
 func newEngine(dev tun.Device, bind conn.Bind, event func(Event)) engine {
-	return device.NewDevice(dev, bind, newLogger(event))
+	return wgEngine{device.NewDevice(dev, bind, newLogger(event))}
 }
 
 // Tunnel is a running tunnel. Its methods may be called concurrently.
@@ -266,6 +285,25 @@ func (t *Tunnel) SetEndpoint(endpoint netip.AddrPort) error {
 		return ErrClosed
 	}
 	return setEndpoint(t.eng(), t.hub, endpoint)
+}
+
+// Handshake starts a handshake with the Hub, at its current address, and
+// does not wait for it; it sends the initiation also within 5 s of the
+// previous one. The interface, its addresses and routes, the sockets and the
+// session stay as they are; packets sent until the handshake completes wait
+// for it. It returns ErrClosed after Close, and ErrHandshake when the
+// WireGuard device could not send the initiation.
+func (t *Tunnel) Handshake() error {
+	// Close waits for this, so the device is not closed meanwhile.
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if isClosed(t.closed) {
+		return ErrClosed
+	}
+	if t.eng().Handshake(t.hub) != nil {
+		return ErrHandshake
+	}
+	return nil
 }
 
 // Done returns a channel that is closed once the WireGuard device is gone,

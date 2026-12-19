@@ -250,6 +250,11 @@ type stubEngine struct {
 	get func() (string, error)
 	// onSet, when set, sees the text of each IpcSet.
 	onSet func(text string)
+	// handshakeErr fails Handshake; handshakes records the keys it was
+	// called with.
+	handshakeErr error
+	mu           sync.Mutex
+	handshakes   [][keySize]byte
 
 	gone chan struct{}
 	once sync.Once
@@ -265,6 +270,20 @@ func (e *stubEngine) IpcSet(text string) error {
 		e.onSet(text)
 	}
 	return e.setErr
+}
+
+func (e *stubEngine) Handshake(hub [keySize]byte) error {
+	e.log.add("Handshake")
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.handshakes = append(e.handshakes, hub)
+	return e.handshakeErr
+}
+
+func (e *stubEngine) started() [][keySize]byte {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.handshakes)
 }
 
 func (e *stubEngine) IpcGet() (string, error)                        { e.log.add("IpcGet"); return e.get() }

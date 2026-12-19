@@ -240,10 +240,17 @@ func (s *screen) view() string {
 // tick lets the refresh timer fire.
 func (s *screen) tick(d time.Duration) {
 	s.t.Helper()
+	s.advance(d, 1)
+}
+
+// advance moves the clock by d once n timers wait on it: the refresh, and
+// the watch of a route switch.
+func (s *screen) advance(d time.Duration, n int) {
+	s.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := s.clock.BlockUntil(ctx, 1); err != nil {
-		s.t.Fatal("no refresh timer")
+	if err := s.clock.BlockUntil(ctx, n); err != nil {
+		s.t.Fatalf("not %d timers", n)
 	}
 	s.clock.Advance(d)
 }
@@ -615,6 +622,7 @@ func TestScreenAutoCheckTwice(t *testing.T) {
 	s.hold(control.CmdStatus, held) // the status after the action does not come
 	s.press(key('a'))
 	nextOf[actionMsg](s)
+	s.waitRequests(3) // the status query is on its way before the next key
 	if got := s.view(); !strings.Contains(got, "自动检查更新  关\n") {
 		t.Errorf("screen\n%s", got)
 	}
@@ -710,13 +718,13 @@ func TestScreenBusy(t *testing.T) {
 	defer close(held)
 	s.hold(control.CmdUp, held)
 	s.press(key('c'))
-	for _, k := range []tea.KeyPressMsg{key('c'), key('d'), key('a'), key('r'), enterKey} {
+	for _, k := range []tea.KeyPressMsg{key('c'), key('d'), key('a'), key('r'), enterKey, key('s'), key('1'), key('2'), key('b')} {
 		if s.press(k) {
 			t.Errorf("%s started a command while up runs", k.String())
 		}
 	}
-	if s.model().enter {
-		t.Error("entered while up runs")
+	if m := s.model(); m.enter || m.listing {
+		t.Errorf("enter %v, list %v while up runs", m.enter, m.listing)
 	}
 	s.press(key('q'))
 	nextOf[tea.QuitMsg](s)
@@ -936,5 +944,505 @@ func TestScreenDropsEarlierStatus(t *testing.T) {
 	s.wantRequests("status", "status", "down", "status")
 	if got := s.view(); !strings.Contains(got, "连接状态      已断开\n") || s.model().querying {
 		t.Errorf("querying %v, screen\n%s", s.model().querying, got)
+	}
+}
+
+// ---- route switch (R9) ----
+
+// onRoute is upStatus on route, with the handshake at handshake (nil for
+// none).
+func onRoute(route string, handshake *string) control.StatusData {
+	s := upStatus()
+	s.Route, s.LastHandshake = &route, handshake
+	return s
+}
+
+// at is the time fxNow+d as the daemon spells it.
+func at(d time.Duration) *string { return ptr(fxNow.Add(d).Format(time.RFC3339)) }
+
+// routeTo is the request of route name.
+func routeTo(name string) string { return `route {"name":"` + name + `"}` }
+
+// R9: s opens the list of the routes of the status, the current one marked,
+// and closes it; another action key closes it too. Nothing is sent.
+func TestScreenRouteList(t *testing.T) {
+	s := newScreen(t)
+	nextOf[statusMsg](s)
+	if s.press(key('s')) {
+		t.Error("s sent something")
+	}
+	if got := s.view(); !strings.HasSuffix(got, "\n\n1 加速（当前）\n2 普通\n"+listHint+"\n\n"+keys) {
+		t.Errorf("screen\n%s", got)
+	}
+	s.press(key('S'))
+	if got := s.view(); strings.Contains(got, "1 加速") || s.model().listing {
+		t.Errorf("s does not close the list:\n%s", got)
+	}
+	s.press(key('s'))
+	s.press(key('r'))
+	nextOf[statusMsg](s)
+	if s.model().listing {
+		t.Error("r leaves the list open")
+	}
+	s.wantRequests("status", "status")
+
+	// A digit without the list, or beyond it: the hints, nothing sent.
+	if s.press(key('1')) || s.model().note != keysHint {
+		t.Errorf("1 without the list: note %q", s.model().note)
+	}
+	s.press(key('s'))
+	if s.press(key('3')) || s.model().note != listHint || !s.model().listing {
+		t.Errorf("3 of 2 routes: note %q", s.model().note)
+	}
+	s.wantRequests("status", "status")
+}
+
+// R9: without a status, or one without routes, s asks to refresh and sends
+// nothing.
+func TestScreenRouteListWithoutRoutes(t *testing.T) {
+	old := upStatus()
+	old.Routes = nil // a daemon before 2.5, or no device read
+	for name, edit := range map[string]func(*screen){
+		"failed":    func(s *screen) { s.mute(control.CmdStatus) },
+		"no routes": func(s *screen) { s.daemon.statuses = []control.StatusData{old} },
+	} {
+		s := newScreenWith(t, edit)
+		nextOf[statusMsg](s)
+		if s.press(key('s')) || s.model().listing {
+			t.Errorf("%s: s opened the list or sent something", name)
+		}
+		if got := s.view(); !strings.HasSuffix(got, "\n"+needRoutes+"\n"+keys) {
+			t.Errorf("%s: screen\n%s", name, got)
+		}
+		s.wantRequests("status")
+	}
+}
+
+// R9: a status without routes, here from the refresh, closes the open
+// list; s then asks to refresh, also when it was open.
+func TestScreenRouteListLosesRoutes(t *testing.T) {
+	old := upStatus()
+	old.Routes = nil
+	for name, edit := range map[string]func(*screen){
+		"failed": func(s *screen) { s.mute(control.CmdStatus) },
+		"no routes": func(s *screen) {
+			s.daemon.mu.Lock()
+			defer s.daemon.mu.Unlock()
+			s.daemon.statuses = []control.StatusData{old}
+		},
+	} {
+		s := newScreen(t)
+		nextOf[statusMsg](s)
+		s.press(key('s'))
+		edit(s)
+		s.tick(refreshInterval)
+		nextOf[tickMsg](s)
+		nextOf[statusMsg](s)
+		if got := s.view(); s.model().listing || strings.Contains(got, "1 加速") {
+			t.Errorf("%s: the list stays:\n%s", name, got)
+		}
+		if s.press(key('2')) || s.model().note != keysHint {
+			t.Errorf("%s: 2 after the list closed: note %q", name, s.model().note)
+		}
+		if s.press(key('s')) || s.model().listing || s.model().note != needRoutes {
+			t.Errorf("%s: s: list %v, note %q", name, s.model().listing, s.model().note)
+		}
+		s.wantRequests("status", "status")
+	}
+}
+
+// R9: s on a list that is open with no routes any more closes it with the
+// note.
+func TestScreenRouteCloseWithoutRoutes(t *testing.T) {
+	s := newScreen(t)
+	nextOf[statusMsg](s)
+	s.press(key('s'))
+	m := s.model()
+	m.status = &control.StatusData{Version: "1.2.3", Tunnel: control.TunnelStateDown}
+	s.m = m
+	if s.press(key('s')) || s.model().listing || s.model().note != needRoutes {
+		t.Errorf("list %v, note %q", s.model().listing, s.model().note)
+	}
+}
+
+// R9: a digit sends route with that route, closes the list, shows that it
+// waits, then the copy of the answer without a next step for ROUTE_CHANGED.
+func TestScreenRoutePick(t *testing.T) {
+	s := newScreen(t, upStatus(), onRoute("普通", at(-35*time.Second)))
+	nextOf[statusMsg](s)
+	held := make(chan struct{})
+	s.hold(control.CmdRoute, held)
+	s.press(key('s'))
+	s.press(key('2'))
+	got := s.view()
+	if !strings.Contains(got, "\n\n"+waitingRoute+"\n\n"+keys) || strings.Contains(got, "1 加速") {
+		t.Errorf("screen\n%s", got)
+	}
+	s.answer(control.CmdRoute, codes.RouteChanged)
+	close(held)
+	nextOf[actionMsg](s)
+	nextOf[statusMsg](s)
+	s.wantRequests("status", routeTo("普通"), "status")
+	got = s.view()
+	if !strings.Contains(got, "当前线路      普通\n") || !strings.HasSuffix(got, "\n\n换线路：线路已切换（ROUTE_CHANGED）\n\n"+keys) {
+		t.Errorf("screen\n%s", got)
+	}
+	if s.model().watch == nil {
+		t.Error("no watch after a switch on a tunnel that was up")
+	}
+}
+
+// R9: a failure of the daemon shows its label, code and next step, and
+// starts no watch.
+func TestScreenRouteFailure(t *testing.T) {
+	for _, c := range []codes.Code{codes.RouteApplyFailed, codes.CommandRejected} {
+		s := newScreen(t)
+		nextOf[statusMsg](s)
+		s.answer(control.CmdRoute, c)
+		s.press(key('s'))
+		s.press(key('2'))
+		nextOf[actionMsg](s)
+		nextOf[statusMsg](s)
+		e, _ := codes.Lookup(c)
+		if got := s.view(); !strings.Contains(got, "\n换线路："+e.Label+"（"+string(c)+"）\n"+e.NextStep+"\n") {
+			t.Errorf("%s: screen\n%s", c, got)
+		}
+		if s.model().watch != nil {
+			t.Errorf("%s: a watch", c)
+		}
+	}
+}
+
+// R9: a daemon that cannot be reached, or that does not answer, as for the
+// other actions.
+func TestScreenRouteWithoutDaemon(t *testing.T) {
+	s := newScreen(t)
+	nextOf[statusMsg](s)
+	s.dialer.Handler, s.dialer.Err = nil, fmt.Errorf("dial: %w", port.ErrNoEndpoint)
+	s.press(key('s'))
+	s.press(key('2'))
+	nextOf[actionMsg](s)
+	nextOf[statusMsg](s)
+	got := s.view()
+	if !strings.Contains(got, "\n换线路：守护进程未运行（DAEMON_NOT_RUNNING）\n") || s.model().watch != nil {
+		t.Errorf("screen\n%s", got)
+	}
+	wantRecovery(t, got)
+
+	s = newScreenWith(t, func(s *screen) {
+		s.actionTimeout = 50 * time.Millisecond
+		s.daemon.silent[control.CmdRoute] = true
+	})
+	nextOf[statusMsg](s)
+	s.press(key('s'))
+	s.press(key('2'))
+	nextOf[actionMsg](s)
+	nextOf[statusMsg](s)
+	if got := s.view(); !strings.Contains(got, "\n换线路："+outcomeUnknown+"\n") || s.model().watch != nil {
+		t.Errorf("screen\n%s", got)
+	}
+
+	// The connection of route gets no Hello: the command is not sent.
+	held := make(chan struct{})
+	defer close(held)
+	s = newScreenWith(t, func(s *screen) {
+		s.actionTimeout = 50 * time.Millisecond
+		var n atomic.Int32
+		s.dialer.Handler = func(conn net.Conn) {
+			if n.Add(1) != 2 {
+				s.daemon.handle(conn)
+				return
+			}
+			defer conn.Close()
+			<-held
+		}
+	})
+	nextOf[statusMsg](s)
+	s.press(key('s'))
+	s.press(key('2'))
+	if msg := nextOf[actionMsg](s); !msg.late || msg.sent {
+		t.Errorf("%+v", msg)
+	}
+	nextOf[statusMsg](s)
+	if got := s.view(); !strings.Contains(got, "\n换线路："+notSent+"\n") || s.model().watch != nil {
+		t.Errorf("screen\n%s", got)
+	}
+}
+
+// R9: a switch while the tunnel is not up says that the route is used with
+// the next connection, and starts no watch.
+func TestScreenRouteNotUp(t *testing.T) {
+	for _, tunnel := range []control.TunnelState{control.TunnelStateDown, control.TunnelStateConnecting} {
+		st := upStatus()
+		st.Tunnel, st.Route, st.LastHandshake = tunnel, nil, nil
+		s := newScreen(t, st)
+		nextOf[statusMsg](s)
+		s.answer(control.CmdRoute, codes.RouteChanged)
+		s.press(key('s'))
+		s.press(key('2'))
+		nextOf[actionMsg](s)
+		nextOf[statusMsg](s)
+		if got := s.view(); !strings.HasSuffix(got, "\n换线路：线路已切换（ROUTE_CHANGED）\n已选“普通”：隧道现在没有连接，下次连接时使用这条线路。\n\n"+keys) {
+			t.Errorf("%s: screen\n%s", tunnel, got)
+		}
+		if s.model().watch != nil {
+			t.Errorf("%s: a watch", tunnel)
+		}
+	}
+}
+
+// switched is a screen whose tunnel, up on 加速, was switched to 普通 at
+// fxNow, with the status after it (on 普通, the old handshake) taken. The
+// daemon answers the statuses later in turn.
+func switched(t *testing.T, later ...control.StatusData) *screen {
+	t.Helper()
+	return switchedTo(t, "普通", later...)
+}
+
+// switchedTo is switched to route, 加速 or 普通, from the other one.
+func switchedTo(t *testing.T, route string, later ...control.StatusData) *screen {
+	t.Helper()
+	from, pick := "加速", '2'
+	if route == "加速" {
+		from, pick = "普通", '1'
+	}
+	statuses := append([]control.StatusData{onRoute(from, at(-35*time.Second)), onRoute(route, at(-35*time.Second))}, later...)
+	s := newScreen(t, statuses...)
+	nextOf[statusMsg](s)
+	s.answer(control.CmdRoute, codes.RouteChanged)
+	s.press(key('s'))
+	s.press(key(pick))
+	nextOf[actionMsg](s)
+	nextOf[statusMsg](s)
+	return s
+}
+
+// at29 lets the refresh ask at fxNow+29 s, one second before the watch
+// ends, and takes its answer.
+func (s *screen) at29() {
+	s.t.Helper()
+	s.advance(29*time.Second, 2) // the refresh and the watch
+	nextOf[tickMsg](s)
+	nextOf[statusMsg](s)
+}
+
+// at30 lets the watch end at fxNow+30 s.
+func (s *screen) at30() {
+	s.t.Helper()
+	s.advance(time.Second, 2) // the new refresh and the watch
+	nextOf[watchMsg](s)
+}
+
+// wantPrompt checks whether the screen shows, after the switch of
+// switched, the neutral line about 普通 and offers to switch back to 加速.
+func (s *screen) wantPrompt(want bool) {
+	s.t.Helper()
+	s.wantOffer(noHandshakeText("普通"), "加速", want)
+}
+
+// wantOffer checks whether the screen shows line, that no handshake
+// followed the switch, and offers to switch back to back; and that it shows
+// no other such line.
+func (s *screen) wantOffer(line, back string, want bool) {
+	s.t.Helper()
+	got := s.view()
+	shown := strings.Contains(got, "\n"+line+"\n按 b 切回“"+back+"”。\n") && strings.HasSuffix(got, keyLine(back))
+	other := line != prompt && strings.Contains(got, prompt) || line == prompt && strings.Contains(got, "还没有握手")
+	if shown != want || other || !want && (strings.Contains(got, prompt) || strings.Contains(got, "还没有握手") || strings.Contains(got, "b 切回")) {
+		s.t.Errorf("offer %v, want %v:\n%s", shown, want, got)
+	}
+}
+
+// R9: after a switch to 普通 without a handshake later than the answer, the
+// neutral line and b show once 30 s have passed and the status asked then
+// has none either, not before; a handshake in the second before the answer
+// is not later. The text of FR-21 does not show.
+func TestScreenRouteWatchPrompts(t *testing.T) {
+	for name, handshake := range map[string]*string{"old handshake": at(-35 * time.Second), "handshake a second before the answer": at(-time.Second), "none": nil} {
+		t.Run(name, func(t *testing.T) {
+			s := switched(t, onRoute("普通", handshake), onRoute("普通", handshake))
+			s.at29()
+			s.wantPrompt(false)
+			s.at30()
+			if m := s.model(); m.watch == nil || !m.watch.due || !m.querying {
+				t.Errorf("the end of the watch does not ask: %+v", m.watch)
+			}
+			nextOf[statusMsg](s)
+			s.wantRequests("status", routeTo("普通"), "status", "status", "status")
+			s.wantPrompt(true)
+			if got := s.view(); !strings.Contains(got, "\n换线路：线路已切换（ROUTE_CHANGED）\n换到“普通”后 30 秒内还没有握手。\n按 b 切回“加速”。\n") {
+				t.Errorf("screen\n%s", got)
+			}
+		})
+	}
+}
+
+// R9: after a switch to 加速 without a later handshake, the prompt of FR-21
+// shows at 30 s, not before, with b back to 普通; b sends route 普通.
+func TestScreenRouteWatchPromptsAccelerated(t *testing.T) {
+	old := onRoute("加速", at(-35*time.Second))
+	s := switchedTo(t, "加速", old, old, onRoute("普通", at(-35*time.Second)))
+	s.at29()
+	s.wantOffer(prompt, "普通", false)
+	s.at30()
+	nextOf[statusMsg](s)
+	s.wantOffer(prompt, "普通", true)
+	if got := s.view(); !strings.Contains(got, "\n换线路：线路已切换（ROUTE_CHANGED）\n加速线路需要在个人页确认网络已接入\n按 b 切回“普通”。\n") {
+		t.Errorf("screen\n%s", got)
+	}
+	s.press(key('b'))
+	nextOf[actionMsg](s)
+	nextOf[statusMsg](s)
+	s.wantRequests("status", routeTo("加速"), "status", "status", "status", routeTo("普通"), "status")
+	s.wantOffer(prompt, "普通", false)
+}
+
+// R9: a status query that fails when the watch ends still prompts.
+func TestScreenRouteWatchQueryFails(t *testing.T) {
+	s := switched(t, onRoute("普通", nil))
+	s.at29()
+	s.mute(control.CmdStatus)
+	s.at30()
+	nextOf[statusMsg](s)
+	s.wantPrompt(true)
+	if got := s.view(); !strings.Contains(got, "守护进程未运行（DAEMON_NOT_RUNNING）") {
+		t.Errorf("screen\n%s", got)
+	}
+}
+
+// R9: a status within the 30 s with a handshake later than the answer ends
+// the watch: no prompt, and its end asks nothing. The handshake has whole
+// seconds: one in the second of the answer counts.
+func TestScreenRouteWatchHandshake(t *testing.T) {
+	for _, route := range []string{"普通", "加速"} {
+		for name, handshake := range map[string]*string{"a second later": at(time.Second), "in the second of the answer": at(0)} {
+			t.Run(route+", "+name, func(t *testing.T) {
+				s := switchedTo(t, route, onRoute(route, handshake))
+				s.at29()
+				if s.model().watch != nil {
+					t.Error("the watch goes on after a later handshake")
+				}
+				s.at30() // the timer of the watch that has ended
+				s.wantPrompt(false)
+				s.wantRequests("status", routeTo(route), "status", "status")
+				if s.model().querying {
+					t.Error("the end of a watch that has ended asks")
+				}
+			})
+		}
+	}
+}
+
+// R9: an answer within a second counts a handshake of that second, which
+// the daemon gives without the fraction, and not one of the second before.
+func TestFollowSecond(t *testing.T) {
+	answer := fxNow.Add(900 * time.Millisecond)
+	for handshake, ends := range map[*string]bool{at(0): true, at(time.Second): true, at(-time.Second): false, nil: false} {
+		st := onRoute("普通", handshake)
+		m := model{status: &st, watch: &watch{id: 1, route: "普通", previous: "加速", at: answer}}
+		m.follow()
+		if (m.watch == nil) != ends {
+			t.Errorf("handshake %v: watch %+v", *ptrOr(handshake), m.watch)
+		}
+	}
+}
+
+func ptrOr(s *string) *string {
+	if s == nil {
+		return ptr("none")
+	}
+	return s
+}
+
+// prompted is switched with the prompt showing at fxNow+30 s; the daemon
+// answers the statuses later after that.
+func prompted(t *testing.T, later ...control.StatusData) *screen {
+	t.Helper()
+	old := onRoute("普通", at(-35*time.Second))
+	s := switched(t, append([]control.StatusData{old, old}, later...)...)
+	s.at29()
+	s.at30()
+	nextOf[statusMsg](s)
+	s.wantPrompt(true)
+	return s
+}
+
+// R9: a handshake later than the answer, after the prompt, takes the
+// prompt and b away; b then gets the hint and sends nothing.
+func TestScreenRoutePromptThenHandshake(t *testing.T) {
+	s := prompted(t, onRoute("普通", at(31*time.Second)))
+	s.tick(4 * time.Second) // the refresh at fxNow+34 s
+	nextOf[tickMsg](s)
+	nextOf[statusMsg](s)
+	s.wantPrompt(false)
+	if s.press(key('b')) || s.model().note != keysHint {
+		t.Errorf("b without the prompt: note %q", s.model().note)
+	}
+	s.wantRequests("status", routeTo("普通"), "status", "status", "status", "status")
+}
+
+// R9: b switches back to the route before the switch, with the same
+// command; the prompt goes, and no new watch starts.
+func TestScreenRouteSwitchBack(t *testing.T) {
+	s := prompted(t, upStatus())
+	held := make(chan struct{})
+	s.hold(control.CmdRoute, held)
+	s.press(key('b'))
+	if got := s.view(); !strings.Contains(got, "\n\n"+waitingBack+"\n\n"+keys) || strings.Contains(got, "还没有握手") {
+		t.Errorf("screen\n%s", got)
+	}
+	close(held)
+	nextOf[actionMsg](s)
+	nextOf[statusMsg](s)
+	s.wantRequests("status", routeTo("普通"), "status", "status", "status", routeTo("加速"), "status")
+	got := s.view()
+	if !strings.HasSuffix(got, "\n\n切回：线路已切换（ROUTE_CHANGED）\n\n"+keys) || !strings.Contains(got, "当前线路      加速\n") {
+		t.Errorf("screen\n%s", got)
+	}
+	if s.model().watch != nil {
+		t.Error("b started a watch")
+	}
+}
+
+// R9: the current route is sent all the same, without a watch; d or a new
+// pick ends the watch, and the end of an ended watch is dropped.
+func TestScreenRouteSameAndOthers(t *testing.T) {
+	s := newScreen(t)
+	nextOf[statusMsg](s)
+	s.answer(control.CmdRoute, codes.RouteChanged)
+	s.press(key('s'))
+	s.press(key('1'))
+	nextOf[actionMsg](s)
+	nextOf[statusMsg](s)
+	s.wantRequests("status", routeTo("加速"), "status")
+	if s.model().watch != nil {
+		t.Error("a watch for the current route")
+	}
+
+	// d ends the watch.
+	s = switched(t)
+	s.press(key('d'))
+	if s.model().watch != nil {
+		t.Error("d leaves the watch")
+	}
+	nextOf[actionMsg](s)
+	nextOf[statusMsg](s)
+	if _, cmd := s.m.Update(watchMsg{id: 1}); cmd != nil {
+		t.Error("the end of the watch d ended asks")
+	}
+
+	// A new pick replaces the watch; the end of the old one is dropped.
+	s = switched(t, onRoute("普通", at(-35*time.Second)))
+	s.press(key('s'))
+	s.press(key('1'))
+	nextOf[actionMsg](s)
+	nextOf[statusMsg](s)
+	s.wantRequests("status", routeTo("普通"), "status", routeTo("加速"), "status")
+	w := s.model().watch
+	if w == nil || w.id != 2 || w.previous != "普通" {
+		t.Fatalf("watch %+v", w)
+	}
+	if m, cmd := s.m.Update(watchMsg{id: 1}); cmd != nil || m.(model).watch.due {
+		t.Error("the end of the old watch counts")
 	}
 }

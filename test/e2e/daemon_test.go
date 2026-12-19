@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun"
 
 	"github.com/blue126/remotecc-client/internal/app/daemon"
@@ -417,8 +418,9 @@ func TestDaemonWithSilentHub(t *testing.T) {
 
 // TestDaemonSwitchesRoute switches the route of a tunnel that is up, from a
 // route whose host is a name to one whose host is an address, while a UDP
-// session runs through the tunnel; and connects on that route again after a
-// restart.
+// session runs through the tunnel: the endpoint changes in place, and one
+// handshake follows on the new route. It connects on that route again after
+// a restart.
 func TestDaemonSwitchesRoute(t *testing.T) {
 	const (
 		fast  = "加速"
@@ -449,8 +451,12 @@ func TestDaemonSwitchesRoute(t *testing.T) {
 	t.Cleanup(m.stop)
 	m.start(deps)
 
+	connecting := time.Now() // before the first initiation
 	m.want("up", "OK")
 	m.onRoute(fast)
+	if _, s := m.do("status"); s.Routes == nil || !slices.Equal(*s.Routes, []string{fast, plain}) {
+		t.Errorf("routes %v", s.Routes)
+	}
 	conn, err := m.current().ListenUDPAddrPort(netip.AddrPortFrom(fakehub.DeviceAddress, 7100))
 	if err != nil {
 		t.Fatal(err)
@@ -472,15 +478,48 @@ func TestDaemonSwitchesRoute(t *testing.T) {
 		}
 	}
 	exchange("before")
+	handshake := func() time.Time {
+		t.Helper()
+		_, s := m.do("status")
+		if s.LastHandshake == nil {
+			t.Fatalf("status %+v", s)
+		}
+		at, err := time.Parse(time.RFC3339, *s.LastHandshake)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	first := handshake()
+	// last_handshake has whole seconds: from the next one on, a new
+	// handshake shows as later. The Hub drops an initiation that comes
+	// within HandshakeInitationRate of the one before it (flood protection),
+	// as a person switching routes never would. Both waits are short of
+	// RekeyTimeout, within which wireguard-go alone sends no initiation.
+	time.Sleep(max(time.Until(first.Add(time.Second)), 2*device.HandshakeInitationRate))
+	if since := time.Since(connecting); since >= device.RekeyTimeout {
+		t.Fatalf("switching %v after the first initiation, not within the rate limit", since)
+	}
 	initiations := m.hub.Traffic().HubInitiations
 
 	if got := m.route(plain); got != "ROUTE_CHANGED" {
 		t.Fatalf("route: %s", got)
 	}
 	m.writes++ // state.json
+	// The daemon starts a handshake on the new route.
+	if err := m.hub.WaitTraffic(m.ctx, func(tr fakehub.Traffic) bool { return tr.HubInitiations > initiations }); err != nil {
+		t.Fatal(err)
+	}
+	for !handshake().After(first) {
+		select {
+		case <-m.ctx.Done():
+			t.Fatal("no handshake after the switch")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 	exchange("after")
 	m.onRoute(plain)
-	if n := m.hub.Traffic().HubInitiations; n != initiations {
+	if n := m.hub.Traffic().HubInitiations; n != initiations+1 {
 		t.Errorf("%d handshakes, %d before", n, initiations)
 	}
 	if devs, _ := m.interfaces(); len(devs) != 1 || configures.Load() != 1 || m.nc.Resets != 0 || len(m.nc.Interfaces) != 1 {

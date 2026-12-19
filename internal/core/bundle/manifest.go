@@ -44,6 +44,8 @@ const (
 	DefaultMTU = 1280
 	// MaxEndpointNameRunes is the longest endpoint name in code points.
 	MaxEndpointNameRunes = 32
+	// MaxEndpoints is the most endpoints (routes) a device bundle has.
+	MaxEndpoints = 8
 )
 
 // Prefixes of derived identifiers.

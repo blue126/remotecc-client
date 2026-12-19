@@ -52,7 +52,9 @@ From the message types, the command table and the constraint table in
   `tls_certificate_sha256` and `desktop_url`, which `remotecc verify` needs
   without reading the employee's files, and since Story 2.4
   `pending_update`, the version of an update that waits to be installed
-  (null until the daemon checks for updates).
+  (null until the daemon checks for updates), and since Story 2.5 `routes`,
+  the route names of the device in bundle order, from which the TUI lets
+  the employee pick one for `route` (null when `device_id` is).
 
 From the state file types and their constraint tables in
 `internal/core/state`:

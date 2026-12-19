@@ -109,3 +109,40 @@ func TestSetEndpointAfterClose(t *testing.T) {
 		t.Errorf("IpcSet %q", got)
 	}
 }
+
+func TestHandshake(t *testing.T) {
+	r := newEndpointRig(t)
+	if err := r.tn.Handshake(); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.eng.started(); len(got) != 1 || got[0] != r.cfg.HubPublicKey {
+		t.Errorf("handshakes with %x", got)
+	}
+	if got := r.sets(); len(got) != 0 {
+		t.Errorf("IpcSet %q", got)
+	}
+}
+
+// TestHandshakeFails has a device that cannot send, with an error that
+// quotes the key.
+func TestHandshakeFails(t *testing.T) {
+	r := newEndpointRig(t)
+	r.eng.handshakeErr = errors.Join(errors.New("public_key="+hex.EncodeToString(r.cfg.HubPublicKey[:])), syscall.EACCES)
+	err := r.tn.Handshake()
+	if err != ErrHandshake || errors.Is(err, syscall.EACCES) || strings.Contains(fakehub.Rendered(err), "public_key") {
+		t.Errorf("Handshake: %v", err)
+	}
+}
+
+func TestHandshakeAfterClose(t *testing.T) {
+	r := newEndpointRig(t)
+	if err := closeTunnel(t, r.tn); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.tn.Handshake(); err != ErrClosed {
+		t.Errorf("Handshake: %v", err)
+	}
+	if got := r.eng.started(); len(got) != 0 {
+		t.Errorf("handshakes with %x", got)
+	}
+}

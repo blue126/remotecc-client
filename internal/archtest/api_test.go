@@ -35,6 +35,7 @@ var bundleAPI = []string{
 	`const LayerZip`,
 	`const MaxDeliverySize = MaxZipSize + 32<<10`,
 	`const MaxEndpointNameRunes = 32`,
+	`const MaxEndpoints = 8`,
 	`const MaxFileSize = 64 << 10`,
 	`const MaxTotalSize = 128 << 10`,
 	`const MaxZipSize = 160 << 10`,

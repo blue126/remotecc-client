@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/blue126/remotecc-client/internal/core/codes"
@@ -193,7 +194,9 @@ func (c *controller) snapshot() control.StatusData {
 	if dev != nil {
 		// Copies: the answer is encoded after mu is released.
 		d := *dev
+		routes := slices.Clone(d.routes)
 		data.DeviceID, data.VMHostname, data.TLSCertificateSHA256, data.DesktopURL = &d.id, &d.vmHostname, &d.leaf, &d.desktopURL
+		data.Routes = &routes
 	}
 	return data
 }

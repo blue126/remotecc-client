@@ -359,6 +359,17 @@
             "string",
             "null"
           ]
+        },
+        "routes": {
+          "description": "Names of the routes of the device named by device_id, in the order of the device bundle (the first is the default); null when device_id is null. A client switches routes with route and one of these names.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8
         }
       },
       "required": [
@@ -372,7 +383,8 @@
         "vm_hostname",
         "tls_certificate_sha256",
         "desktop_url",
-        "pending_update"
+        "pending_update",
+        "routes"
       ],
       "additionalProperties": true
     },
@@ -488,7 +500,11 @@
         "vm_hostname": "oci-hub-demo",
         "tls_certificate_sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
         "desktop_url": "https://192.0.2.10:8443/",
-        "pending_update": null
+        "pending_update": null,
+        "routes": [
+          "主线路",
+          "备用线路"
+        ]
       },
       "next": null
     },
