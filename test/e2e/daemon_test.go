@@ -419,8 +419,9 @@ func TestDaemonWithSilentHub(t *testing.T) {
 // TestDaemonSwitchesRoute switches the route of a tunnel that is up, from a
 // route whose host is a name to one whose host is an address, while a UDP
 // session runs through the tunnel: the endpoint changes in place, and one
-// handshake follows on the new route. It connects on that route again after
-// a restart.
+// handshake follows on the new route. The Hub keeps answering along the old
+// route, and still the client sends nothing there after the switch. It
+// connects on the new route again after a restart.
 func TestDaemonSwitchesRoute(t *testing.T) {
 	const (
 		fast  = "加速"
@@ -446,7 +447,13 @@ func TestDaemonSwitchesRoute(t *testing.T) {
 	})
 	var configures atomic.Int64
 	m.nc.OnConfigure = func(string) error { configures.Add(1); return nil }
-	resolver := &fake.Resolver{Hosts: map[string][]netip.Addr{host: {m.hub.Endpoint.Addr()}}}
+	// 加速 reaches the Hub at its second address, which its answers come
+	// from.
+	if m.hub.Relay.Port() != bundle.WireGuardPort {
+		t.Fatal("the Hub's second address is at another port")
+	}
+	resolver := &fake.Resolver{Hosts: map[string][]netip.Addr{host: {m.hub.Relay.Addr()}}}
+	m.hub.SendFrom(m.hub.Relay)
 	deps := func(d *daemon.Deps) { d.Resolver = resolver }
 	t.Cleanup(m.stop)
 	m.start(deps)
@@ -501,10 +508,16 @@ func TestDaemonSwitchesRoute(t *testing.T) {
 		t.Fatalf("switching %v after the first initiation, not within the rate limit", since)
 	}
 	initiations := m.hub.Traffic().HubInitiations
+	if sentTo := m.hub.Traffic().ClientSentTo; sentTo[m.hub.Relay] == 0 || sentTo[m.hub.Endpoint] != 0 {
+		t.Errorf("before the switch: %v", sentTo)
+	}
 
 	if got := m.route(plain); got != "ROUTE_CHANGED" {
 		t.Fatalf("route: %s", got)
 	}
+	// The endpoint changed before the answer: every packet from here on
+	// reads the new one. The Hub still answers along the old route.
+	switched := m.hub.Traffic().ClientSentTo
 	m.writes++ // state.json
 	// The daemon starts a handshake on the new route.
 	if err := m.hub.WaitTraffic(m.ctx, func(tr fakehub.Traffic) bool { return tr.HubInitiations > initiations }); err != nil {
@@ -522,6 +535,9 @@ func TestDaemonSwitchesRoute(t *testing.T) {
 	if n := m.hub.Traffic().HubInitiations; n != initiations+1 {
 		t.Errorf("%d handshakes, %d before", n, initiations)
 	}
+	if sentTo := m.hub.Traffic().ClientSentTo; sentTo[m.hub.Relay] != switched[m.hub.Relay] || sentTo[m.hub.Endpoint] <= switched[m.hub.Endpoint] {
+		t.Errorf("after the switch: %v, at the switch %v", sentTo, switched)
+	}
 	if devs, _ := m.interfaces(); len(devs) != 1 || configures.Load() != 1 || m.nc.Resets != 0 || len(m.nc.Interfaces) != 1 {
 		t.Errorf("%d interfaces, %d configured, %d resets", len(devs), configures.Load(), m.nc.Resets)
 	}
@@ -535,15 +551,27 @@ func TestDaemonSwitchesRoute(t *testing.T) {
 		t.Errorf("%d lookups", n)
 	}
 
-	// Again, after a restart.
+	// Again, after a restart. The Hub still answers from the second
+	// address, its first handshake response included: the new device does
+	// not take that address either.
 	conn.Close()
 	m.stop()
+	restarted := m.hub.Traffic().ClientSentTo
 	m.lis = &fake.ControlListener{}
 	m.start(deps)
 	m.want("up", "OK")
 	m.onRoute(plain)
 	if n := len(resolver.Lookups()); n != 1 {
 		t.Errorf("%d lookups", n)
+	}
+	conn, err = m.current().ListenUDPAddrPort(netip.AddrPortFrom(fakehub.DeviceAddress, 7100))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	exchange("restarted")
+	if sentTo := m.hub.Traffic().ClientSentTo; sentTo[m.hub.Relay] != restarted[m.hub.Relay] || sentTo[m.hub.Endpoint] <= restarted[m.hub.Endpoint] {
+		t.Errorf("after the restart: %v, before it %v", sentTo, restarted)
 	}
 }
 

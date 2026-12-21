@@ -49,8 +49,18 @@ func (e wgEngine) Handshake(hub [keySize]byte) error {
 	return peer.SendHandshakeInitiation(false)
 }
 
+// newEngine creates the WireGuard device without roaming: the address of
+// the Hub is only ever the one that Up, SetEndpoint or a re-resolution set,
+// whatever the source of the Hub's packets. By default wireguard-go follows
+// the source of every valid packet, so after a route switch the Hub's
+// replies along the old path would pull the client back onto it. The Hub
+// still roams and follows the client to its new path. The call comes before
+// the peer exists, which wireguard-go then creates with roaming off, as
+// WireGuard's mobile clients do.
 func newEngine(dev tun.Device, bind conn.Bind, event func(Event)) engine {
-	return wgEngine{device.NewDevice(dev, bind, newLogger(event))}
+	d := device.NewDevice(dev, bind, newLogger(event))
+	d.DisableSomeRoamingForBrokenMobileSemantics()
+	return wgEngine{d}
 }
 
 // Tunnel is a running tunnel. Its methods may be called concurrently.

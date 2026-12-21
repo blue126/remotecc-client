@@ -230,13 +230,25 @@ func TestHandshakeAfterSetEndpoint(t *testing.T) {
 	if err := b.hub.WaitTraffic(b.ctx, func(tr fakehub.Traffic) bool { return tr.HubInitiations > before }); err != nil {
 		t.Fatal(err)
 	}
+	b.handshakeAfter(t, first.LastHandshake)
+	b.send(t, fakehub.Gateway, "after")
+	b.receive(t, fakehub.Gateway, fakehub.Reply("after"))
+	if n := b.hub.Traffic().HubInitiations; n != before+1 {
+		t.Errorf("%d handshakes, %d before", n, before)
+	}
+}
+
+// handshakeAfter waits until the client has completed a handshake after
+// then.
+func (b *boundary) handshakeAfter(t *testing.T, then time.Time) {
+	t.Helper()
 	for {
 		s, err := b.tn.Stats()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if s.LastHandshake.After(first.LastHandshake) {
-			break
+		if s.LastHandshake.After(then) {
+			return
 		}
 		select {
 		case <-b.ctx.Done():
@@ -244,9 +256,89 @@ func TestHandshakeAfterSetEndpoint(t *testing.T) {
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
+}
+
+// sentTo returns how many packets the client has sent to addr.
+func (b *boundary) sentTo(addr netip.AddrPort) int { return b.hub.Traffic().ClientSentTo[addr] }
+
+// TestEndpointIgnoresSource has the Hub answer from its other address, with
+// the session as it is: the client keeps the address it was given and sends
+// nothing to the other one.
+func TestEndpointIgnoresSource(t *testing.T) {
+	b := newBoundary(t)
+	b.hub.SendFrom(b.hub.Relay)
+	b.send(t, fakehub.Gateway, "answered from elsewhere")
+	b.receive(t, fakehub.Gateway, fakehub.Reply("answered from elsewhere"))
+	// wireguard-go takes the address from a packet before it delivers it.
+	if got := b.endpoint(t); got != b.hub.Endpoint.String() {
+		t.Errorf("endpoint %s, want %s", got, b.hub.Endpoint)
+	}
+	b.send(t, fakehub.Gateway, "again")
+	b.receive(t, fakehub.Gateway, fakehub.Reply("again"))
+	if n := b.sentTo(b.hub.Relay); n != 0 {
+		t.Errorf("%d packets to the other address", n)
+	}
+}
+
+// TestSwitchIgnoresOldPath changes the address of the Hub in place and
+// starts a handshake there, while the Hub keeps answering from the old
+// address, the handshake response included: after the change the client
+// sends nothing to the old address, and the exchange goes on.
+func TestSwitchIgnoresOldPath(t *testing.T) {
+	b := newBoundary(t)
+	first, err := b.tn.Stats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The Hub drops an initiation within HandshakeInitationRate of the one
+	// before it.
+	time.Sleep(time.Until(first.LastHandshake.Add(2 * device.HandshakeInitationRate)))
+	if err := b.tn.SetEndpoint(b.hub.Relay); err != nil {
+		t.Fatal(err)
+	}
+	// Every packet from here on reads the new address.
+	old := b.sentTo(b.hub.Endpoint)
+	if err := b.tn.Handshake(); err != nil {
+		t.Fatal(err)
+	}
+	b.handshakeAfter(t, first.LastHandshake)
 	b.send(t, fakehub.Gateway, "after")
 	b.receive(t, fakehub.Gateway, fakehub.Reply("after"))
-	if n := b.hub.Traffic().HubInitiations; n != before+1 {
-		t.Errorf("%d handshakes, %d before", n, before)
+	if got := b.endpoint(t); got != b.hub.Relay.String() {
+		t.Errorf("endpoint %s, want %s", got, b.hub.Relay)
+	}
+	if n := b.sentTo(b.hub.Endpoint); n != old {
+		t.Errorf("%d packets to the old address after the switch", n-old)
+	}
+	if b.sentTo(b.hub.Relay) == 0 {
+		t.Error("nothing went to the new address")
+	}
+}
+
+// TestHubStartsHandshake has the Hub start a handshake from its other
+// address: the client answers at the address it was given, the handshake
+// completes, and nothing goes to the other address.
+func TestHubStartsHandshake(t *testing.T) {
+	b := newBoundary(t)
+	first, err := b.tn.Stats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := b.hub.Traffic().HubSentInitiations
+	b.hub.SendFrom(b.hub.Relay)
+	if err := b.hub.StartHandshake(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.hub.WaitTraffic(b.ctx, func(tr fakehub.Traffic) bool { return tr.HubSentInitiations > sent }); err != nil {
+		t.Fatal(err)
+	}
+	b.handshakeAfter(t, first.LastHandshake)
+	b.send(t, fakehub.Gateway, "after")
+	b.receive(t, fakehub.Gateway, fakehub.Reply("after"))
+	if got := b.endpoint(t); got != b.hub.Endpoint.String() {
+		t.Errorf("endpoint %s, want %s", got, b.hub.Endpoint)
+	}
+	if n := b.sentTo(b.hub.Relay); n != 0 {
+		t.Errorf("%d packets to the other address", n)
 	}
 }

@@ -3,8 +3,10 @@ package fakehub
 import (
 	"context"
 	"encoding/binary"
+	"maps"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 
 	"golang.zx2c4.com/wireguard/conn"
@@ -67,35 +69,60 @@ type Traffic struct {
 	// HubResponses counts handshake responses that the Hub sent, dropped
 	// ones included.
 	HubResponses int
-	// HubSentInitiations counts initiations sent by the Hub, which never
-	// starts a handshake on its own.
+	// HubSentInitiations counts initiations sent by the Hub: those of
+	// StartHandshake and any that wireguard-go on the Hub sends by itself
+	// (retransmissions, packets without a usable keypair).
 	HubSentInitiations int
 	// ClientSent and ClientReceived count packets and bytes at the client.
 	ClientSent, ClientReceived           int
 	ClientSentBytes, ClientReceivedBytes uint64
+	// ClientSentTo counts the packets of the client by destination, also
+	// those to an address where nobody is. The map of a value that Traffic
+	// returned does not change any more.
+	ClientSentTo map[netip.AddrPort]int
 }
 
-// network connects the bind of one client with the bind of the Hub.
+// network connects the bind of one client with the bind of the Hub, which
+// is reachable at two addresses.
 type network struct {
 	dropResponses bool
 	client, hub   *memBind
 	traffic       watched[Traffic]
+
+	mu        sync.Mutex
+	hubSource netip.AddrPort // the source of the Hub's packets at the client
 }
 
 func newNetwork(dropResponses bool) *network {
-	n := &network{dropResponses: dropResponses}
-	n.client = &memBind{addr: clientSource, queue: make(chan []byte, queueSize)}
-	n.hub = &memBind{addr: hubEndpoint, queue: make(chan []byte, queueSize)}
+	n := &network{dropResponses: dropResponses, hubSource: hubEndpoint}
+	n.client = &memBind{addrs: []netip.AddrPort{clientSource}, queue: make(chan packet, queueSize)}
+	n.hub = &memBind{addrs: []netip.AddrPort{hubEndpoint, hubRelay}, queue: make(chan packet, queueSize)}
 	n.client.peer, n.hub.peer = n.hub, n.client
+	n.client.source = func() netip.AddrPort { return clientSource }
+	n.hub.source = func() netip.AddrPort {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		return n.hubSource
+	}
 
-	n.client.sending = func(p []byte) bool {
-		n.traffic.update(func(t *Traffic) { t.ClientSent++; t.ClientSentBytes += uint64(len(p)) })
+	n.client.sending = func(p []byte, to netip.AddrPort) bool {
+		n.traffic.update(func(t *Traffic) {
+			t.ClientSent++
+			t.ClientSentBytes += uint64(len(p))
+			// A new map each time: the values that get returned share theirs.
+			sentTo := maps.Clone(t.ClientSentTo)
+			if sentTo == nil {
+				sentTo = map[netip.AddrPort]int{}
+			}
+			sentTo[to]++
+			t.ClientSentTo = sentTo
+		})
 		return true
 	}
 	n.client.received = func(p []byte) {
 		n.traffic.update(func(t *Traffic) { t.ClientReceived++; t.ClientReceivedBytes += uint64(len(p)) })
 	}
-	n.hub.sending = func(p []byte) bool {
+	n.hub.sending = func(p []byte, _ netip.AddrPort) bool {
 		switch messageType(p) {
 		case typeResponse:
 			n.traffic.update(func(t *Traffic) { t.HubResponses++ })
@@ -113,6 +140,13 @@ func newNetwork(dropResponses bool) *network {
 	return n
 }
 
+// sendFrom makes from the source of the Hub's packets from now on.
+func (n *network) sendFrom(from netip.AddrPort) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.hubSource = from
+}
+
 func messageType(p []byte) uint32 {
 	if len(p) < 4 {
 		return 0
@@ -122,14 +156,21 @@ func messageType(p []byte) uint32 {
 
 const queueSize = 1024
 
+// packet is a packet on its way, with the source that its receiver sees.
+type packet struct {
+	data []byte
+	from netip.AddrPort
+}
+
 // memBind is one end of a network. Like UDP it loses packets that nobody
 // receives, and it can be opened again after Close.
 type memBind struct {
-	addr  netip.AddrPort
-	peer  *memBind
-	queue chan []byte // packets on their way to this end
+	addrs  []netip.AddrPort // where this end receives; the first is its own
+	peer   *memBind
+	queue  chan packet           // packets on their way to this end
+	source func() netip.AddrPort // the source of what this end sends now
 
-	sending  func(p []byte) bool // reports whether the packet is delivered
+	sending  func(p []byte, to netip.AddrPort) bool // reports whether the packet is delivered
 	received func(p []byte)
 
 	mu   sync.Mutex
@@ -160,13 +201,13 @@ func (b *memBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 		case <-done:
 			return 0, net.ErrClosed
 		case p := <-b.queue:
-			sizes[0] = copy(packets[0], p)
-			eps[0] = memEndpoint(b.peer.addr)
-			b.received(p)
+			sizes[0] = copy(packets[0], p.data)
+			eps[0] = memEndpoint(p.from)
+			b.received(p.data)
 			return 1, nil
 		}
 	}
-	return []conn.ReceiveFunc{receive}, b.addr.Port(), nil
+	return []conn.ReceiveFunc{receive}, b.addrs[0].Port(), nil
 }
 
 func (b *memBind) Close() error {
@@ -190,12 +231,13 @@ func (b *memBind) Send(bufs [][]byte, ep conn.Endpoint) error {
 	if !ok {
 		return conn.ErrWrongEndpointType
 	}
+	from := b.source()
 	for _, buf := range bufs {
-		if !b.sending(buf) || netip.AddrPort(to) != b.peer.addr {
+		if !b.sending(buf, netip.AddrPort(to)) || !slices.Contains(b.peer.addrs, netip.AddrPort(to)) {
 			continue
 		}
 		select {
-		case b.peer.queue <- append([]byte(nil), buf...):
+		case b.peer.queue <- packet{data: append([]byte(nil), buf...), from: from}:
 		default:
 		}
 	}

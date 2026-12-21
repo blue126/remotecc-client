@@ -27,6 +27,7 @@ var (
 	DeviceAddress = netip.MustParseAddr("198.51.100.20")
 
 	hubEndpoint  = netip.MustParseAddrPort("203.0.113.30:51824")
+	hubRelay     = netip.MustParseAddrPort("203.0.113.31:51824")
 	clientSource = netip.MustParseAddrPort("203.0.113.40:40000")
 )
 
@@ -56,13 +57,20 @@ type Options struct {
 }
 
 // Hub is a WireGuard device with its own network stack on which the services
-// of the fake workspace run. It never starts a handshake.
+// of the fake workspace run. It starts a handshake of its own only on
+// StartHandshake; wireguard-go on it may still send an initiation by itself,
+// to retransmit an unanswered one after RekeyTimeout, or when it has packets
+// for the client and no usable keypair.
 type Hub struct {
 	// Key is the Hub's key.
 	Key Key
 	// Endpoint is where clients reach the Hub.
 	Endpoint netip.AddrPort
+	// Relay is a second address of the Hub, as another route to it, at the
+	// same port. It exists only on the in-memory network.
+	Relay netip.AddrPort
 
+	client  [32]byte
 	network *network // nil with real UDP
 	dev     *device.Device
 	net     *Net
@@ -77,13 +85,14 @@ type Hub struct {
 // test needs its own: a Hub remembers the handshakes of its client.
 func Start(t testing.TB, opts Options) *Hub {
 	t.Helper()
-	h := &Hub{Key: NewKey(t), Endpoint: hubEndpoint, udp: map[netip.Addr]net.PacketConn{}}
+	h := &Hub{Key: NewKey(t), Endpoint: hubEndpoint, client: opts.Client, udp: map[netip.Addr]net.PacketConn{}}
 	h.net = NewNet(t, device.DefaultMTU, Gateway, Other)
 	var bind conn.Bind
 	if opts.UDP {
 		bind = conn.NewDefaultBind()
 	} else {
 		h.network = newNetwork(opts.DropResponses)
+		h.Relay = hubRelay
 		bind = h.network.hub
 	}
 	h.dev = device.NewDevice(h.net, bind, device.NewLogger(device.LogLevelSilent, ""))
@@ -126,6 +135,24 @@ func (h *Hub) listenPort(t testing.TB) uint16 {
 
 // ClientBind returns the client's end of the in-memory network.
 func (h *Hub) ClientBind() conn.Bind { return h.network.client }
+
+// SendFrom makes from the source that the client sees on the Hub's packets
+// from now on, on the in-memory network; it starts as Endpoint. The Hub
+// receives at Endpoint and Relay whatever from is.
+func (h *Hub) SendFrom(from netip.AddrPort) { h.network.sendFrom(from) }
+
+// StartHandshake makes the Hub send one handshake initiation to its client,
+// where it last heard from it, and does not wait for the handshake. Like a
+// route switch of the client, it expires the Hub's keypairs first, which
+// lifts wireguard-go's limit of one initiation per RekeyTimeout.
+func (h *Hub) StartHandshake() error {
+	peer := h.dev.LookupPeer(device.NoisePublicKey(h.client))
+	if peer == nil {
+		return fmt.Errorf("the Hub has no peer %x", h.client)
+	}
+	peer.ExpireCurrentKeypairs()
+	return peer.SendHandshakeInitiation(false)
+}
 
 // Traffic returns what has crossed the in-memory network so far.
 func (h *Hub) Traffic() Traffic { return h.network.traffic.get() }
