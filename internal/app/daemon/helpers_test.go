@@ -129,6 +129,10 @@ type testLink struct {
 	// handshakeErr fails Handshake; handshakes counts its calls.
 	handshakeErr error
 	handshakes   int
+	// responses are the handshake responses so far. onHandshake runs in
+	// Handshake, once it is sent.
+	responses   uint64
+	onHandshake func()
 }
 
 func (l *testLink) shutDown() {
@@ -159,7 +163,7 @@ func (l *testLink) read() (tunnel.Stats, error) {
 	case l.err != nil:
 		return tunnel.Stats{}, l.err
 	}
-	return tunnel.Stats{LastHandshake: l.handshake}, nil
+	return tunnel.Stats{LastHandshake: l.handshake, Responses: l.responses}, nil
 }
 
 func (l *testLink) SetEndpoint(e netip.AddrPort) error {
@@ -179,14 +183,18 @@ func (l *testLink) SetEndpoint(e netip.AddrPort) error {
 	return nil
 }
 
-func (l *testLink) Handshake() error {
+func (l *testLink) Handshake() (uint64, error) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	l.handshakes++
+	baseline, err := l.responses, l.handshakeErr
 	if l.closes > 0 {
-		return tunnel.ErrClosed
+		baseline, err = 0, tunnel.ErrClosed
 	}
-	return l.handshakeErr
+	l.mu.Unlock()
+	if l.onHandshake != nil && err == nil {
+		l.onHandshake()
+	}
+	return baseline, err
 }
 
 // started returns the number of Handshake calls.
@@ -798,8 +806,8 @@ func statusText(tunnel, device, route, handshake string) string {
 		routes = `["` + firstRoute + `","` + otherRoute + `"]`
 	}
 	return fmt.Sprintf(`{"version":"1.2.3","device_id":%s,"auto_check":true,"tunnel":%s,"route":%s,"last_handshake":%s,`+
-		`"employee_state_dir":"`+testStateDir+`","vm_hostname":%s,"tls_certificate_sha256":%s,"desktop_url":%s,"pending_update":null,"routes":%s}`,
-		q(device), q(tunnel), q(route), q(handshake), q(vm), q(leaf), q(desktop), routes)
+		`"employee_state_dir":"`+testStateDir+`","vm_hostname":%s,"tls_certificate_sha256":%s,"desktop_url":%s,"pending_update":null,"routes":%s,"route_active":%s,"accel_join":"none"}`,
+		q(device), q(tunnel), q(route), q(handshake), q(vm), q(leaf), q(desktop), routes, q(route))
 }
 
 // What install writes of the device and of the employee, unless a test

@@ -43,7 +43,7 @@ const (
 type link interface {
 	Stats() (tunnel.Stats, error)
 	SetEndpoint(netip.AddrPort) error
-	Handshake() error
+	Handshake() (baseline uint64, err error)
 	Done() <-chan struct{}
 	Close() error
 }
@@ -118,8 +118,14 @@ type instance struct {
 	endpoints []bundle.Endpoint
 	// gateway and local are the inner addresses of the tunnel.
 	gateway, local netip.Addr
-	// dest changes in route operations alone.
-	dest      destination
+	// route is the selected route, and dest where the packets go: another
+	// route while the tunnel falls back from 加速. Both change in route
+	// operations alone, but for dest.resolved.
+	route string
+	dest  destination
+	// join is how far the tunnel is with 加速; nil when that is not the
+	// selected route, or there is no 普通 to fall back to.
+	join      *join
 	handshake time.Time     // the latest one seen, zero before the first
 	retired   chan struct{} // closed when it is not the current one any more
 	reading   bool          // a poll is running
@@ -128,16 +134,18 @@ type instance struct {
 	refresh   bool          // a refresh of its endpoint is queued
 }
 
-// change is a route operation: a route command, or a refresh of the
-// endpoint of an instance.
+// change is a route operation: a route command, a refresh of the endpoint of
+// an instance, or a step of its join.
 type change struct {
-	// route is the name that the command asks for; empty for a refresh.
+	// route is the name that the command asks for; empty for the others.
 	route string
+	// join is the join of inst to go on with, nil for the others.
+	join *join
 	// inst is the instance to refresh, and why the reason for the log.
 	inst *instance
 	why  string
 
-	done chan struct{} // closed when code is final; nil for a refresh
+	done chan struct{} // closed when code is final; nil without a command
 	code codes.Code    // empty when the daemon stopped first
 }
 
@@ -287,6 +295,7 @@ func (c *controller) retire(reason string) {
 	}
 	c.log.change(msgTunnelDown, reason)
 	close(c.inst.retired)
+	c.leave(c.inst)
 	c.debris = append(c.debris, &leftover{link: c.inst.link, fresh: true})
 	c.inst = nil
 }
@@ -363,6 +372,7 @@ func (c *controller) settle() {
 	case !c.watch.running():
 		c.watch = c.after(watchInterval, c.check)
 	}
+	c.schedule()
 }
 
 // read looks for a handshake of the current instance, for all waiters if
@@ -437,10 +447,20 @@ func (c *controller) pump() {
 	for len(c.changes) > 0 {
 		ch := c.changes[0]
 		c.changes = c.changes[1:]
+		if j := ch.join; j != nil {
+			if ch.inst != c.inst || ch.inst.join != j {
+				continue // void
+			}
+			c.operate(func() {
+				c.advance(ch)
+				c.update(func() { c.busy, j.queued, j.acting = false, false, false })
+			})
+			return
+		}
 		if ch.done == nil {
 			ch.inst.refresh = false
-			if ch.inst != c.inst {
-				continue // not the current one any more
+			if ch.inst != c.inst || ch.inst.join != nil {
+				continue // not the current one any more, or its join looks it up
 			}
 			// The next one counts from here, whatever becomes of this one.
 			ch.inst.dest.resolved = c.deps.Clock.Now()
@@ -488,11 +508,12 @@ func (c *controller) finish(r *round, clean bool) {
 func (c *controller) publish(o outcome) {
 	inst := &instance{
 		link: o.link, device: o.device, endpoints: o.endpoints,
-		gateway: o.gateway, local: o.local, dest: o.dest,
+		gateway: o.gateway, local: o.local, route: o.route, dest: o.target.dest,
 		retired: make(chan struct{}),
 	}
 	c.inst = inst
 	c.log.change(msgTunnelUp, "")
+	c.joinBy(inst, o.target, o.first)
 	if len(c.waiters) > 0 {
 		c.read(true)
 	}

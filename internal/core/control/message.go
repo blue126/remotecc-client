@@ -77,6 +77,23 @@ const (
 	TunnelStateUp TunnelState = "up"
 )
 
+// AccelJoin says how far the daemon is with joining the route 加速. Values
+// may be added.
+type AccelJoin string
+
+// States of joining 加速.
+const (
+	// AccelJoinNone: there is nothing to join: no tunnel, another route is
+	// selected, or the device does not have both 加速 and 普通.
+	AccelJoinNone AccelJoin = "none"
+	// AccelJoinJoining: 加速 was dialled, and neither worked nor failed yet.
+	AccelJoinJoining AccelJoin = "joining"
+	// AccelJoinJoined: a handshake over 加速 completed.
+	AccelJoinJoined AccelJoin = "joined"
+	// AccelJoinFailed: probing failed for 10 minutes. The daemon goes on.
+	AccelJoinFailed AccelJoin = "failed"
+)
+
 // StatusData is the data of a response to CmdStatus. Every key is always
 // present; keys may be added.
 type StatusData struct {
@@ -88,7 +105,8 @@ type StatusData struct {
 	// AutoCheck says whether the daemon looks for updates by itself.
 	AutoCheck bool        `json:"auto_check"`
 	Tunnel    TunnelState `json:"tunnel"`
-	// Route is the name of the route of the tunnel, nil without one.
+	// Route is the name of the selected route of the tunnel, nil without a
+	// tunnel. RouteActive is the one that carries its traffic.
 	Route *string `json:"route"`
 	// LastHandshake is the time of the last handshake of the tunnel as UTC
 	// RFC 3339 with seconds, nil when there is none or it is not known.
@@ -111,6 +129,14 @@ type StatusData struct {
 	// client tells a daemon without this member from a device without
 	// routes by nil.
 	Routes *[]string `json:"routes"`
+	// RouteActive is the name of the route that carries the traffic of the
+	// tunnel, nil without a tunnel. It differs from Route while the daemon
+	// falls back from 加速 to 普通, and stays 普通 while it probes 加速. A
+	// daemon before Story 7.3 does not send it.
+	RouteActive *string `json:"route_active"`
+	// AccelJoin says how far the daemon is with joining 加速; empty from a
+	// daemon before Story 7.3, which does not send it.
+	AccelJoin AccelJoin `json:"accel_join"`
 }
 
 // object decodes line as exactly one JSON object. Keys are kept as they are

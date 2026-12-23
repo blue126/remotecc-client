@@ -27,7 +27,7 @@ The result codes of one category share one exit code; only exit code 0 means suc
 | `OK` | 命令已完成。 | 无需操作。 | 0 |
 | `INSTALLED` | 客户端已安装，连接验证通过。 | 运行 remotecc 进入工作区。 | 0 |
 | `CONNECTION_VERIFIED` | 守护进程、隧道、握手、证书指纹和 ssh 检查全部通过。 | 无需操作，可以运行 remotecc 进入工作区。 | 0 |
-| `ROUTE_CHANGED` | 所选线路已生效（原本就在这条线路上时也返回这个结果码），已有会话不受影响。 | 无需操作。 | 0 |
+| `ROUTE_CHANGED` | 所选线路已保存；选“加速”而它暂时不通时，先走“普通”。已有会话不受影响。 | 无需操作。 | 0 |
 | `INTERNAL_ERROR` | 客户端遇到未预料的内部错误，命令没有完成。 | 重新运行一次；仍然失败时把这个结果码和客户端版本交给管理员。 | 1 |
 | `INVALID_ARGUMENT` | 命令行无法识别：子命令或参数不对。 | 运行 remotecc help 查看用法，改正后重试。 | 2 |
 | `COMMAND_REJECTED` | 守护进程拒绝了这条命令：命令不在允许范围内、参数不合法，或该功能尚不可用。 | 核对命令和参数后重试；线路名必须是当前设备包中的线路。 | 2 |
@@ -85,7 +85,7 @@ The command line shows only English: in a terminal the label, meaning and next s
 | `OK` | Done | The command completed. | Nothing to do. |
 | `INSTALLED` | Installed | remotecc is installed and the connection is verified. | Run remotecc to enter the workspace. |
 | `CONNECTION_VERIFIED` | Connection OK | The daemon, tunnel, handshake, certificate fingerprint and ssh checks all passed. | Nothing to do; run remotecc to enter the workspace. |
-| `ROUTE_CHANGED` | Route changed | The selected route is active (also when it already was); open sessions are not affected. | Nothing to do. |
+| `ROUTE_CHANGED` | Route changed | The selected route is saved; while the accelerated route cannot be reached, the direct route is used first. Open sessions are not affected. | Nothing to do. |
 | `INTERNAL_ERROR` | Internal error | The client hit an unexpected internal error; the command did not complete. | Run it once more; if it still fails, give this result code and the client version to your administrator. |
 | `INVALID_ARGUMENT` | Invalid argument | The command line was not understood: wrong subcommand or arguments. | Run remotecc help for the usage, fix the command and try again. |
 | `COMMAND_REJECTED` | Command rejected | The daemon rejected the command: it is not allowed, its arguments are invalid, or the feature is not available yet. | Check the command and its arguments and try again; a route name must be one of the current device bundle. |

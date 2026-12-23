@@ -253,8 +253,10 @@ type stubEngine struct {
 	// handshakeErr fails Handshake; handshakes records the keys it was
 	// called with.
 	handshakeErr error
-	mu           sync.Mutex
-	handshakes   [][keySize]byte
+	// responses is what the device has counted. Set it before use.
+	responses  uint64
+	mu         sync.Mutex
+	handshakes [][keySize]byte
 
 	gone chan struct{}
 	once sync.Once
@@ -272,13 +274,15 @@ func (e *stubEngine) IpcSet(text string) error {
 	return e.setErr
 }
 
-func (e *stubEngine) Handshake(hub [keySize]byte) error {
+func (e *stubEngine) Handshake(hub [keySize]byte) (uint64, error) {
 	e.log.add("Handshake")
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.handshakes = append(e.handshakes, hub)
-	return e.handshakeErr
+	return e.responses, e.handshakeErr
 }
+
+func (e *stubEngine) Responses() uint64 { return e.responses }
 
 func (e *stubEngine) started() [][keySize]byte {
 	e.mu.Lock()

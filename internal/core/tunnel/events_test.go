@@ -87,6 +87,9 @@ func TestEventsAreInTheLibrary(t *testing.T) {
 			t.Errorf("no call for %s", e)
 		}
 	}
+	if !found[responseReceived] {
+		t.Errorf("no %s(%q) in the library", responseReceived.level, responseReceived.format)
+	}
 	// The check itself: a literal that the library has at another level, and
 	// one that only looks like a call of the logger.
 	for _, c := range []call{
@@ -123,7 +126,8 @@ func TestLogger(t *testing.T) {
 		t.Errorf("%d rows, want %d", len(events), len(rows))
 	}
 	var got []Event
-	l := newLogger(func(e Event) { got = append(got, e) })
+	responses := 0
+	l := newLogger(func(e Event) { got = append(got, e) }, func() { responses++ })
 	for _, c := range rows {
 		got = nil
 		printf, other := l.Errorf, l.Verbosef
@@ -152,9 +156,26 @@ func TestLogger(t *testing.T) {
 			t.Errorf("Errorf(%q): %q", format, got)
 		}
 	}
-	silent := newLogger(nil)
+	// A handshake response is counted, and no event, at its own level alone.
+	if responses != 0 {
+		t.Errorf("%d responses", responses)
+	}
+	got = nil
+	l.Verbosef(responseReceived.format, "argument")
+	if responses != 1 || len(got) != 0 {
+		t.Errorf("%d responses, events %q", responses, got)
+	}
+	l.Errorf(responseReceived.format, "argument")
+	if responses != 1 {
+		t.Errorf("%d responses", responses)
+	}
+	silent := newLogger(nil, func() { responses++ })
 	silent.Errorf("%v", "argument")
 	silent.Verbosef("%v", "argument")
+	silent.Verbosef(responseReceived.format, "argument")
+	if responses != 2 {
+		t.Errorf("%d responses", responses)
+	}
 }
 
 // eventLog collects events.

@@ -32,6 +32,12 @@ func runStatus(deps Deps, args []string) Result {
 	fields := statusFields(deps.Version, s)
 	fields["tunnel"] = s.Tunnel
 	fields["route"] = s.Route
+	// Both are null with a daemon that does not report them.
+	fields["route_active"] = s.RouteActive
+	fields["accel_join"] = nil
+	if s.AccelJoin != "" {
+		fields["accel_join"] = s.AccelJoin
+	}
 	fields["last_handshake"] = s.LastHandshake
 	fields["auto_check"] = s.AutoCheck
 	return Result{Code: codes.OK, Fields: fields, Plain: true, Lines: statusLines(deps.Version, s)}

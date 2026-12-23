@@ -87,7 +87,7 @@ func Constraints() ConstraintTable {
 			{Object: status, Field: "tunnel",
 				Description: "Tunnel state: down (disconnected as requested), connecting (a tunnel is wanted but not yet up), up (the tunnel exists, which does not imply a handshake). More values may be added."},
 			{Object: status, Field: "route",
-				Description: "Name of the route the tunnel uses; null without a tunnel."},
+				Description: "Name of the selected route; null without a tunnel. The route that carries the traffic is route_active."},
 			{Object: status, Field: "last_handshake",
 				Description: "Time of the tunnel's latest handshake, UTC RFC 3339, to the second; null when there is none or it is unknown."},
 			{Object: status, Field: "employee_state_dir",
@@ -102,6 +102,10 @@ func Constraints() ConstraintTable {
 				Description: "Version (SemVer) of an update that waits to be installed; null when there is none."},
 			{Object: status, Field: "routes", MaxItems: &maxRoutes,
 				Description: "Names of the routes of the device named by device_id, in the order of the device bundle (the first is the default); null when device_id is null. A client switches routes with route and one of these names."},
+			{Object: status, Field: "route_active",
+				Description: "Name of the route that carries the traffic of the tunnel; null without a tunnel. It differs from route while the daemon falls back from 加速 to 普通, and stays 普通 while it probes 加速. Absent from a daemon before Story 7.3."},
+			{Object: status, Field: "accel_join",
+				Description: "State of joining the route 加速: joining (dialled, neither joined nor failed yet), joined (a handshake over 加速 completed), failed (probing failed for 10 minutes; the daemon stays on 普通 and goes on probing), none (another route is selected, there is no tunnel, or the device does not have both routes). Absent from a daemon before Story 7.3. More values may be added."},
 
 			{Object: "RouteArgs", Field: "name", Pattern: routeNamePattern, MaxLength: bundle.MaxEndpointNameRunes,
 				Description: "Route name: 1 to 32 code points, no white space or control characters (white space other than the space is checked separately by the daemon); looked up among the current device's routes by equality only."},
@@ -145,6 +149,8 @@ func Examples() []json.RawMessage {
 		TLSCertificateSHA256: &leaf,
 		DesktopURL:           &desktop,
 		Routes:               &routes,
+		RouteActive:          &route,
+		AccelJoin:            AccelJoinNone,
 	}})
 	if !ok {
 		panic("control: the status example does not encode")

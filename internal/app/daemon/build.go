@@ -22,7 +22,11 @@ type outcome struct {
 	// inner addresses of the tunnel.
 	endpoints      []bundle.Endpoint
 	gateway, local netip.Addr
-	dest           destination
+	// route is the selected route, target what was dialled, and first the
+	// handshake that the device started by itself.
+	route  string
+	target target
+	first  *dial
 
 	fault fault
 	// left names an interface that still has to be reset, if not nil.
@@ -44,9 +48,8 @@ var unwanted = fault{code: codes.TunnelDown}
 // plan is what a tunnel is made from, as far as the files give it.
 type plan struct {
 	cfg       tunnel.Config // without Endpoint and Bind
-	host      string
 	device    deviceInfo
-	route     string
+	route     bundle.Endpoint
 	endpoints []bundle.Endpoint
 }
 
@@ -96,15 +99,11 @@ func (c *controller) build(g *generation) outcome {
 	if bad.code != "" {
 		return outcome{fault: bad}
 	}
-	addr, bad := c.address(g.ctx, p.host, p.cfg.Gateway, p.cfg.DeviceAddress)
+	t, bad := c.aimAt(g.ctx, p.endpoints, p.route, destination{}, p.cfg.Gateway, p.cfg.DeviceAddress)
 	if bad.code != "" {
 		return outcome{fault: bad}
 	}
-	dest := destination{route: p.route, host: p.host, endpoint: netip.AddrPortFrom(addr, bundle.WireGuardPort)}
-	if !literal(p.host) {
-		dest.resolved = c.deps.Clock.Now()
-	}
-	p.cfg.Endpoint = dest.endpoint
+	p.cfg.Endpoint = t.dest.endpoint
 	if g.ctx.Err() != nil {
 		return outcome{fault: unwanted}
 	}
@@ -116,6 +115,7 @@ func (c *controller) build(g *generation) outcome {
 	if c.deps.Bind != nil {
 		p.cfg.Bind = c.deps.Bind()
 	}
+	from := c.deps.Clock.Now()
 	l, err := c.upFunc(p.cfg, dev, c.deps.NetConfig, c.deps.Clock) // takes over dev and the bind
 	if err != nil {
 		stage, left := splitUp(err)
@@ -125,9 +125,12 @@ func (c *controller) build(g *generation) outcome {
 		}
 		return outcome{fault: fault{code, upReason(stage), causeOf(stage)}, left: left}
 	}
+	// It started somewhere in upFunc, from no response. The time for it runs
+	// from here: to configure the interface may have taken long.
+	first := &dial{from: from, at: c.deps.Clock.Now(), sent: true}
 	return outcome{
 		link: l, device: p.device, endpoints: p.endpoints,
-		gateway: p.cfg.Gateway, local: p.cfg.DeviceAddress, dest: dest,
+		gateway: p.cfg.Gateway, local: p.cfg.DeviceAddress, route: p.route.Name, target: t, first: first,
 	}
 }
 
@@ -176,7 +179,6 @@ func (c *controller) plan() (plan, fault) {
 	if errHub != nil || len(hub) != 32 || errLocal != nil || errGateway != nil {
 		return refuse(reasonDevice, nil)
 	}
-	e := endpoint(dev, st.Route)
 	return plan{
 		cfg: tunnel.Config{
 			WGKeyFile:     secret,
@@ -185,9 +187,8 @@ func (c *controller) plan() (plan, fault) {
 			DeviceAddress: local.Addr(),
 			MTU:           dev.MTU,
 		},
-		host:      e.Host,
 		device:    infoOf(dev),
-		route:     e.Name,
+		route:     endpoint(dev, st.Route),
 		endpoints: dev.Endpoints,
 	}, fault{}
 }
@@ -211,9 +212,9 @@ func find(list []bundle.Endpoint, route string) (bundle.Endpoint, bool) {
 }
 
 // address returns the address of the Hub at host, for a tunnel to gateway
-// from local. An address host is not looked up. The fault has no code when
-// there is none.
-func (c *controller) address(ctx context.Context, host string, gateway, local netip.Addr) (netip.Addr, fault) {
+// from local. An address host is not looked up; a lookup may take as long as
+// limit. The fault has no code when there is none.
+func (c *controller) address(ctx context.Context, host string, gateway, local netip.Addr, limit time.Duration) (netip.Addr, fault) {
 	inner := func(a netip.Addr) bool { return a == gateway || a == local }
 	if literal(host) {
 		a := netip.MustParseAddr(host)
@@ -222,7 +223,7 @@ func (c *controller) address(ctx context.Context, host string, gateway, local ne
 		}
 		return a, fault{}
 	}
-	list, bad := c.resolve(ctx, host)
+	list, bad := c.resolve(ctx, host, limit)
 	if bad.code != "" {
 		return netip.Addr{}, bad
 	}
@@ -234,12 +235,12 @@ func (c *controller) address(ctx context.Context, host string, gateway, local ne
 	return netip.Addr{}, fault{code: codes.TunnelDown, reason: reasonNoAddress}
 }
 
-// resolve resolves host, until ctx is done or the time is up. A result that
+// resolve resolves host, until ctx is done or limit is over. A result that
 // comes later does not count.
-func (c *controller) resolve(ctx context.Context, host string) ([]netip.Addr, fault) {
+func (c *controller) resolve(ctx context.Context, host string, limit time.Duration) ([]netip.Addr, fault) {
 	limited, cancel := context.WithCancel(ctx)
 	defer cancel()
-	timer := c.deps.Clock.NewTimer(resolveTimeout)
+	timer := c.deps.Clock.NewTimer(limit)
 	c.tasks.Go(func() {
 		select {
 		case <-timer.C():

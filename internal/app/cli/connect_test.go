@@ -111,8 +111,8 @@ func TestStatusOutput(t *testing.T) {
 	c := newConnectDeps(fixtureStatus())
 	stdout, stderr, exit := runCLI(Commands(), c.deps(), "status")
 	assertContract(t, schema, stdout, stderr, exit, codes.OK)
-	const want = `{"schema_version":1,"code":"OK","auto_check":true,"daemon_version":"1.2.3","desktop_url":"https://192.0.2.10:8443/",` +
-		`"device_id":"demo","last_handshake":"2026-12-07T07:59:30Z","route":"主线路","tunnel":"up","version":"1.2.3-fixture","vm_hostname":"oci-hub-vm1"}` + "\n"
+	const want = `{"schema_version":1,"code":"OK","accel_join":null,"auto_check":true,"daemon_version":"1.2.3","desktop_url":"https://192.0.2.10:8443/",` +
+		`"device_id":"demo","last_handshake":"2026-12-07T07:59:30Z","route":"主线路","route_active":null,"tunnel":"up","version":"1.2.3-fixture","vm_hostname":"oci-hub-vm1"}` + "\n"
 	if stdout != want {
 		t.Errorf("stdout %s\nwant   %s", stdout, want)
 	}
@@ -125,13 +125,39 @@ func TestStatusOutput(t *testing.T) {
 	}
 }
 
+// TestStatusRoutes has the selected route and the one in use: both show
+// when they differ, in the JSON line always.
+func TestStatusRoutes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		route, active *string
+		join          control.AccelJoin
+		human, json   string
+	}{
+		"falling back": {ptr("加速"), ptr("普通"), control.AccelJoinJoining, "Route: 加速 (active: 普通)", `"route":"加速","route_active":"普通"`},
+		"failed":       {ptr("加速"), ptr("普通"), control.AccelJoinFailed, "Route: 加速 (active: 普通)", `"route":"加速","route_active":"普通"`},
+		"joined":       {ptr("加速"), ptr("加速"), control.AccelJoinJoined, "Route: 加速", `"route":"加速","route_active":"加速"`},
+		"no tunnel":    {nil, nil, control.AccelJoinNone, "Route: none", `"route":null,"route_active":null`},
+	} {
+		s := fixtureStatus()
+		s.Route, s.RouteActive, s.AccelJoin = tc.route, tc.active, tc.join
+		stdout, _, _ := runCLI(Commands(), newConnectDeps(s).deps(), "status")
+		if !strings.Contains(stdout, tc.json) || !strings.Contains(stdout, `"accel_join":"`+string(tc.join)+`"`) {
+			t.Errorf("%s: %s", name, stdout)
+		}
+		stdout, _, _ = runCLI(Commands(), terminal(newConnectDeps(s).deps()), "status")
+		if !strings.Contains(stdout, "\n"+tc.human+"\n") {
+			t.Errorf("%s: %s", name, stdout)
+		}
+	}
+}
+
 func TestStatusWithoutDevice(t *testing.T) {
 	s := fixtureStatus()
 	s.DeviceID, s.VMHostname, s.TLSCertificateSHA256, s.DesktopURL = nil, nil, nil, nil
 	s.Tunnel, s.Route, s.LastHandshake = control.TunnelStateConnecting, nil, nil
 	stdout, _, exit := runCLI(Commands(), newConnectDeps(s).deps(), "status")
-	const want = `{"schema_version":1,"code":"OK","auto_check":true,"daemon_version":"1.2.3","desktop_url":null,` +
-		`"device_id":null,"last_handshake":null,"route":null,"tunnel":"connecting","version":"1.2.3-fixture","vm_hostname":null}` + "\n"
+	const want = `{"schema_version":1,"code":"OK","accel_join":null,"auto_check":true,"daemon_version":"1.2.3","desktop_url":null,` +
+		`"device_id":null,"last_handshake":null,"route":null,"route_active":null,"tunnel":"connecting","version":"1.2.3-fixture","vm_hostname":null}` + "\n"
 	if stdout != want || exit != 0 {
 		t.Errorf("stdout %s, exit %d", stdout, exit)
 	}

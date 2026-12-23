@@ -90,11 +90,12 @@ type network struct {
 	traffic       watched[Traffic]
 
 	mu        sync.Mutex
-	hubSource netip.AddrPort // the source of the Hub's packets at the client
+	hubSource netip.AddrPort          // the source of the Hub's packets at the client
+	blocked   map[netip.AddrPort]bool // the addresses of the Hub that lose what the client sends
 }
 
 func newNetwork(dropResponses bool) *network {
-	n := &network{dropResponses: dropResponses, hubSource: hubEndpoint}
+	n := &network{dropResponses: dropResponses, hubSource: hubEndpoint, blocked: map[netip.AddrPort]bool{}}
 	n.client = &memBind{addrs: []netip.AddrPort{clientSource}, queue: make(chan packet, queueSize)}
 	n.hub = &memBind{addrs: []netip.AddrPort{hubEndpoint, hubRelay}, queue: make(chan packet, queueSize)}
 	n.client.peer, n.hub.peer = n.hub, n.client
@@ -117,7 +118,9 @@ func newNetwork(dropResponses bool) *network {
 			sentTo[to]++
 			t.ClientSentTo = sentTo
 		})
-		return true
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		return !n.blocked[to]
 	}
 	n.client.received = func(p []byte) {
 		n.traffic.update(func(t *Traffic) { t.ClientReceived++; t.ClientReceivedBytes += uint64(len(p)) })
@@ -145,6 +148,13 @@ func (n *network) sendFrom(from netip.AddrPort) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.hubSource = from
+}
+
+// block sets whether what the client sends to the address at is lost.
+func (n *network) block(at netip.AddrPort, lost bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.blocked[at] = lost
 }
 
 func messageType(p []byte) uint32 {

@@ -39,6 +39,9 @@ func (c *controller) apply(ch *change, inst *instance, g *generation) codes.Code
 // endpoint has changed, it starts a handshake there, so that a route that
 // works shows a new handshake soon; if that fails, the route has changed
 // all the same.
+//
+// While 加速 has no address, the switch to it goes to 普通 instead, if there
+// is one, and the join of the instance goes on from there.
 func (c *controller) switchRoute(inst *instance, g *generation, route string) codes.Code {
 	e, ok := find(inst.endpoints, route)
 	if !ok {
@@ -48,17 +51,31 @@ func (c *controller) switchRoute(inst *instance, g *generation, route string) co
 		c.log.failed(slog.LevelWarn, msgRouteFailed, reason, cs)
 		return codes.RouteApplyFailed
 	}
-	addr, bad := c.address(g.ctx, e.Host, inst.gateway, inst.local)
+	var (
+		known destination // of 普通, if there is an address
+		old   *join
+	)
+	c.update(func() {
+		known, old = inst.dest, inst.join
+		if old != nil && old.direct.endpoint.IsValid() {
+			known = old.direct.destination
+		}
+	})
+	var (
+		t   target
+		bad fault
+	)
+	if old != nil && e.Name == bundle.RouteDirect && known.route == e.Name {
+		t.dest = known // the way out of a join does not wait for a lookup
+	} else {
+		t, bad = c.aimAt(g.ctx, inst.endpoints, e, known, inst.gateway, inst.local)
+	}
 	switch {
 	case bad.code == "":
 	case bad.reason == "": // down, or the end of the daemon
 		return codes.RouteApplyFailed
 	default:
 		return refuse(bad.reason, bad.cause)
-	}
-	dest := destination{route: e.Name, host: e.Host, endpoint: netip.AddrPortFrom(addr, bundle.WireGuardPort)}
-	if !literal(e.Host) {
-		dest.resolved = c.deps.Clock.Now()
 	}
 	st, err := c.store.State() // for the value to put back
 	if err != nil {
@@ -67,16 +84,27 @@ func (c *controller) switchRoute(inst *instance, g *generation, route string) co
 	if err := c.store.SetRoute(e.Name); err != nil {
 		return refuse(reasonPersist, causeOf(err))
 	}
-	if err := inst.link.SetEndpoint(dest.endpoint); err != nil {
+	if old != nil {
+		// What it reads from here on is not of its dial.
+		c.update(func() { old.acting = true })
+		defer c.update(func() { old.acting = false })
+	}
+	if err := inst.link.SetEndpoint(t.dest.endpoint); err != nil {
 		c.log.failed(slog.LevelWarn, msgRouteFailed, reasonApply, causeOf(err))
 		if err := c.store.SetRoute(st.Route); err != nil {
 			c.log.failed(slog.LevelError, msgRouteRestoreFailed, "", causeOf(err))
 		}
 		return codes.RouteApplyFailed
 	}
-	c.update(func() { inst.dest = dest })
+	d, err := c.handshake(inst.link)
 	c.log.change(msgRouteChanged, "")
-	if err := inst.link.Handshake(); err != nil {
+	c.update(func() {
+		inst.route, inst.dest = e.Name, t.dest
+		if inst == c.inst {
+			c.joinBy(inst, t, d)
+		}
+	})
+	if err != nil {
 		reason := reasonSend
 		if errors.Is(err, tunnel.ErrClosed) {
 			reason = reasonClosed
@@ -115,7 +143,7 @@ func (c *controller) selectRoute(route string) codes.Code {
 // endpoint if its address has changed. why is the reason for the log.
 func (c *controller) refresh(inst *instance, g *generation, why string) {
 	dest := inst.dest
-	addr, bad := c.address(g.ctx, dest.host, inst.gateway, inst.local)
+	addr, bad := c.address(g.ctx, dest.host, inst.gateway, inst.local, resolveTimeout)
 	if bad.code != "" {
 		if bad.reason != "" {
 			c.log.failed(slog.LevelWarn, msgRefreshFailed, bad.reason, bad.cause)
@@ -144,6 +172,10 @@ func (c *controller) check() {
 	if inst == nil || inst.checking || inst.refresh || !c.stale(inst) {
 		return
 	}
+	if j := inst.join; j != nil {
+		c.lookUp(inst, j.inUse(inst), reasonStale) // it reads the handshake itself
+		return
+	}
 	inst.checking = true
 	c.tasks.Go(func() {
 		s, err := inst.link.Stats()
@@ -170,7 +202,7 @@ func (c *controller) stale(inst *instance) bool {
 // queueRefresh queues a refresh of the endpoint of inst, unless one is
 // queued already, or its host is an address.
 func (c *controller) queueRefresh(inst *instance, why string) {
-	if inst.refresh || literal(inst.dest.host) {
+	if inst.join != nil || inst.refresh || literal(inst.dest.host) {
 		return
 	}
 	inst.refresh = true
@@ -180,7 +212,12 @@ func (c *controller) queueRefresh(inst *instance, why string) {
 // noticed handles an event of the network. Only a wake does something
 // here: the host of the route is looked up now.
 func (c *controller) noticed(e port.NetEvent) {
-	if inst := c.inst; inst != nil && e.Kind == port.Wake {
+	inst := c.inst
+	switch {
+	case inst == nil || e.Kind != port.Wake:
+	case inst.join != nil:
+		c.woken(inst)
+	default:
 		c.queueRefresh(inst, reasonWake)
 	}
 }

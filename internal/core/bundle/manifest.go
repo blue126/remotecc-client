@@ -48,6 +48,16 @@ const (
 	MaxEndpoints = 8
 )
 
+// Names of the two routes between which the client falls back by itself, as
+// wsctl signs them (ROUTE_ACCELERATED and ROUTE_DIRECT). A device bundle may
+// have others, or only one of these.
+const (
+	// RouteAccelerated reaches the Hub only from a registered network.
+	RouteAccelerated = "加速"
+	// RouteDirect reaches it from any network.
+	RouteDirect = "普通"
+)
+
 // Prefixes of derived identifiers.
 const (
 	tunnelPrefix   = "wh-"

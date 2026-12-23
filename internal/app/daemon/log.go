@@ -45,6 +45,12 @@ const (
 	msgEndpointChanged      = "endpoint_changed"
 	msgRefreshFailed        = "endpoint_refresh_failed"
 	msgNetEvents            = "net_events_failed"
+	// Of joining 加速: the tunnel falls back to 普通, 加速 answers, probing it
+	// has failed for joinLimit, and an endpoint could not be changed.
+	msgRouteFallback       = "route_fallback"
+	msgRouteJoined         = "route_joined"
+	msgRouteJoinFailed     = "route_join_failed"
+	msgRouteEndpointFailed = "route_endpoint_failed"
 	// Of the automatic update check.
 	msgAutoCheckChanged = "auto_check_changed"
 	msgAutoCheckFailed  = "auto_check_change_failed"
@@ -92,6 +98,10 @@ const (
 	// that can happen to it.
 	reasonStale = "stale_handshake"
 	reasonWake  = "wake"
+	reasonProbe = "probe"
+	// Of msgRouteFallback, along with reasonResolve, reasonNoAddress and
+	// reasonInside.
+	reasonNoHandshake = "no_handshake"
 	// Of msgAutoCheckChanged. msgAutoCheckFailed has those of fileReason.
 	reasonOn  = "on"
 	reasonOff = "off"
@@ -314,6 +324,16 @@ func (l *logger) info(msg, reason string) { l.log(slog.LevelInfo, msg, reason) }
 
 // failed writes a line about a failure.
 func (l *logger) failed(level slog.Level, msg, reason string, c cause) {
+	l.log(level, msg, reason, causeAttrs(c)...)
+}
+
+// unlimited does so without a limit, for a change of the route in use that
+// the log has to show each time.
+func (l *logger) unlimited(level slog.Level, msg, reason string, c cause) {
+	l.write(level, msg, reason, false, causeAttrs(c))
+}
+
+func causeAttrs(c cause) []slog.Attr {
 	var attrs []slog.Attr
 	if c.name != "" {
 		attrs = append(attrs, slog.String("cause", c.name))
@@ -321,7 +341,7 @@ func (l *logger) failed(level slog.Level, msg, reason string, c cause) {
 	if c.numbered {
 		attrs = append(attrs, slog.Uint64("errno", uint64(c.errno)))
 	}
-	l.log(level, msg, reason, attrs...)
+	return attrs
 }
 
 // cleanup writes the line about a failed cleanup.

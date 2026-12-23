@@ -221,7 +221,8 @@ func TestHandshakeAfterSetEndpoint(t *testing.T) {
 	if err := b.tn.SetEndpoint(b.hub.Endpoint); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.tn.Handshake(); err != nil {
+	baseline, err := b.tn.Handshake()
+	if err != nil {
 		t.Fatal(err)
 	}
 	if since := time.Since(first.LastHandshake); since >= device.RekeyTimeout {
@@ -231,6 +232,10 @@ func TestHandshakeAfterSetEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.handshakeAfter(t, first.LastHandshake)
+	// The baseline is that of the first handshake, and the second counts.
+	if s, err := b.tn.Stats(); err != nil || first.Responses != 1 || baseline != 1 || s.Responses != 2 {
+		t.Errorf("responses %d, baseline %d, then %+v, %v", first.Responses, baseline, s, err)
+	}
 	b.send(t, fakehub.Gateway, "after")
 	b.receive(t, fakehub.Gateway, fakehub.Reply("after"))
 	if n := b.hub.Traffic().HubInitiations; n != before+1 {
@@ -298,7 +303,7 @@ func TestSwitchIgnoresOldPath(t *testing.T) {
 	}
 	// Every packet from here on reads the new address.
 	old := b.sentTo(b.hub.Endpoint)
-	if err := b.tn.Handshake(); err != nil {
+	if _, err := b.tn.Handshake(); err != nil {
 		t.Fatal(err)
 	}
 	b.handshakeAfter(t, first.LastHandshake)
@@ -317,7 +322,8 @@ func TestSwitchIgnoresOldPath(t *testing.T) {
 
 // TestHubStartsHandshake has the Hub start a handshake from its other
 // address: the client answers at the address it was given, the handshake
-// completes, and nothing goes to the other address.
+// completes, which is no response to one of the client, and nothing goes to
+// the other address.
 func TestHubStartsHandshake(t *testing.T) {
 	b := newBoundary(t)
 	first, err := b.tn.Stats()
@@ -333,6 +339,9 @@ func TestHubStartsHandshake(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.handshakeAfter(t, first.LastHandshake)
+	if s, err := b.tn.Stats(); err != nil || s.Responses != first.Responses {
+		t.Errorf("%d responses, %d before, %v", s.Responses, first.Responses, err)
+	}
 	b.send(t, fakehub.Gateway, "after")
 	b.receive(t, fakehub.Gateway, fakehub.Reply("after"))
 	if got := b.endpoint(t); got != b.hub.Endpoint.String() {

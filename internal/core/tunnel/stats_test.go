@@ -23,12 +23,12 @@ func TestReadStats(t *testing.T) {
 		text string
 		want *Stats // nil for ErrStats
 	}{
-		"plain":                {ok, &Stats{at, 1234567890123, 7}},
-		"no handshake":         {edit("sec=1700000000\nlast_handshake_time_nsec=5", "sec=0\nlast_handshake_time_nsec=0"), &Stats{time.Time{}, 1234567890123, 7}},
-		"only nanoseconds":     {edit("sec=1700000000", "sec=0"), &Stats{time.Unix(0, 5), 1234567890123, 7}},
-		"no traffic":           {edit("tx_bytes=7\nrx_bytes=1234567890123", "tx_bytes=0\nrx_bytes=0"), &Stats{at, 0, 0}},
-		"largest counters":     {edit("tx_bytes=7", "tx_bytes=18446744073709551615"), &Stats{at, 1234567890123, math.MaxUint64}},
-		"largest seconds":      {edit("1700000000", fmt.Sprint(max)), &Stats{time.Unix(int64(max), 5), 1234567890123, 7}},
+		"plain":                {ok, &Stats{at, 1234567890123, 7, 0}},
+		"no handshake":         {edit("sec=1700000000\nlast_handshake_time_nsec=5", "sec=0\nlast_handshake_time_nsec=0"), &Stats{time.Time{}, 1234567890123, 7, 0}},
+		"only nanoseconds":     {edit("sec=1700000000", "sec=0"), &Stats{time.Unix(0, 5), 1234567890123, 7, 0}},
+		"no traffic":           {edit("tx_bytes=7\nrx_bytes=1234567890123", "tx_bytes=0\nrx_bytes=0"), &Stats{at, 0, 0, 0}},
+		"largest counters":     {edit("tx_bytes=7", "tx_bytes=18446744073709551615"), &Stats{at, 1234567890123, math.MaxUint64, 0}},
+		"largest seconds":      {edit("1700000000", fmt.Sprint(max)), &Stats{time.Unix(int64(max), 5), 1234567890123, 7, 0}},
 		"seconds too large":    {edit("1700000000", fmt.Sprint(max+1)), nil},
 		"nanoseconds too many": {edit("nsec=5", "nsec=1000000000"), nil},
 		"negative seconds":     {edit("sec=1700000000", "sec=-1"), nil},

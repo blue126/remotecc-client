@@ -29,7 +29,9 @@ From the result code registry in `internal/core/codes`:
   adds the technical detail. The envelope is fixed; a
   subcommand adds its own non-secret fields after it. `status` adds the
   daemon's `daemon_version`, `device_id`, `tunnel`, `route`,
-  `last_handshake`, `auto_check`, `vm_hostname` and `desktop_url`; `verify`
+  `route_active` and `accel_join` (both null with a daemon that does not
+  report them), `last_handshake`, `auto_check`, `vm_hostname` and
+  `desktop_url`; `verify`
   adds `checks`, the state (`ok`, `failed`, `skipped`) of each check in the
   order daemon, tunnel, handshake, tls_pin, ssh, workspace, and the device
   fields it got from the daemon. Both add `version`, the CLI's own.
@@ -54,7 +56,12 @@ From the message types, the command table and the constraint table in
   `pending_update`, the version of an update that waits to be installed
   (null until the daemon checks for updates), and since Story 2.5 `routes`,
   the route names of the device in bundle order, from which the TUI lets
-  the employee pick one for `route` (null when `device_id` is).
+  the employee pick one for `route` (null when `device_id` is). Since Story
+  7.3 it carries `route_active`, the route that carries the traffic, which
+  differs from the selected `route` while the daemon falls back from 加速 to
+  普通 (null without a tunnel), and `accel_join`, how far joining 加速 is:
+  `none`, `joining`, `joined` or `failed`. A client that finds no
+  `accel_join` talks to an older daemon, which never falls back.
 
 From the state file types and their constraint tables in
 `internal/core/state`:

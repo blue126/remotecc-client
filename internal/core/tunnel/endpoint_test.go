@@ -112,8 +112,12 @@ func TestSetEndpointAfterClose(t *testing.T) {
 
 func TestHandshake(t *testing.T) {
 	r := newEndpointRig(t)
-	if err := r.tn.Handshake(); err != nil {
-		t.Fatal(err)
+	r.eng.responses = 3
+	if n, err := r.tn.Handshake(); err != nil || n != 3 {
+		t.Fatalf("baseline %d, %v", n, err)
+	}
+	if s, err := r.tn.Stats(); err != nil || s.Responses != 3 {
+		t.Errorf("%+v, %v", s, err)
 	}
 	if got := r.eng.started(); len(got) != 1 || got[0] != r.cfg.HubPublicKey {
 		t.Errorf("handshakes with %x", got)
@@ -128,7 +132,11 @@ func TestHandshake(t *testing.T) {
 func TestHandshakeFails(t *testing.T) {
 	r := newEndpointRig(t)
 	r.eng.handshakeErr = errors.Join(errors.New("public_key="+hex.EncodeToString(r.cfg.HubPublicKey[:])), syscall.EACCES)
-	err := r.tn.Handshake()
+	r.eng.responses = 3
+	n, err := r.tn.Handshake()
+	if n != 3 {
+		t.Errorf("baseline %d", n) // WireGuard tries again by itself
+	}
 	if err != ErrHandshake || errors.Is(err, syscall.EACCES) || strings.Contains(fakehub.Rendered(err), "public_key") {
 		t.Errorf("Handshake: %v", err)
 	}
@@ -139,7 +147,7 @@ func TestHandshakeAfterClose(t *testing.T) {
 	if err := closeTunnel(t, r.tn); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.tn.Handshake(); err != ErrClosed {
+	if _, err := r.tn.Handshake(); err != ErrClosed {
 		t.Errorf("Handshake: %v", err)
 	}
 	if got := r.eng.started(); len(got) != 0 {

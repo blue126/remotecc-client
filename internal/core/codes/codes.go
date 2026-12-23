@@ -78,7 +78,8 @@ const (
 	Installed Code = "INSTALLED"
 	// ConnectionVerified means every verify check passed.
 	ConnectionVerified Code = "CONNECTION_VERIFIED"
-	// RouteChanged means the selected route is now active.
+	// RouteChanged means the selected route is recorded. The tunnel uses it,
+	// or, while 加速 cannot be reached, 普通 for the time being.
 	RouteChanged Code = "ROUTE_CHANGED"
 
 	// InternalError is the fallback for unmapped internal errors, panics
@@ -257,7 +258,7 @@ var registry = []Entry{
 	{OK, "成功", "命令已完成。", "无需操作。", ExitSuccess, Text{"Done", "The command completed.", "Nothing to do."}},
 	{Installed, "已安装", "客户端已安装，连接验证通过。", "运行 remotecc 进入工作区。", ExitSuccess, Text{"Installed", "remotecc is installed and the connection is verified.", "Run remotecc to enter the workspace."}},
 	{ConnectionVerified, "连接正常", "守护进程、隧道、握手、证书指纹和 ssh 检查全部通过。", "无需操作，可以运行 remotecc 进入工作区。", ExitSuccess, Text{"Connection OK", "The daemon, tunnel, handshake, certificate fingerprint and ssh checks all passed.", "Nothing to do; run remotecc to enter the workspace."}},
-	{RouteChanged, "线路已切换", "所选线路已生效（原本就在这条线路上时也返回这个结果码），已有会话不受影响。", "无需操作。", ExitSuccess, Text{"Route changed", "The selected route is active (also when it already was); open sessions are not affected.", "Nothing to do."}},
+	{RouteChanged, "线路已切换", "所选线路已保存；选“加速”而它暂时不通时，先走“普通”。已有会话不受影响。", "无需操作。", ExitSuccess, Text{"Route changed", "The selected route is saved; while the accelerated route cannot be reached, the direct route is used first. Open sessions are not affected.", "Nothing to do."}},
 
 	{InternalError, "内部错误", "客户端遇到未预料的内部错误，命令没有完成。", "重新运行一次；仍然失败时把这个结果码和客户端版本交给管理员。", ExitInternal, Text{"Internal error", "The client hit an unexpected internal error; the command did not complete.", "Run it once more; if it still fails, give this result code and the client version to your administrator."}},
 

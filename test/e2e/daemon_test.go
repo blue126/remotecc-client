@@ -575,6 +575,126 @@ func TestDaemonSwitchesRoute(t *testing.T) {
 	}
 }
 
+// TestDaemonFallsBack has 加速 selected while its entry loses every packet:
+// the tunnel, made once, carries data over 普通. A TCP session goes on
+// through several probes of 加速 that fail, each time within 2 s, and over
+// 加速 once its entry is open.
+func TestDaemonFallsBack(t *testing.T) {
+	const fast, plain = bundle.RouteAccelerated, bundle.RouteDirect
+	key := fakehub.NewKey(t)
+	m := newMachine(t, fakehub.Options{Client: key.Public})
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	t.Cleanup(cancel)
+	m.ctx = ctx
+	m.installBundle(&bundle.Bundle{
+		DeviceID: "demo", VMHostname: "oci-hub-vm1", IssuedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		DesktopURL: "https://" + fakehub.Gateway.String() + ":8443/", TLSCertificateSHA256: [32]byte{1},
+		Root: bundle.RootPart{
+			WGKeyFile:     bundle.NewSecret(key.File()),
+			HubPublicKey:  m.hub.Key.Public,
+			DeviceAddress: netip.PrefixFrom(fakehub.DeviceAddress, 32),
+			Gateway:       fakehub.Gateway,
+			Endpoints: []bundle.Endpoint{ // the first is selected
+				{Name: fast, Host: m.hub.Relay.Addr().String()},
+				{Name: plain, Host: m.hub.Endpoint.Addr().String()},
+			},
+			MTU: bundle.DefaultMTU,
+		},
+	})
+	var configures atomic.Int64
+	m.nc.OnConfigure = func(string) error { configures.Add(1); return nil }
+	m.hub.Block(m.hub.Relay, true)
+	t.Cleanup(m.stop) // which checks that nothing was written
+	begin := time.Now()
+	m.start(nil)
+	status := func(active string, join control.AccelJoin) bool {
+		t.Helper()
+		code, s := m.do("status")
+		if code != "OK" || s.Route == nil || *s.Route != fast || s.RouteActive == nil {
+			t.Fatalf("status %s, %+v", code, s)
+		}
+		return *s.RouteActive == active && s.AccelJoin == join
+	}
+	eventually(t, m.ctx, "the tunnel", func() bool { // the daemon listens before
+		_, s := m.do("status")
+		return s.Route != nil
+	})
+	if !status(fast, control.AccelJoinJoining) {
+		t.Error("not joining at the start")
+	}
+	m.want("up", "OK") // by the handshake over 普通
+	if took := time.Since(begin); took < 6*time.Second || took > 9*time.Second {
+		t.Errorf("connected after %v", took)
+	}
+	if !status(plain, control.AccelJoinJoining) {
+		t.Error("not joining over 普通")
+	}
+
+	conn, err := m.current().DialContext(m.ctx, "tcp", netip.AddrPortFrom(fakehub.Gateway, fakehub.EchoPort).String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// exchange sends a line and reads it back, and returns how long it took.
+	lines := 0
+	exchange := func() time.Duration {
+		t.Helper()
+		lines++
+		line, sent := fmt.Sprintf("line %08d", lines), time.Now()
+		_ = conn.SetDeadline(sent.Add(15 * time.Second))
+		if _, err := io.WriteString(conn, line); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, len(line))
+		if _, err := io.ReadFull(conn, buf); err != nil || string(buf) != line {
+			t.Fatalf("read %q, want %q, %v", buf, line, err)
+		}
+		return time.Since(sent)
+	}
+	// Three probes, which show as packets to the entry of 加速.
+	var longest time.Duration
+	probes, probed := 0, m.hub.Traffic().ClientSentTo[m.hub.Relay]
+	for last := time.Now(); probes < 3 || time.Since(last) < 2*time.Second; time.Sleep(20 * time.Millisecond) {
+		longest = max(longest, exchange())
+		if n := m.hub.Traffic().ClientSentTo[m.hub.Relay]; n > probed && time.Since(last) > 3*time.Second || probes == 0 && n > probed {
+			probes, last = probes+1, time.Now()
+			probed = n
+		} else {
+			probed = n
+		}
+		if m.ctx.Err() != nil {
+			t.Fatalf("%d probes", probes)
+		}
+	}
+	if longest > 2*time.Second || longest < 500*time.Millisecond {
+		t.Errorf("the longest exchange took %v", longest)
+	}
+	if !status(plain, control.AccelJoinJoining) {
+		t.Error("not joining after the probes")
+	}
+
+	m.hub.Block(m.hub.Relay, false)
+	opened := time.Now()
+	for !status(fast, control.AccelJoinJoined) {
+		exchange()
+		if time.Since(opened) > 40*time.Second {
+			t.Fatal("not joined")
+		}
+	}
+	before := m.hub.Traffic().ClientSentTo
+	for range 5 {
+		if d := exchange(); d > time.Second {
+			t.Errorf("an exchange over 加速 took %v", d)
+		}
+	}
+	if after := m.hub.Traffic().ClientSentTo; after[m.hub.Relay] <= before[m.hub.Relay] || after[m.hub.Endpoint] != before[m.hub.Endpoint] {
+		t.Errorf("packets %v, before %v", after, before)
+	}
+	if devs, _ := m.interfaces(); len(devs) != 1 || configures.Load() != 1 || m.nc.Resets != 0 {
+		t.Errorf("%d interfaces, %d configured, %d resets", len(devs), configures.Load(), m.nc.Resets)
+	}
+}
+
 // R5: set-auto-check is answered, recorded in state.json, reported by status
 // and kept by a restarted daemon.
 func TestDaemonSetsAutoCheck(t *testing.T) {

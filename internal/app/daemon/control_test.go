@@ -1343,7 +1343,7 @@ func TestRealTunnel(t *testing.T) {
 		e := newEnv(t)
 		c := newController(t, e)
 		o := c.build(c.gen)
-		if o.link == nil || o.device.id != "demo" || o.dest.route != firstRoute {
+		if o.link == nil || o.device.id != "demo" || o.target.dest.route != firstRoute {
 			t.Fatalf("%+v", o)
 		}
 		if s, err := o.link.Stats(); err != nil || !s.LastHandshake.IsZero() || isClosed(o.link.Done()) {

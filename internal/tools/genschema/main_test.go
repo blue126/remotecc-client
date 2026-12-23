@@ -628,7 +628,7 @@ func TestControlExamplesAreValid(t *testing.T) {
 
 func TestControlSchemaAccepts(t *testing.T) {
 	schema := mustRender(t, renderControl)
-	status := `{"version":"0.0.0-dev","device_id":null,"auto_check":false,"tunnel":"connecting","route":null,"last_handshake":null,"employee_state_dir":"/Users/e/EmployeeWorkspace/remotecc/demo","vm_hostname":null,"tls_certificate_sha256":null,"desktop_url":null,"pending_update":null,"routes":null}`
+	status := `{"version":"0.0.0-dev","device_id":null,"auto_check":false,"tunnel":"connecting","route":null,"last_handshake":null,"employee_state_dir":"/Users/e/EmployeeWorkspace/remotecc/demo","vm_hostname":null,"tls_certificate_sha256":null,"desktop_url":null,"pending_update":null,"routes":null,"route_active":null,"accel_join":"none"}`
 	valid := map[string]string{
 		"hello":                 `{"v":"1.0"}`,
 		"newer minor version":   `{"v":"1.12"}`,
@@ -667,12 +667,18 @@ func TestControlSchemaAccepts(t *testing.T) {
 	if err := schemacheck.ValidateDef(schema, statusDef, []byte(routes)); err != nil {
 		t.Errorf("status data with eight routes: %v", err)
 	}
+	for _, join := range []control.AccelJoin{control.AccelJoinJoining, control.AccelJoinJoined, control.AccelJoinFailed} {
+		data := strings.Replace(status, `"route_active":null,"accel_join":"none"`, `"route_active":"普通","accel_join":"`+string(join)+`"`, 1)
+		if err := schemacheck.ValidateDef(schema, statusDef, []byte(data)); err != nil {
+			t.Errorf("status data with %s: %v", join, err)
+		}
+	}
 }
 
 func TestControlSchemaRejects(t *testing.T) {
 	schema := mustRender(t, renderControl)
 	type want struct{ def, line, path, keyword string }
-	status := `{"version":"1.0.0","device_id":"demo","auto_check":"yes","tunnel":"up","route":null,"last_handshake":null,"employee_state_dir":"/Users/e/EmployeeWorkspace/remotecc/demo","vm_hostname":null,"tls_certificate_sha256":null,"desktop_url":null,"pending_update":null,"routes":null}`
+	status := `{"version":"1.0.0","device_id":"demo","auto_check":"yes","tunnel":"up","route":null,"last_handshake":null,"employee_state_dir":"/Users/e/EmployeeWorkspace/remotecc/demo","vm_hostname":null,"tls_certificate_sha256":null,"desktop_url":null,"pending_update":null,"routes":null,"route_active":null,"accel_join":"none"}`
 	valid := strings.Replace(status, `"auto_check":"yes"`, `"auto_check":true`, 1)
 	for name, tc := range map[string]want{
 		"up with a path":         {requestDef, `{"id":"1","cmd":"up","args":{"path":"/x"}}`, "$/args/path", "additionalProperties"},
@@ -705,6 +711,8 @@ func TestControlSchemaRejects(t *testing.T) {
 		"string auto_check":      {statusDef, status, "$/auto_check", "type"},
 		"nine routes":            {statusDef, strings.Replace(valid, `"routes":null`, `"routes":["1","2","3","4","5","6","7","8","9"]`, 1), "$/routes", "maxItems"},
 		"routes not strings":     {statusDef, strings.Replace(valid, `"routes":null`, `"routes":[1]`, 1), "$/routes/0", "type"},
+		"route_active a number":  {statusDef, strings.Replace(valid, `"route_active":null`, `"route_active":1`, 1), "$/route_active", "type"},
+		"accel_join null":        {statusDef, strings.Replace(valid, `"accel_join":"none"`, `"accel_join":null`, 1), "$/accel_join", "type"},
 		"status without tunnel":  {statusDef, `{"version":"1.0.0","device_id":null,"auto_check":true,"route":null,"last_handshake":null}`, "$", "required"},
 	} {
 		err := schemacheck.ValidateDef(schema, tc.def, []byte(tc.line))

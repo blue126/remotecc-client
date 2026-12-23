@@ -315,7 +315,7 @@
           "type": "string"
         },
         "route": {
-          "description": "Name of the route the tunnel uses; null without a tunnel.",
+          "description": "Name of the selected route; null without a tunnel. The route that carries the traffic is route_active.",
           "type": [
             "string",
             "null"
@@ -370,6 +370,17 @@
             "type": "string"
           },
           "maxItems": 8
+        },
+        "route_active": {
+          "description": "Name of the route that carries the traffic of the tunnel; null without a tunnel. It differs from route while the daemon falls back from 加速 to 普通, and stays 普通 while it probes 加速. Absent from a daemon before Story 7.3.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "accel_join": {
+          "description": "State of joining the route 加速: joining (dialled, neither joined nor failed yet), joined (a handshake over 加速 completed), failed (probing failed for 10 minutes; the daemon stays on 普通 and goes on probing), none (another route is selected, there is no tunnel, or the device does not have both routes). Absent from a daemon before Story 7.3. More values may be added.",
+          "type": "string"
         }
       },
       "required": [
@@ -384,7 +395,9 @@
         "tls_certificate_sha256",
         "desktop_url",
         "pending_update",
-        "routes"
+        "routes",
+        "route_active",
+        "accel_join"
       ],
       "additionalProperties": true
     },
@@ -504,7 +517,9 @@
         "routes": [
           "主线路",
           "备用线路"
-        ]
+        ],
+        "route_active": "主线路",
+        "accel_join": "none"
       },
       "next": null
     },

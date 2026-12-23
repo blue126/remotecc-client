@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"github.com/blue126/remotecc-client/internal/core/bundle"
 	"github.com/blue126/remotecc-client/internal/core/codes"
 	"github.com/blue126/remotecc-client/internal/core/control"
 	"github.com/blue126/remotecc-client/internal/port"
@@ -121,11 +122,6 @@ type (
 	// watchMsg is the end of the time a watch waits for a handshake.
 	watchMsg struct{ id int }
 )
-
-// accelerated is the name of the route that needs the network to be
-// confirmed on the personal page (FR-21): the name wsctl's
-// ROUTE_ACCELERATED signs.
-const accelerated = "加速"
 
 // watch follows a route switch on a tunnel that was up, until a status
 // shows a handshake later than at (see follow).
@@ -243,6 +239,8 @@ func (m model) update(msg tea.Msg) (model, tea.Cmd) {
 			switch {
 			case !msg.up:
 				m.done.after = notUpText(msg.route)
+			case msg.route == bundle.RouteAccelerated && joinReported(m.status):
+				// The daemon falls back by itself, and its status says so.
 			case msg.previous != "" && msg.route != msg.previous:
 				m.watches++
 				m.watch = &watch{id: m.watches, route: msg.route, previous: msg.previous, at: msg.at}
@@ -281,7 +279,13 @@ func (m model) update(msg tea.Msg) (model, tea.Cmd) {
 	return m, nil
 }
 
-// follow applies the status just taken to the watch: a handshake later
+// joinReported reports whether the daemon says how far it is with joining
+// 加速; one before Story 7.3 does not.
+func joinReported(s *control.StatusData) bool { return s != nil && s.AccelJoin != "" }
+
+// follow applies the status just taken to the watch. One of 加速 ends when
+// the daemon reports how far it is with joining, and any does while that is
+// not done: the screen offers other ways then. Apart from that, a handshake later
 // than the switch ends it, prompt included; without one, a watch that is
 // due prompts. A failed query has no handshake. The handshake has whole
 // seconds, cut off: one in the second of the answer may be later than the
@@ -289,6 +293,10 @@ func (m model) update(msg tea.Msg) (model, tea.Cmd) {
 func (m *model) follow() {
 	w := m.watch
 	if w == nil {
+		return
+	}
+	if unjoined(m.status) || w.route == bundle.RouteAccelerated && joinReported(m.status) {
+		m.watch = nil
 		return
 	}
 	if m.status != nil {
@@ -380,12 +388,21 @@ func (m model) key(k tea.KeyPressMsg) (model, tea.Cmd) {
 		}
 		return m, nil
 	case "b":
-		if m.watch == nil || !m.watch.prompt {
+		back := m.back()
+		if back == "" && unjoined(m.status) {
+			back = bundle.RouteDirect
+		}
+		if back == "" {
 			break // the hint
 		}
-		back := m.watch.previous
 		m.watch, m.listing, m.done, m.waiting = nil, false, nil, waitingBack
 		return m, m.act(actionMsg{action: actionBack, route: back}, control.CmdRoute, control.RouteArgs{Name: back})
+	case "t":
+		if !unjoined(m.status) {
+			break // the hint
+		}
+		m.watch, m.listing, m.done, m.waiting = nil, false, nil, waitingRejoin
+		return m, m.act(actionMsg{action: actionRejoin}, control.CmdRoute, control.RouteArgs{Name: bundle.RouteAccelerated})
 	}
 	if m.listing && slices.Contains([]string{"r", "c", "d", "a"}, name) {
 		m.listing = false // another action
@@ -497,7 +514,7 @@ func (m model) view() view {
 	if w := m.watch; w != nil && w.prompt {
 		vw.back = m.back()
 		vw.prompt = noHandshakeText(w.route)
-		if w.route == accelerated {
+		if w.route == bundle.RouteAccelerated {
 			vw.prompt = prompt
 		}
 	}

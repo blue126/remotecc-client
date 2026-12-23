@@ -34,6 +34,10 @@ var (
 // ServicePort is the TCP and UDP port of the services, on both addresses.
 const ServicePort = 7001
 
+// EchoPort is the TCP port, on Gateway, of a service that sends back what it
+// receives as it comes, for a session that lasts.
+const EchoPort = 7002
+
 // ioLimit bounds every network operation of a service and every cleanup.
 const ioLimit = 20 * time.Second
 
@@ -111,6 +115,7 @@ func Start(t testing.TB, opts Options) *Hub {
 	for _, addr := range []netip.Addr{Gateway, Other} {
 		h.serve(t, netip.AddrPortFrom(addr, ServicePort))
 	}
+	h.echo(t, netip.AddrPortFrom(Gateway, EchoPort))
 	return h
 }
 
@@ -140,6 +145,11 @@ func (h *Hub) ClientBind() conn.Bind { return h.network.client }
 // from now on, on the in-memory network; it starts as Endpoint. The Hub
 // receives at Endpoint and Relay whatever from is.
 func (h *Hub) SendFrom(from netip.AddrPort) { h.network.sendFrom(from) }
+
+// Block sets whether the Hub loses what the client sends to at, Endpoint or
+// Relay, from now on, on the in-memory network: the entry of that route is
+// closed to the network of the client.
+func (h *Hub) Block(at netip.AddrPort, lost bool) { h.network.block(at, lost) }
 
 // StartHandshake makes the Hub send one handshake initiation to its client,
 // where it last heard from it, and does not wait for the handshake. Like a
@@ -237,6 +247,41 @@ func (h *Hub) serve(t testing.TB, at netip.AddrPort) {
 			}
 			h.record("udp", at.Addr(), from, buf[:n])
 			_, _ = packets.WriteTo([]byte(Reply(string(buf[:n]))), from)
+		}
+	})
+}
+
+// echo starts the service at EchoPort.
+func (h *Hub) echo(t testing.TB, at netip.AddrPort) {
+	t.Helper()
+	listener, err := h.net.ListenTCPAddrPort(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.stop = append(h.stop, func() {
+		listener.Shutdown()
+		_ = listener.Close()
+	})
+	h.serving.Go(func() {
+		for {
+			c, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			h.serving.Go(func() {
+				defer c.Close()
+				buf := make([]byte, device.DefaultMTU)
+				for {
+					_ = c.SetDeadline(time.Now().Add(ioLimit))
+					n, err := c.Read(buf)
+					if err != nil {
+						return
+					}
+					if _, err := c.Write(buf[:n]); err != nil {
+						return
+					}
+				}
+			})
 		}
 	})
 }

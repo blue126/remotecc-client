@@ -100,6 +100,7 @@ var levels = map[string]string{
 	"control_peer_refused": "WARN", "control_accept_failed": "WARN", "control_failed": "ERROR", "command_failed": "ERROR",
 	"route_changed": "INFO", "route_change_failed": "WARN", "route_restore_failed": "ERROR", "route_handshake_failed": "WARN",
 	"endpoint_changed": "INFO", "endpoint_refresh_failed": "WARN", "net_events_failed": "WARN",
+	"route_fallback": "WARN", "route_joined": "INFO", "route_join_failed": "WARN", "route_endpoint_failed": "WARN",
 	"auto_check_changed": "INFO", "auto_check_change_failed": "WARN",
 }
 

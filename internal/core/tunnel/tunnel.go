@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.zx2c4.com/wireguard/conn"
@@ -29,24 +30,37 @@ type engine interface {
 	Close()
 	Wait() chan struct{}
 	// Handshake sends a handshake initiation to the peer hub now, also
-	// within RekeyTimeout (5 s) of the previous one.
-	Handshake(hub [keySize]byte) error
+	// within RekeyTimeout (5 s) of the previous one. It returns Responses as
+	// of after the previous one was given up and before this one was sent.
+	Handshake(hub [keySize]byte) (uint64, error)
+	// Responses counts the handshake responses that were accepted.
+	Responses() uint64
 }
 
 // wgEngine is a WireGuard device that can start a handshake.
-type wgEngine struct{ *device.Device }
+type wgEngine struct {
+	*device.Device
+	responses *atomic.Uint64
+}
+
+// Responses returns what the logger of the device has counted: wireguard-go
+// tells of a response in no other way.
+func (e wgEngine) Responses() uint64 { return e.responses.Load() }
 
 // Handshake expires the current keypairs first: wireguard-go sends no
 // initiation within RekeyTimeout of the previous one, and the expiry lifts
 // that limit. Packets sent until the handshake completes wait in the queue
-// of the peer and go out on the new keypair.
-func (e wgEngine) Handshake(hub [keySize]byte) error {
+// of the peer and go out on the new keypair. The expiry also gives up a
+// handshake under way, so that wireguard-go refuses a late response to it:
+// a response counted after the baseline answers the new initiation.
+func (e wgEngine) Handshake(hub [keySize]byte) (uint64, error) {
 	peer := e.LookupPeer(device.NoisePublicKey(hub))
 	if peer == nil {
-		return ErrHandshake
+		return e.Responses(), ErrHandshake
 	}
 	peer.ExpireCurrentKeypairs()
-	return peer.SendHandshakeInitiation(false)
+	baseline := e.Responses()
+	return baseline, peer.SendHandshakeInitiation(false)
 }
 
 // newEngine creates the WireGuard device without roaming: the address of
@@ -58,9 +72,10 @@ func (e wgEngine) Handshake(hub [keySize]byte) error {
 // the peer exists, which wireguard-go then creates with roaming off, as
 // WireGuard's mobile clients do.
 func newEngine(dev tun.Device, bind conn.Bind, event func(Event)) engine {
-	d := device.NewDevice(dev, bind, newLogger(event))
+	responses := &atomic.Uint64{}
+	d := device.NewDevice(dev, bind, newLogger(event, func() { responses.Add(1) }))
 	d.DisableSomeRoamingForBrokenMobileSemantics()
-	return wgEngine{d}
+	return wgEngine{d, responses}
 }
 
 // Tunnel is a running tunnel. Its methods may be called concurrently.
@@ -303,17 +318,24 @@ func (t *Tunnel) SetEndpoint(endpoint netip.AddrPort) error {
 // session stay as they are; packets sent until the handshake completes wait
 // for it. It returns ErrClosed after Close, and ErrHandshake when the
 // WireGuard device could not send the initiation.
-func (t *Tunnel) Handshake() error {
+//
+// baseline is the value of Stats.Responses that this handshake starts from:
+// it was answered once Stats.Responses is higher. LastHandshake alone does
+// not tell, since a handshake that the Hub started moves it too. The
+// baseline counts also with ErrHandshake, as WireGuard sends the initiation
+// again by itself.
+func (t *Tunnel) Handshake() (baseline uint64, err error) {
 	// Close waits for this, so the device is not closed meanwhile.
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if isClosed(t.closed) {
-		return ErrClosed
+		return 0, ErrClosed
 	}
-	if t.eng().Handshake(t.hub) != nil {
-		return ErrHandshake
+	baseline, err = t.eng().Handshake(t.hub)
+	if err != nil {
+		return baseline, ErrHandshake
 	}
-	return nil
+	return baseline, nil
 }
 
 // Done returns a channel that is closed once the WireGuard device is gone,

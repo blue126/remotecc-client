@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -107,7 +108,7 @@ func TestPrivateKeyNeverShows(t *testing.T) {
 	// The same with the library's log on shows that the capture works.
 	out = captured(t, func() {
 		failUp("write, logged", parse, none, func(d tun.Device, b conn.Bind, _ func(Event)) engine {
-			return wgEngine{device.NewDevice(d, b, device.NewLogger(device.LogLevelVerbose, ""))}
+			return wgEngine{device.NewDevice(d, b, device.NewLogger(device.LogLevelVerbose, "")), &atomic.Uint64{}}
 		})
 	})
 	if !leaks(key.Private, out) {

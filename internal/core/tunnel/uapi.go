@@ -21,6 +21,9 @@ type Stats struct {
 	// RxBytes and TxBytes count the encrypted bytes received from and sent
 	// to the Hub.
 	RxBytes, TxBytes uint64
+	// Responses counts the handshake responses received from the Hub, which
+	// are those to handshakes that this side started (see Tunnel.Handshake).
+	Responses uint64
 }
 
 // This file is the only one that handles UAPI text, which holds the private
@@ -56,6 +59,10 @@ func setEndpoint(eng engine, hub [keySize]byte, endpoint netip.AddrPort) error {
 // readStats reads the state of the only peer. Anything but exactly one peer
 // with exactly one well-formed value per field is ErrStats.
 func readStats(eng engine) (Stats, error) {
+	// Read before the time of the handshake, which changes after the count:
+	// a time that is new here may still come without its response, and the
+	// next read has both.
+	responses := eng.Responses()
 	text, err := eng.IpcGet()
 	if err != nil {
 		return Stats{}, ErrStats
@@ -102,7 +109,7 @@ func readStats(eng engine) (Stats, error) {
 	if peers != 1 {
 		return Stats{}, ErrStats
 	}
-	s := Stats{RxBytes: rx, TxBytes: tx}
+	s := Stats{RxBytes: rx, TxBytes: tx, Responses: responses}
 	if sec != 0 || nsec != 0 {
 		s.LastHandshake = time.Unix(int64(sec), int64(nsec))
 	}

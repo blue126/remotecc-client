@@ -83,8 +83,8 @@ const (
 	// takes effect with the next connection. %s is the route.
 	notUp = "已选“%s”：隧道现在没有连接，下次连接时使用这条线路。"
 	// prompt shows when no handshake came within watchTime of a switch to
-	// the route accelerated on a tunnel that was up; the text is that of
-	// FR-21.
+	// the route 加速 on a tunnel that was up, with a daemon that does not
+	// report how far it is with joining; the text is that of FR-21.
 	prompt = "加速线路需要在个人页确认网络已接入"
 	// noHandshake shows instead of prompt for a switch to any other route;
 	// %s is that route.
@@ -93,6 +93,21 @@ const (
 	// is the route before the switch.
 	backHint = "按 b 切回“%s”。"
 	keyBack  = "切回“%s”"
+
+	// The state of joining 加速, under the card, while the daemon reports it
+	// (control.StatusData.AccelJoin): the tunnel uses 普通 meanwhile, 加速 is
+	// dialled and 普通 not used yet, and it failed, with the reasons on the
+	// next line.
+	joiningDirect = "正在接入加速网络，暂时使用普通线路"
+	joiningFirst  = "正在接入加速网络"
+	joinFailed    = "加速网络暂时无法接入，正在使用普通线路"
+	joinReasons   = "可能原因：你的另外两个网络正在使用，或接入服务暂时不可用"
+	// The two items of the menu that go with it: the first selects 加速
+	// again, the second 普通.
+	menuRejoin    = "重新接入"
+	menuDirect    = "切回普通"
+	actionRejoin  = "重新接入"
+	waitingRejoin = "正在重新接入……"
 
 	// The menu under the card (R11): the labels of its items, the arrow
 	// between the current and the other route in the value of menuRoute,
@@ -130,6 +145,8 @@ type item struct{ id, key, label, value string }
 const (
 	itemBack    = "back"
 	itemEnter   = "enter"
+	itemRejoin  = "rejoin"
+	itemDirect  = "direct"
 	itemRoute   = "route"
 	itemConnect = "connect"
 	itemAuto    = "auto"
@@ -137,8 +154,8 @@ const (
 )
 
 // menuItems are the items of the menu for the status s, with the switch
-// back to back first when back is set: 切回, 进入工作区 with a status, 换线路
-// with routes, 连接 or 断开连接, the auto check with a status, 退出.
+// back to back first when back is set: 切回, 进入工作区 with a status, 重新接入
+// and 切回普通 while 加速 is not joined, 换线路 with routes, 连接 or 断开连接, the auto check with a status, 退出.
 func menuItems(s *control.StatusData, back string) []item {
 	var items []item
 	if back != "" {
@@ -146,6 +163,9 @@ func menuItems(s *control.StatusData, back string) []item {
 	}
 	if s != nil {
 		items = append(items, item{itemEnter, "enter", menuEnter, ""})
+	}
+	if unjoined(s) {
+		items = append(items, item{itemRejoin, "t", menuRejoin, ""}, item{itemDirect, "b", menuDirect, ""})
 	}
 	if len(routesOf(s)) > 0 {
 		items = append(items, item{itemRoute, "s", menuRoute, routeValue(s)})
@@ -163,6 +183,25 @@ func menuItems(s *control.StatusData, back string) []item {
 		items = append(items, auto)
 	}
 	return append(items, item{itemQuit, "q", menuQuit, ""})
+}
+
+// unjoined reports whether the daemon is joining 加速, or has failed to. A
+// daemon that does not report it never is.
+func unjoined(s *control.StatusData) bool {
+	return s != nil && (s.AccelJoin == control.AccelJoinJoining || s.AccelJoin == control.AccelJoinFailed)
+}
+
+// joinLines are the lines about joining 加速, none unless unjoined.
+func joinLines(s *control.StatusData) []string {
+	switch {
+	case !unjoined(s):
+		return nil
+	case s.AccelJoin == control.AccelJoinFailed:
+		return []string{yellow.Render(joinFailed), joinReasons}
+	case s.RouteActive != nil && *s.RouteActive == bundle.RouteDirect:
+		return []string{yellow.Render(joiningDirect)}
+	}
+	return []string{yellow.Render(joiningFirst)}
 }
 
 // routeValue is the value of the item 换线路: the current route and the
@@ -303,12 +342,15 @@ type line struct{ head, text, measure string }
 // handshake grows, and from one state with a status to another.
 var widestShake = time.DateTime + "（" + age(59*time.Minute) + "）"
 
-// render returns the screen: the card, the lines about the last key or
-// action under it, the menu or the list of routes, the note, and the line
+// render returns the screen: the card, the lines about joining 加速 and
+// about the last key or action under it, the menu or the list of routes, the note, and the line
 // under the menu or the list last.
 func render(v view) string {
 	top := card(v)
 	var blocks [][]string
+	if lines := joinLines(v.status); lines != nil {
+		blocks = append(blocks, lines)
+	}
 	if d := v.done; d != nil {
 		blocks = append(blocks, outcomeLines(d, v.recovery))
 	}

@@ -445,13 +445,13 @@ func TestReadsFollowIdentification(t *testing.T) {
 }
 
 func TestStatusData(t *testing.T) {
-	line, ok := success("1", Result{Code: codes.OK, Data: StatusData{Version: "1.2.3", Tunnel: TunnelStateDown}})
-	if want := `{"id":"1","code":"OK","data":{"version":"1.2.3","device_id":null,"auto_check":false,"tunnel":"down","route":null,"last_handshake":null,"employee_state_dir":"","vm_hostname":null,"tls_certificate_sha256":null,"desktop_url":null,"pending_update":null,"routes":null},"next":null}` + "\n"; !ok || string(line) != want {
+	line, ok := success("1", Result{Code: codes.OK, Data: StatusData{Version: "1.2.3", Tunnel: TunnelStateDown, AccelJoin: AccelJoinNone}})
+	if want := `{"id":"1","code":"OK","data":{"version":"1.2.3","device_id":null,"auto_check":false,"tunnel":"down","route":null,"last_handshake":null,"employee_state_dir":"","vm_hostname":null,"tls_certificate_sha256":null,"desktop_url":null,"pending_update":null,"routes":null,"route_active":null,"accel_join":"none"},"next":null}` + "\n"; !ok || string(line) != want {
 		t.Errorf("%s, want %s", line, want)
 	}
 
 	// The longest values, with a character that JSON spells in six bytes.
-	device, route, at := strings.Repeat("d", 28), strings.Repeat("\u2028", 32), "2026-01-01T00:00:00Z"
+	device, at := strings.Repeat("d", 28), "2026-01-01T00:00:00Z"
 	dir := "/" + strings.Repeat("\u2028", 341) // 1024 bytes, state.json's limit
 	vm, leaf, desktop := "oci-hub-a"+strings.Repeat("9", 19), strings.Repeat("f", 64), "https://255.255.255.255:8443/"
 	pending := strings.Repeat("9", 64)
@@ -462,9 +462,12 @@ func TestStatusData(t *testing.T) {
 	for i := range routes {
 		routes[i] = strings.Repeat(string(rune(0x1F600+i)), bundle.MaxEndpointNameRunes) // distinct, as in a bundle
 	}
+	// The route of a tunnel is always one of them.
+	route, active := routes[0], routes[1]
 	line, ok = success(strings.Repeat("i", maxID), Result{Code: codes.OK, Data: StatusData{
 		Version: strings.Repeat("9", 64), DeviceID: &device, AutoCheck: true, Tunnel: TunnelStateConnecting, Route: &route, LastHandshake: &at,
 		EmployeeStateDir: dir, VMHostname: &vm, TLSCertificateSHA256: &leaf, DesktopURL: &desktop, PendingUpdate: &pending, Routes: &routes,
+		RouteActive: &active, AccelJoin: AccelJoinJoining,
 	}})
 	if !ok || len(line) > MaxLine {
 		t.Fatalf("%d bytes, %v", len(line), ok)
@@ -474,8 +477,9 @@ func TestStatusData(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := `{"version":"` + strings.Repeat("9", 64) + `","device_id":"` + device + `","auto_check":true,"tunnel":"connecting","route":"` +
-		strings.Repeat(`\u2028`, 32) + `","last_handshake":"` + at + `","employee_state_dir":"/` + strings.Repeat(`\u2028`, 341) +
-		`","vm_hostname":"` + vm + `","tls_certificate_sha256":"` + leaf + `","desktop_url":"` + desktop + `","pending_update":"` + pending + `","routes":["` + strings.Join(routes, `","`) + `"]}`
+		route + `","last_handshake":"` + at + `","employee_state_dir":"/` + strings.Repeat(`\u2028`, 341) +
+		`","vm_hostname":"` + vm + `","tls_certificate_sha256":"` + leaf + `","desktop_url":"` + desktop + `","pending_update":"` + pending + `","routes":["` + strings.Join(routes, `","`) +
+		`"],"route_active":"` + active + `","accel_join":"joining"}`
 	if string(resp.Data) != want {
 		t.Errorf("%s, want %s", resp.Data, want)
 	}

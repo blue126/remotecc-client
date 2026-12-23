@@ -235,6 +235,20 @@ var tunnelNames = map[control.TunnelState]string{
 	control.TunnelStateDown:       "down",
 }
 
+// routeText is the selected route, with the one that carries the traffic
+// while that is another.
+func routeText(s control.StatusData) string {
+	selected, _ := text(s.Route)
+	active, _ := text(s.RouteActive)
+	switch {
+	case selected == "":
+		return "none"
+	case active == "" || active == selected:
+		return selected
+	}
+	return fmt.Sprintf("%s (active: %s)", selected, active)
+}
+
 // statusLines are the terminal lines of a status result.
 func statusLines(version string, s control.StatusData) []string {
 	orNone := func(p *string) string {
@@ -254,7 +268,7 @@ func statusLines(version string, s control.StatusData) []string {
 	return []string{
 		"Tunnel: " + tunnel,
 		"Last handshake: " + orNone(s.LastHandshake),
-		"Route: " + orNone(s.Route),
+		"Route: " + routeText(s),
 		"Auto check: " + auto,
 		"Workspace: " + orNone(s.VMHostname),
 		"Remote desktop: " + orNone(s.DesktopURL),

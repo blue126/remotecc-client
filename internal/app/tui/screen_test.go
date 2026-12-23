@@ -42,6 +42,14 @@ func upStatus() control.StatusData {
 	}
 }
 
+// joinStatus is upStatus, with 加速 selected, from a daemon that reports how
+// far it is with joining, and uses active.
+func joinStatus(join control.AccelJoin, active string) control.StatusData {
+	s := upStatus()
+	s.AccelJoin, s.RouteActive = join, &active
+	return s
+}
+
 func fxView(s *control.StatusData) view {
 	return view{status: s, now: fxNow, loc: fxZone, version: "1.2.3", recovery: fxRecovery}
 }
@@ -404,6 +412,11 @@ func TestMenu(t *testing.T) {
 		"no routes":   {&noRoutes, "", "进入工作区|断开连接|关闭自动检查更新|退出"},
 		"no status":   {nil, "", "连接|退出"},
 		"prompt":      {&up, "普通", "切回“普通”|进入工作区|换线路 加速 → 普通|断开连接|关闭自动检查更新|退出"},
+		"joining":     {ptr(joinStatus(control.AccelJoinJoining, "普通")), "", "进入工作区|重新接入|切回普通|换线路 加速 → 普通|断开连接|关闭自动检查更新|退出"},
+		"dialling":    {ptr(joinStatus(control.AccelJoinJoining, "加速")), "", "进入工作区|重新接入|切回普通|换线路 加速 → 普通|断开连接|关闭自动检查更新|退出"},
+		"failed":      {ptr(joinStatus(control.AccelJoinFailed, "普通")), "", "进入工作区|重新接入|切回普通|换线路 加速 → 普通|断开连接|关闭自动检查更新|退出"},
+		"joined":      {ptr(joinStatus(control.AccelJoinJoined, "加速")), "", "进入工作区|换线路 加速 → 普通|断开连接|关闭自动检查更新|退出"},
+		"none":        {ptr(joinStatus(control.AccelJoinNone, "加速")), "", "进入工作区|换线路 加速 → 普通|断开连接|关闭自动检查更新|退出"},
 		"prompt only": {nil, "普通", "切回“普通”|连接|退出"},
 	} {
 		var got []string
@@ -424,6 +437,9 @@ func TestMenu(t *testing.T) {
 	}
 	if got, want := ids(&up), "enter:enter route:s connect:d auto:a quit:q"; got != want {
 		t.Errorf("up: %s, want %s", got, want)
+	}
+	if got, want := ids(ptr(joinStatus(control.AccelJoinFailed, "普通"))), "enter:enter rejoin:t direct:b route:s connect:d auto:a quit:q"; got != want {
+		t.Errorf("failed: %s, want %s", got, want)
 	}
 	if got, want := ids(&down), "enter:enter route:s connect:c auto:a quit:q"; got != want {
 		t.Errorf("down: %s, want %s", got, want)
@@ -741,6 +757,38 @@ func TestWrap(t *testing.T) {
 	}
 }
 
+// R3.3 to R3.5: the lines about joining 加速, in yellow, under the card and
+// above the answer to an action; none when it is joined, not selected, or not
+// reported.
+func TestRenderJoin(t *testing.T) {
+	for name, tc := range map[string]struct {
+		join   control.AccelJoin
+		active string
+		want   string // under the card
+	}{
+		"joining":      {control.AccelJoinJoining, "普通", "正在接入加速网络，暂时使用普通线路\n\n"},
+		"dialling":     {control.AccelJoinJoining, "加速", "正在接入加速网络\n\n"},
+		"failed":       {control.AccelJoinFailed, "普通", "加速网络暂时无法接入，正在使用普通线路\n可能原因：你的另外两个网络正在使用，或接入服务暂时不可用\n\n"},
+		"joined":       {control.AccelJoinJoined, "加速", ""},
+		"none":         {control.AccelJoinNone, "加速", ""},
+		"not reported": {"", "加速", ""},
+	} {
+		s := joinStatus(tc.join, tc.active)
+		v := fxView(&s)
+		v.done = &outcome{action: actionRejoin, code: codes.RouteChanged}
+		got := render(v)
+		if !strings.Contains(plain(got), "自动检查 开\n\n"+tc.want+"重新接入：线路已切换（ROUTE_CHANGED）\n") {
+			t.Errorf("%s:\n%s", name, plain(got))
+		}
+		if first, _, _ := strings.Cut(tc.want, "\n"); first != "" && !strings.Contains(got, yellow.Render(first)) {
+			t.Errorf("%s: not yellow: %q", name, got)
+		}
+		if strings.Contains(got, "个人页") {
+			t.Errorf("%s:\n%s", name, plain(got))
+		}
+	}
+}
+
 // The golden screens, without their colours: the look of each state, as
 // the owner chose it (option A). go test -update writes them.
 func TestRenderGolden(t *testing.T) {
@@ -776,7 +824,8 @@ func TestRenderGolden(t *testing.T) {
 		"connected": fxView(&up), "stale": fxView(&stale), "disconnected": fxView(&down), "connecting": fxView(&connecting),
 		"daemon-unreachable": unreachable, "no-answer": noAnswerView, "loading": fxView(nil), "route-list": listing,
 		"route-prompt": promptView, "outcome-failure": failed, "pending-update": fxView(&pending), "no-color": colorless,
-		"narrow": narrow,
+		"narrow": narrow, "join-dialling": fxView(ptr(joinStatus(control.AccelJoinJoining, "加速"))),
+		"join-joining": fxView(ptr(joinStatus(control.AccelJoinJoining, "普通"))), "join-failed": fxView(ptr(joinStatus(control.AccelJoinFailed, "普通"))),
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := stripSGR(render(v)) + "\n"

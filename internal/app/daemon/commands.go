@@ -88,12 +88,14 @@ func (c *controller) down(ctx context.Context, _ control.NoArgs) (control.Result
 
 // route handles control.CmdRoute: it selects a route of the current device,
 // and changes the endpoint of the tunnel in place if it is up. It waits for
-// the operation, which runs after the one that is running.
+// the operation, which runs after the one that is running, and before what
+// the join of 加速 has queued.
 func (c *controller) route(ctx context.Context, args control.RouteArgs) (control.Result, error) {
 	ch := &change{route: args.Name, done: make(chan struct{})}
 	queued := false
 	c.update(func() {
 		if !c.stopped {
+			c.yield()
 			c.changes = append(c.changes, ch)
 			queued = true
 		}
@@ -180,13 +182,17 @@ func (c *controller) snapshot() control.StatusData {
 		AutoCheck:        c.autoCheck,
 		Tunnel:           control.TunnelStateDown,
 		EmployeeStateDir: c.stateDir,
+		AccelJoin:        control.AccelJoinNone,
 	}
 	dev := c.device
 	switch {
 	case c.inst != nil:
 		data.Tunnel = control.TunnelStateUp
-		route := c.inst.dest.route
-		data.Route = &route
+		route, active := c.inst.route, c.inst.dest.route
+		data.Route, data.RouteActive = &route, &active
+		if j := c.inst.join; j != nil {
+			data.AccelJoin = j.phase
+		}
 		dev = &c.inst.device
 	case c.connect:
 		data.Tunnel = control.TunnelStateConnecting

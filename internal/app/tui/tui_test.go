@@ -1837,3 +1837,118 @@ func TestScreenSwitchBackItem(t *testing.T) {
 		t.Errorf("screen\n%s", got)
 	}
 }
+
+// ---- joining 加速 (R3) ----
+
+// joinScreen shows the statuses in turn.
+func joinScreen(t *testing.T, statuses ...control.StatusData) *screen {
+	t.Helper()
+	s := newScreen(t, statuses...)
+	nextOf[statusMsg](s)
+	s.answer(control.CmdRoute, codes.RouteChanged)
+	return s
+}
+
+// R3.6 and R3.7: 重新接入 sends route 加速, 切回普通 route 普通, by the key or
+// Enter; neither starts a watch. The selected item stays 进入工作区.
+func TestScreenJoinItems(t *testing.T) {
+	for _, join := range []control.AccelJoin{control.AccelJoinJoining, control.AccelJoinFailed} {
+		for _, tc := range []struct {
+			key     rune
+			down    int // to the item
+			id      string
+			waiting string
+			route   string
+			action  string
+		}{
+			{'t', 1, itemRejoin, waitingRejoin, "加速", "重新接入"},
+			{'b', 2, itemDirect, waitingBack, "普通", "切回"},
+		} {
+			for _, byKey := range []bool{true, false} {
+				s := joinScreen(t, joinStatus(join, "普通"))
+				s.wantSelected(itemEnter)
+				held := make(chan struct{})
+				s.hold(control.CmdRoute, held)
+				if byKey {
+					s.press(key(tc.key))
+				} else {
+					for range tc.down {
+						s.press(tea.KeyPressMsg{Code: tea.KeyDown})
+					}
+					s.wantSelected(tc.id)
+					s.press(tea.KeyPressMsg{Code: tea.KeyEnter})
+				}
+				if got := s.view(); !strings.Contains(got, "\n"+tc.waiting+"\n") {
+					t.Errorf("screen\n%s", got)
+				}
+				close(held)
+				nextOf[actionMsg](s)
+				nextOf[statusMsg](s)
+				s.wantRequests("status", routeTo(tc.route), "status")
+				if got := s.view(); !strings.Contains(got, "\n"+tc.action+"：线路已切换（ROUTE_CHANGED）\n") {
+					t.Errorf("screen\n%s", got)
+				}
+				if s.model().watch != nil {
+					t.Error("a watch")
+				}
+			}
+		}
+	}
+	// Without the items, the keys give the hint.
+	for _, st := range []control.StatusData{upStatus(), joinStatus(control.AccelJoinJoined, "加速"), joinStatus(control.AccelJoinNone, "加速")} {
+		s := joinScreen(t, st)
+		for _, k := range []rune{'t', 'b'} {
+			s.press(key(k))
+			if s.model().note != keysHint {
+				t.Errorf("%c: note %q", k, s.model().note)
+			}
+		}
+		s.wantRequests("status")
+	}
+}
+
+// R3.8: with a daemon that reports how far it is, a switch to 加速 never
+// prompts, whatever the state.
+func TestScreenJoinNoPrompt(t *testing.T) {
+	for _, after := range []control.StatusData{
+		joinStatus(control.AccelJoinJoining, "加速"), joinStatus(control.AccelJoinJoined, "加速"), joinStatus(control.AccelJoinNone, "加速"),
+	} {
+		before := onRoute("普通", at(-35*time.Second))
+		before.AccelJoin, before.RouteActive = control.AccelJoinNone, before.Route
+		s := joinScreen(t, before, after)
+		s.press(key('s'))
+		s.press(key('1'))
+		nextOf[actionMsg](s)
+		nextOf[statusMsg](s)
+		s.wantRequests("status", routeTo("加速"), "status")
+		if s.model().watch != nil {
+			t.Errorf("%s: a watch", after.AccelJoin)
+		}
+		if got := s.view(); strings.Contains(got, prompt) {
+			t.Errorf("screen\n%s", got)
+		}
+	}
+}
+
+// A watch of an earlier switch ends when the daemon turns out to report
+// joining, so that b has one meaning; that of a switch to 普通 stays with a
+// daemon that reports none.
+func TestFollowJoin(t *testing.T) {
+	for name, tc := range map[string]struct {
+		route string
+		s     control.StatusData
+		kept  bool
+	}{
+		"加速, joined":  {"加速", joinStatus(control.AccelJoinJoined, "加速"), false},
+		"加速, none":    {"加速", joinStatus(control.AccelJoinNone, "加速"), false},
+		"普通, joining": {"普通", joinStatus(control.AccelJoinJoining, "普通"), false},
+		"普通, none":    {"普通", joinStatus(control.AccelJoinNone, "普通"), true},
+		"加速, silent":  {"加速", upStatus(), true},
+	} {
+		m := model{status: &tc.s, watch: &watch{route: tc.route, previous: "x", at: fxNow, due: true}}
+		m.follow()
+		if (m.watch != nil) != tc.kept || tc.kept && !m.watch.prompt {
+			t.Errorf("%s: watch %+v", name, m.watch)
+		}
+	}
+}

@@ -60,12 +60,18 @@ var events = map[call]Event{
 	{levelError, "Bind close failed: %v"}:                        EventBindClose,
 }
 
-// newLogger returns a logger that reports events. Neither the arguments nor
+// responseReceived is the call for a handshake response that was accepted:
+// one to an initiation of this device, and not one that the Hub started. It
+// comes just before the time of the handshake changes.
+var responseReceived = call{levelVerbose, "%v - Received handshake response"}
+
+// newLogger returns a logger that reports events, if report is set, and
+// calls responded for each handshake response. Neither the arguments nor
 // the formats go any further: the formats are not all literals, and the
 // arguments can hold configuration values.
-func newLogger(report func(Event)) *device.Logger {
+func newLogger(report func(Event), responded func()) *device.Logger {
 	if report == nil {
-		return device.NewLogger(device.LogLevelSilent, "")
+		report = func(Event) {}
 	}
 	return &device.Logger{
 		Errorf: func(format string, _ ...any) {
@@ -76,6 +82,10 @@ func newLogger(report func(Event)) *device.Logger {
 			report(e)
 		},
 		Verbosef: func(format string, _ ...any) {
+			if format == responseReceived.format {
+				responded()
+				return
+			}
 			if e, ok := events[call{levelVerbose, format}]; ok {
 				report(e)
 			}
