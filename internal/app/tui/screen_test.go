@@ -763,8 +763,8 @@ func TestWrap(t *testing.T) {
 	}
 }
 
-// R3.4 and R3.5: with the switch of 加速 the row of the routes has the route
-// in use alone, in the accent, and says when 加速 is on and does not work, the
+// R3.4, R3.4a and R3.5: with the switch of 加速 the row of the routes has the
+// route in use alone, in the accent; that it switches, until a handshake; and says when 加速 is on and does not work, the
 // same while joining and after it failed. Nothing about joining shows
 // elsewhere.
 func TestRenderAccelRow(t *testing.T) {
@@ -776,7 +776,7 @@ func TestRenderAccelRow(t *testing.T) {
 		row, inUse, by string
 	}{
 		"joined":   {joinStatus(control.AccelJoinJoined, "加速"), "加速", "加速", menuAccelOff},
-		"dialling": {joinStatus(control.AccelJoinJoining, "加速"), "加速", "加速", menuAccelOff},
+		"dialling": {joinStatus(control.AccelJoinJoining, "加速"), "正在切换到加速……", "", menuAccelOff},
 		"joining":  {joinStatus(control.AccelJoinJoining, "普通"), fallen, "普通", menuAccelOff},
 		"failed":   {joinStatus(control.AccelJoinFailed, "普通"), fallen, "普通", menuAccelOff},
 		"off":      {off, "普通", "普通", menuAccelOn},
@@ -786,7 +786,7 @@ func TestRenderAccelRow(t *testing.T) {
 			v.colorless = colorless
 			got := render(v)
 			want := "\n线路 " + tc.row + "\n员工 alice\n更新 待安装 无 · 自动检查 开\n\n▸ 进入工作区 回车\n" + tc.by + " s\n断开连接 d\n"
-			if !strings.Contains(plain(got), want) || !strings.Contains(got, accent.Render(tc.inUse)) {
+			if !strings.Contains(plain(got), want) || tc.inUse != "" && !strings.Contains(got, accent.Render(tc.inUse)) {
 				t.Errorf("%s:\n%s", name, plain(got))
 			}
 		}
@@ -839,6 +839,7 @@ func TestRenderGolden(t *testing.T) {
 		"route-prompt": promptView, "outcome-failure": failed, "pending-update": fxView(&pending), "no-color": colorless,
 		"narrow": narrow, "accel-on": fxView(ptr(joinStatus(control.AccelJoinJoined, "加速"))),
 		"accel-fallen-back": fxView(ptr(joinStatus(control.AccelJoinJoining, "普通"))), "accel-off": fxView(&accelOff),
+		"accel-switching": fxView(ptr(joinStatus(control.AccelJoinJoining, "加速"))),
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := stripSGR(render(v)) + "\n"

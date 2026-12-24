@@ -104,6 +104,9 @@ const (
 	// fallenBack follows 普通 in the row of the routes while 加速 is on and
 	// does not work; the daemon returns to it by itself.
 	fallenBack = "（加速暂时不通，恢复后自动切换）"
+	// switching is the row of the routes from a switch until a handshake
+	// shows that the new route works; %s is that route.
+	switching = "正在切换到%s……"
 	// needTunnel answers s while the switch does not show: without a tunnel
 	// the daemon does not say whether 加速 is on.
 	needTunnel = "连接后才能打开或关闭加速。"
@@ -190,6 +193,12 @@ func menuItems(s *control.StatusData, back string) []item {
 // daemon that does not report it never is.
 func unjoined(s *control.StatusData) bool {
 	return s != nil && (s.AccelJoin == control.AccelJoinJoining || s.AccelJoin == control.AccelJoinFailed)
+}
+
+// dialling reports whether the tunnel uses 加速 and waits for a handshake
+// there, for some seconds until the daemon falls back.
+func dialling(s *control.StatusData) bool {
+	return s != nil && s.AccelJoin == control.AccelJoinJoining && s.RouteActive != nil && *s.RouteActive == bundle.RouteAccelerated
 }
 
 // accelSwitch reports whether 加速 is a switch on the screen: the device has
@@ -330,6 +339,8 @@ type view struct {
 	// prompt, the line that no handshake followed the switch, and the item
 	// that switches back.
 	back, prompt string
+	// toDirect: 加速 was turned off, and no handshake over 普通 has shown yet.
+	toDirect bool
 	// width and height are the size of the window in cells, 0 while it is
 	// not known: nothing is wrapped to the window and nothing cut.
 	width, height int
@@ -496,7 +507,7 @@ func cardLines(v view) []line {
 	row := func(label, value string) line { return line{head: muted.Render(padded(label)), text: value} }
 	return append(lines,
 		line{},
-		row(groupRoute, routeRow(s, v.colorless)),
+		row(groupRoute, routeRow(s, v.colorless, v.toDirect)),
 		row(groupEmployee, employeeID(s)),
 		row(groupUpdate, muted.Render(labelPending)+" "+orNone(s.PendingUpdate)+sep+muted.Render(labelAuto)+" "+auto),
 	)
@@ -504,11 +515,12 @@ func cardLines(v view) []line {
 
 // routeRow is the value of the row of the routes. With the switch of 加速,
 // and while the daemon has fallen back, it is the route that carries the
-// traffic alone, with fallenBack in the second case. Else the routes of the
+// traffic alone, with fallenBack in the second case, or switching while no
+// handshake has shown that it works. Else the routes of the
 // device with the current one in the accent and the others muted, marked
 // with current on a terminal without colours. Without a current route, or
 // with one the device does not list, the current route alone, or none.
-func routeRow(s *control.StatusData, colorless bool) string {
+func routeRow(s *control.StatusData, colorless, toDirect bool) string {
 	cur, routes := orNone(s.Route), routesOf(s)
 	if cur == none {
 		return none
@@ -516,6 +528,12 @@ func routeRow(s *control.StatusData, colorless bool) string {
 	if fallen := unjoined(s) && s.RouteActive != nil && *s.RouteActive != cur; fallen || accelSwitch(s) {
 		if s.RouteActive != nil {
 			cur = *s.RouteActive
+		}
+		switch {
+		case toDirect:
+			return yellow.Render(fmt.Sprintf(switching, bundle.RouteDirect))
+		case dialling(s):
+			return yellow.Render(fmt.Sprintf(switching, bundle.RouteAccelerated))
 		}
 		if fallen {
 			return accent.Render(cur) + fallenBack

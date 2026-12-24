@@ -1900,6 +1900,92 @@ func TestScreenAccelToggle(t *testing.T) {
 	}
 }
 
+// wantRoute checks the row of the routes.
+func (s *screen) wantRoute(want string) {
+	s.t.Helper()
+	if got := s.view(); !strings.Contains(got, "\n线路 "+want+"\n") {
+		s.t.Errorf("want 线路 %s, screen\n%s", want, got)
+	}
+}
+
+// hurried lets the next status of a switch come, half a second later.
+func (s *screen) hurried() {
+	s.t.Helper()
+	s.advance(hurryInterval, 2) // the refresh and the hurry
+	nextOf[hurryMsg](s)
+	nextOf[statusMsg](s)
+}
+
+// R3.4a: the row says that it switches until the status has a handshake over
+// the new route, and the screen asks every half second meanwhile, no longer
+// afterwards. An older handshake does not count.
+func TestScreenAccelSwitching(t *testing.T) {
+	offNow := accelOff()
+	offNow.LastHandshake = at(0)
+	dial := joinStatus(control.AccelJoinJoining, "加速")
+	for _, tc := range []struct {
+		name            string
+		before          control.StatusData
+		during          control.StatusData
+		after           control.StatusData
+		switching, then string
+	}{
+		{"on", accelOff(), dial, joinStatus(control.AccelJoinJoined, "加速"), "正在切换到加速……", "加速"},
+		{"on, not working", accelOff(), dial, joinStatus(control.AccelJoinJoining, "普通"), "正在切换到加速……", "普通（加速暂时不通，恢复后自动切换）"},
+		{"off", joinStatus(control.AccelJoinJoined, "加速"), accelOff(), offNow, "正在切换到普通……", "普通"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := joinScreen(t, tc.before, tc.during, tc.during, tc.after)
+			s.press(key('s'))
+			nextOf[actionMsg](s)
+			nextOf[statusMsg](s)
+			s.wantRoute(tc.switching)
+			s.hurried()
+			s.wantRoute(tc.switching)
+			s.hurried()
+			s.wantRoute(tc.then)
+			if s.model().hurry {
+				t.Error("goes on asking")
+			}
+		})
+	}
+}
+
+// Turning 加速 off while 普通 carries the traffic already is no switch, nor is
+// one that the daemon refused.
+func TestScreenAccelNoSwitching(t *testing.T) {
+	s := joinScreen(t, joinStatus(control.AccelJoinJoining, "普通"), accelOff())
+	s.press(key('s'))
+	nextOf[actionMsg](s)
+	nextOf[statusMsg](s)
+	s.wantRoute("普通")
+
+	s = joinScreen(t, joinStatus(control.AccelJoinJoined, "加速"))
+	s.answer(control.CmdRoute, codes.RouteApplyFailed)
+	s.press(key('s'))
+	nextOf[actionMsg](s)
+	s.wantRoute("加速")
+	nextOf[statusMsg](s)
+	s.wantRoute("加速")
+}
+
+// While 普通 does not answer, the row goes on saying so, but the screen asks
+// only as often as always after hurryTime.
+func TestScreenAccelHurryEnds(t *testing.T) {
+	s := joinScreen(t, joinStatus(control.AccelJoinJoined, "加速"), accelOff())
+	s.press(key('s'))
+	nextOf[actionMsg](s)
+	nextOf[statusMsg](s)
+	m := s.model()
+	m.hurry = false
+	late, _ := m.Update(statusMsg{seq: m.seq, status: ptr(accelOff()), at: fxNow.Add(hurryTime)})
+	s.m = late
+	s.wantRoute("正在切换到普通……")
+	if s.model().hurry {
+		t.Error("goes on asking after hurryTime")
+	}
+}
+
 // R3.6: a switch that failed shows its code and next step, and the item
 // stays as it was.
 func TestScreenAccelToggleFails(t *testing.T) {

@@ -32,6 +32,14 @@ const (
 // so that a handshake that grows old shows without a key. [ASSUMPTION]
 const refreshInterval = 5 * time.Second
 
+// While a switch of 加速 waits for its handshake, which takes well under a
+// second on a route that works, the screen asks every hurryInterval, for
+// at most hurryTime.
+const (
+	hurryInterval = 500 * time.Millisecond
+	hurryTime     = 10 * time.Second
+)
+
 // watchTime is how long after a route switch on a tunnel that was up the
 // screen waits for a handshake before it offers the way back (FR-21).
 const watchTime = 30 * time.Second
@@ -119,6 +127,8 @@ type (
 	}
 	// tickMsg is the time to ask for the status again.
 	tickMsg struct{}
+	// hurryMsg is the time to ask again during a switch of 加速.
+	hurryMsg struct{}
 	// watchMsg is the end of the time a watch waits for a handshake.
 	watchMsg struct{ id int }
 )
@@ -159,6 +169,11 @@ type model struct {
 	cursor  int    // the index of the route under the cursor of the list
 	watch   *watch // the watch of the last route switch, nil without one
 	watches int    // the id of the latest watch; a message of an earlier one is dropped
+
+	// direct is when the key turned 加速 off, zero once a handshake since
+	// then shows that 普通 works (see settleDirect).
+	direct time.Time
+	hurry  bool // the timer of a hurryMsg runs
 
 	// sel is the identity of the selected item of the menu, selIndex the
 	// index it had: the item that Enter runs (see highlight and settle).
@@ -224,9 +239,23 @@ func (m model) update(msg tea.Msg) (model, tea.Cmd) {
 			m.listing = false // nothing to pick from
 		}
 		m.follow()
+		m.settleDirect()
+		if !m.hurry && (dialling(m.status) || !m.direct.IsZero() && m.now.Sub(m.direct) < hurryTime) {
+			m.hurry = true
+			return m, m.after(hurryInterval, hurryMsg{})
+		}
 		return m, nil
+	case hurryMsg:
+		m.hurry = false
+		if m.querying || m.waiting != "" {
+			return m, nil // the status that comes decides
+		}
+		return m.ask()
 	case actionMsg:
 		m.waiting = ""
+		if !msg.late && msg.code != codes.RouteChanged {
+			m.direct = time.Time{} // 加速 was not turned off
+		}
 		m.done = &outcome{action: msg.action, code: msg.code, late: msg.late, sent: msg.sent}
 		if msg.action == actionAutoCheck && !msg.late && msg.code == codes.OK && m.status != nil {
 			// The value set until the next status shows it, so that a again
@@ -321,6 +350,20 @@ func (m *model) follow() {
 		next.due, next.prompt = false, true
 		m.watch = &next
 		m.sel, m.selIndex = itemBack, 0 // the way back is offered first
+	}
+}
+
+// settleDirect ends the wait for a handshake over 普通 with one since the key
+// that turned 加速 off, or when the status is no longer about that. The
+// handshake has whole seconds, cut off, as in follow.
+func (m *model) settleDirect() {
+	s := m.status
+	if m.direct.IsZero() || s == nil {
+		return
+	}
+	at, ok := handshake(s)
+	if s.Route == nil || *s.Route != bundle.RouteDirect || ok && !at.Before(m.direct.Truncate(time.Second)) {
+		m.direct = time.Time{}
 	}
 }
 
@@ -502,9 +545,12 @@ func (m model) toggleAccel() (model, tea.Cmd) {
 		return m, nil
 	}
 	label, route := accelToggle(m.status)
-	m.watch, m.done, m.waiting = nil, nil, waitingAccelOn
+	m.watch, m.done, m.waiting, m.direct = nil, nil, waitingAccelOn, time.Time{}
 	if route == bundle.RouteDirect {
 		m.waiting = waitingAccelOff
+		if a := m.status.RouteActive; a == nil || *a != route {
+			m.direct = m.deps.Clock.Now()
+		}
 	}
 	return m, m.act(actionMsg{action: label, route: route}, control.CmdRoute, control.RouteArgs{Name: route})
 }
@@ -528,7 +574,8 @@ func (m model) view() view {
 	vw := view{
 		status: m.status, failure: m.failure, late: m.late, done: m.done, note: m.note, waiting: m.waiting,
 		now: m.now, loc: m.deps.Location, version: m.deps.Version, recovery: m.recovery,
-		listing: m.listing, cursor: m.cursor, sel: m.sel, selIndex: m.selIndex,
+		toDirect: !m.direct.IsZero() && m.waiting == "",
+		listing:  m.listing, cursor: m.cursor, sel: m.sel, selIndex: m.selIndex,
 		width: m.width, height: m.height, colorless: m.colorless,
 	}
 	if w := m.watch; w != nil && w.prompt {
@@ -596,11 +643,14 @@ func (m model) wait(id int) tea.Cmd {
 	}
 }
 
-// tick waits for the next refresh on the clock of deps.
-func (m model) tick() tea.Cmd {
+// tick waits for the next refresh.
+func (m model) tick() tea.Cmd { return m.after(refreshInterval, tickMsg{}) }
+
+// after gives msg once d has passed on the clock of deps.
+func (m model) after(d time.Duration, msg tea.Msg) tea.Cmd {
 	c := m.deps.Clock
 	return func() tea.Msg {
-		<-c.NewTimer(refreshInterval).C()
-		return tickMsg{}
+		<-c.NewTimer(d).C()
+		return msg
 	}
 }
