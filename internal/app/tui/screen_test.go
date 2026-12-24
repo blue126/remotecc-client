@@ -398,6 +398,10 @@ func TestMenu(t *testing.T) {
 	other.Route = ptr("普通")
 	noRoutes := upStatus()
 	noRoutes.Routes = nil
+	accelOff := joinStatus(control.AccelJoinNone, "普通")
+	accelOff.Route = ptr("普通")
+	accelDown := joinStatus(control.AccelJoinNone, "")
+	accelDown.Tunnel, accelDown.Route, accelDown.RouteActive = control.TunnelStateDown, nil, nil
 	for name, tc := range map[string]struct {
 		s    *control.StatusData
 		back string
@@ -412,11 +416,13 @@ func TestMenu(t *testing.T) {
 		"no routes":   {&noRoutes, "", "进入工作区|断开连接|关闭自动检查更新|退出"},
 		"no status":   {nil, "", "连接|退出"},
 		"prompt":      {&up, "普通", "切回“普通”|进入工作区|换线路 加速 → 普通|断开连接|关闭自动检查更新|退出"},
-		"joining":     {ptr(joinStatus(control.AccelJoinJoining, "普通")), "", "进入工作区|重新接入|切回普通|换线路 加速 → 普通|断开连接|关闭自动检查更新|退出"},
-		"dialling":    {ptr(joinStatus(control.AccelJoinJoining, "加速")), "", "进入工作区|重新接入|切回普通|换线路 加速 → 普通|断开连接|关闭自动检查更新|退出"},
-		"failed":      {ptr(joinStatus(control.AccelJoinFailed, "普通")), "", "进入工作区|重新接入|切回普通|换线路 加速 → 普通|断开连接|关闭自动检查更新|退出"},
-		"joined":      {ptr(joinStatus(control.AccelJoinJoined, "加速")), "", "进入工作区|换线路 加速 → 普通|断开连接|关闭自动检查更新|退出"},
-		"none":        {ptr(joinStatus(control.AccelJoinNone, "加速")), "", "进入工作区|换线路 加速 → 普通|断开连接|关闭自动检查更新|退出"},
+		"joining":     {ptr(joinStatus(control.AccelJoinJoining, "普通")), "", "进入工作区|关闭加速|断开连接|关闭自动检查更新|退出"},
+		"dialling":    {ptr(joinStatus(control.AccelJoinJoining, "加速")), "", "进入工作区|关闭加速|断开连接|关闭自动检查更新|退出"},
+		"failed":      {ptr(joinStatus(control.AccelJoinFailed, "普通")), "", "进入工作区|关闭加速|断开连接|关闭自动检查更新|退出"},
+		"joined":      {ptr(joinStatus(control.AccelJoinJoined, "加速")), "", "进入工作区|关闭加速|断开连接|关闭自动检查更新|退出"},
+		"none":        {ptr(joinStatus(control.AccelJoinNone, "加速")), "", "进入工作区|关闭加速|断开连接|关闭自动检查更新|退出"},
+		"accel off":   {&accelOff, "", "进入工作区|打开加速|断开连接|关闭自动检查更新|退出"},
+		"accel down":  {&accelDown, "", "进入工作区|连接|关闭自动检查更新|退出"},
 		"prompt only": {nil, "普通", "切回“普通”|连接|退出"},
 	} {
 		var got []string
@@ -438,7 +444,7 @@ func TestMenu(t *testing.T) {
 	if got, want := ids(&up), "enter:enter route:s connect:d auto:a quit:q"; got != want {
 		t.Errorf("up: %s, want %s", got, want)
 	}
-	if got, want := ids(ptr(joinStatus(control.AccelJoinFailed, "普通"))), "enter:enter rejoin:t direct:b route:s connect:d auto:a quit:q"; got != want {
+	if got, want := ids(ptr(joinStatus(control.AccelJoinFailed, "普通"))), "enter:enter route:s connect:d auto:a quit:q"; got != want {
 		t.Errorf("failed: %s, want %s", got, want)
 	}
 	if got, want := ids(&down), "enter:enter route:s connect:c auto:a quit:q"; got != want {
@@ -757,35 +763,39 @@ func TestWrap(t *testing.T) {
 	}
 }
 
-// R3.3 to R3.5: the lines about joining 加速, in yellow, under the card and
-// above the answer to an action; none when it is joined, not selected, or not
-// reported.
-func TestRenderJoin(t *testing.T) {
+// R3.4 and R3.5: with the switch of 加速 the row of the routes has the route
+// in use alone, in the accent, and says when 加速 is on and does not work, the
+// same while joining and after it failed. Nothing about joining shows
+// elsewhere.
+func TestRenderAccelRow(t *testing.T) {
+	const fallen = "普通（加速暂时不通，恢复后自动切换）"
+	off := joinStatus(control.AccelJoinNone, "普通")
+	off.Route = ptr("普通")
 	for name, tc := range map[string]struct {
-		join   control.AccelJoin
-		active string
-		want   string // under the card
+		s              control.StatusData
+		row, inUse, by string
 	}{
-		"joining":      {control.AccelJoinJoining, "普通", "正在接入加速网络，暂时使用普通线路\n\n"},
-		"dialling":     {control.AccelJoinJoining, "加速", "正在接入加速网络\n\n"},
-		"failed":       {control.AccelJoinFailed, "普通", "加速网络暂时无法接入，正在使用普通线路\n可能原因：你的另外两个网络正在使用，或接入服务暂时不可用\n\n"},
-		"joined":       {control.AccelJoinJoined, "加速", ""},
-		"none":         {control.AccelJoinNone, "加速", ""},
-		"not reported": {"", "加速", ""},
+		"joined":   {joinStatus(control.AccelJoinJoined, "加速"), "加速", "加速", menuAccelOff},
+		"dialling": {joinStatus(control.AccelJoinJoining, "加速"), "加速", "加速", menuAccelOff},
+		"joining":  {joinStatus(control.AccelJoinJoining, "普通"), fallen, "普通", menuAccelOff},
+		"failed":   {joinStatus(control.AccelJoinFailed, "普通"), fallen, "普通", menuAccelOff},
+		"off":      {off, "普通", "普通", menuAccelOn},
 	} {
-		s := joinStatus(tc.join, tc.active)
-		v := fxView(&s)
-		v.done = &outcome{action: actionRejoin, code: codes.RouteChanged}
-		got := render(v)
-		if !strings.Contains(plain(got), "自动检查 开\n\n"+tc.want+"重新接入：线路已切换（ROUTE_CHANGED）\n") {
-			t.Errorf("%s:\n%s", name, plain(got))
+		for _, colorless := range []bool{false, true} {
+			v := fxView(&tc.s)
+			v.colorless = colorless
+			got := render(v)
+			want := "\n线路 " + tc.row + "\n员工 alice\n更新 待安装 无 · 自动检查 开\n\n▸ 进入工作区 回车\n" + tc.by + " s\n断开连接 d\n"
+			if !strings.Contains(plain(got), want) || !strings.Contains(got, accent.Render(tc.inUse)) {
+				t.Errorf("%s:\n%s", name, plain(got))
+			}
 		}
-		if first, _, _ := strings.Cut(tc.want, "\n"); first != "" && !strings.Contains(got, yellow.Render(first)) {
-			t.Errorf("%s: not yellow: %q", name, got)
-		}
-		if strings.Contains(got, "个人页") {
-			t.Errorf("%s:\n%s", name, plain(got))
-		}
+	}
+	// A device with a third route keeps the list, and says so too.
+	three := joinStatus(control.AccelJoinJoining, "普通")
+	three.Routes = &[]string{"加速", "普通", "备用"}
+	if got := plain(render(fxView(&three))); !strings.Contains(got, "\n线路 "+fallen+"\n") || !strings.Contains(got, "\n换线路 加速 s\n") {
+		t.Errorf("three routes:\n%s", got)
 	}
 }
 
@@ -820,12 +830,15 @@ func TestRenderGolden(t *testing.T) {
 	narrow.done = &outcome{action: "连接", code: codes.NoRecentHandshake}
 	narrow.note = keysHint
 
+	accelOff := joinStatus(control.AccelJoinNone, "普通")
+	accelOff.Route = ptr("普通")
+
 	for name, v := range map[string]view{
 		"connected": fxView(&up), "stale": fxView(&stale), "disconnected": fxView(&down), "connecting": fxView(&connecting),
 		"daemon-unreachable": unreachable, "no-answer": noAnswerView, "loading": fxView(nil), "route-list": listing,
 		"route-prompt": promptView, "outcome-failure": failed, "pending-update": fxView(&pending), "no-color": colorless,
-		"narrow": narrow, "join-dialling": fxView(ptr(joinStatus(control.AccelJoinJoining, "加速"))),
-		"join-joining": fxView(ptr(joinStatus(control.AccelJoinJoining, "普通"))), "join-failed": fxView(ptr(joinStatus(control.AccelJoinFailed, "普通"))),
+		"narrow": narrow, "accel-on": fxView(ptr(joinStatus(control.AccelJoinJoined, "加速"))),
+		"accel-fallen-back": fxView(ptr(joinStatus(control.AccelJoinJoining, "普通"))), "accel-off": fxView(&accelOff),
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := stripSGR(render(v)) + "\n"

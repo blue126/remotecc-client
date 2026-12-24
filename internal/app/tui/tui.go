@@ -220,8 +220,8 @@ func (m model) update(msg tea.Msg) (model, tea.Cmd) {
 		}
 		m.querying = false
 		m.status, m.failure, m.late, m.now = msg.status, msg.code, msg.late, msg.at
-		if len(routesOf(m.status)) == 0 {
-			m.listing = false // nothing to pick from; s gives the note
+		if len(routesOf(m.status)) == 0 || accelSwitch(m.status) {
+			m.listing = false // nothing to pick from
 		}
 		m.follow()
 		return m, nil
@@ -234,6 +234,16 @@ func (m model) update(msg tea.Msg) (model, tea.Cmd) {
 			s := *m.status
 			s.AutoCheck = msg.state == control.SwitchOn
 			m.status = &s
+		}
+		if (msg.action == menuAccelOn || msg.action == menuAccelOff) && !msg.late && msg.code == codes.RouteChanged {
+			// The card and the item show it. The copy of the code would read
+			// as if 加速 worked already.
+			m.done = nil
+			if m.status != nil {
+				s := *m.status
+				s.Route = &msg.route // until the next status, as above
+				m.status = &s
+			}
 		}
 		if msg.action == actionRoute && !msg.late && msg.code == codes.RouteChanged {
 			switch {
@@ -285,7 +295,8 @@ func joinReported(s *control.StatusData) bool { return s != nil && s.AccelJoin !
 
 // follow applies the status just taken to the watch. One of 加速 ends when
 // the daemon reports how far it is with joining, and any does while that is
-// not done: the screen offers other ways then. Apart from that, a handshake later
+// not done or 加速 is a switch: the daemon and the switch are the way back
+// then. Apart from that, a handshake later
 // than the switch ends it, prompt included; without one, a watch that is
 // due prompts. A failed query has no handshake. The handshake has whole
 // seconds, cut off: one in the second of the answer may be later than the
@@ -295,7 +306,7 @@ func (m *model) follow() {
 	if w == nil {
 		return
 	}
-	if unjoined(m.status) || w.route == bundle.RouteAccelerated && joinReported(m.status) {
+	if unjoined(m.status) || accelSwitch(m.status) || w.route == bundle.RouteAccelerated && joinReported(m.status) {
 		m.watch = nil
 		return
 	}
@@ -374,6 +385,9 @@ func (m model) key(k tea.KeyPressMsg) (model, tea.Cmd) {
 	}
 	switch name {
 	case "s":
+		if accelSwitch(m.status) {
+			return m.toggleAccel()
+		}
 		routes := routesOf(m.status)
 		switch {
 		case len(routes) == 0:
@@ -389,20 +403,11 @@ func (m model) key(k tea.KeyPressMsg) (model, tea.Cmd) {
 		return m, nil
 	case "b":
 		back := m.back()
-		if back == "" && unjoined(m.status) {
-			back = bundle.RouteDirect
-		}
 		if back == "" {
 			break // the hint
 		}
 		m.watch, m.listing, m.done, m.waiting = nil, false, nil, waitingBack
 		return m, m.act(actionMsg{action: actionBack, route: back}, control.CmdRoute, control.RouteArgs{Name: back})
-	case "t":
-		if !unjoined(m.status) {
-			break // the hint
-		}
-		m.watch, m.listing, m.done, m.waiting = nil, false, nil, waitingRejoin
-		return m, m.act(actionMsg{action: actionRejoin}, control.CmdRoute, control.RouteArgs{Name: bundle.RouteAccelerated})
 	}
 	if m.listing && slices.Contains([]string{"r", "c", "d", "a"}, name) {
 		m.listing = false // another action
@@ -487,6 +492,21 @@ func (m model) pick(i int) (model, tea.Cmd) {
 	}
 	m.listing, m.watch, m.done, m.waiting = false, nil, nil, waitingRoute
 	return m, m.act(msg, control.CmdRoute, control.RouteArgs{Name: msg.route})
+}
+
+// toggleAccel turns 加速 on or off: it selects the route that the item of
+// the menu says. No watch follows, as the daemon falls back by itself.
+func (m model) toggleAccel() (model, tea.Cmd) {
+	if m.status.Route == nil {
+		m.note = needTunnel
+		return m, nil
+	}
+	label, route := accelToggle(m.status)
+	m.watch, m.done, m.waiting = nil, nil, waitingAccelOn
+	if route == bundle.RouteDirect {
+		m.waiting = waitingAccelOff
+	}
+	return m, m.act(actionMsg{action: label, route: route}, control.CmdRoute, control.RouteArgs{Name: route})
 }
 
 // refresh asks for the status, unless a query runs.

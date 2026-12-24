@@ -94,20 +94,19 @@ const (
 	backHint = "按 b 切回“%s”。"
 	keyBack  = "切回“%s”"
 
-	// The state of joining 加速, under the card, while the daemon reports it
-	// (control.StatusData.AccelJoin): the tunnel uses 普通 meanwhile, 加速 is
-	// dialled and 普通 not used yet, and it failed, with the reasons on the
-	// next line.
-	joiningDirect = "正在接入加速网络，暂时使用普通线路"
-	joiningFirst  = "正在接入加速网络"
-	joinFailed    = "加速网络暂时无法接入，正在使用普通线路"
-	joinReasons   = "可能原因：你的另外两个网络正在使用，或接入服务暂时不可用"
-	// The two items of the menu that go with it: the first selects 加速
-	// again, the second 普通.
-	menuRejoin    = "重新接入"
-	menuDirect    = "切回普通"
-	actionRejoin  = "重新接入"
-	waitingRejoin = "正在重新接入……"
+	// The switch of 加速 (R3), in place of the list of routes on a device
+	// with 加速 and 普通 (see accelSwitch): the labels of its item, which
+	// also name the action, and the lines while it runs.
+	menuAccelOn     = "打开加速"
+	menuAccelOff    = "关闭加速"
+	waitingAccelOn  = "正在打开加速……"
+	waitingAccelOff = "正在关闭加速……"
+	// fallenBack follows 普通 in the row of the routes while 加速 is on and
+	// does not work; the daemon returns to it by itself.
+	fallenBack = "（加速暂时不通，恢复后自动切换）"
+	// needTunnel answers s while the switch does not show: without a tunnel
+	// the daemon does not say whether 加速 is on.
+	needTunnel = "连接后才能打开或关闭加速。"
 
 	// The menu under the card (R11): the labels of its items, the arrow
 	// between the current and the other route in the value of menuRoute,
@@ -145,8 +144,6 @@ type item struct{ id, key, label, value string }
 const (
 	itemBack    = "back"
 	itemEnter   = "enter"
-	itemRejoin  = "rejoin"
-	itemDirect  = "direct"
 	itemRoute   = "route"
 	itemConnect = "connect"
 	itemAuto    = "auto"
@@ -154,8 +151,9 @@ const (
 )
 
 // menuItems are the items of the menu for the status s, with the switch
-// back to back first when back is set: 切回, 进入工作区 with a status, 重新接入
-// and 切回普通 while 加速 is not joined, 换线路 with routes, 连接 or 断开连接, the auto check with a status, 退出.
+// back to back first when back is set: 切回, 进入工作区 with a status, 打开加速
+// or 关闭加速 on a device with that switch, else 换线路 with routes, 连接 or
+// 断开连接, the auto check with a status, 退出.
 func menuItems(s *control.StatusData, back string) []item {
 	var items []item
 	if back != "" {
@@ -164,10 +162,13 @@ func menuItems(s *control.StatusData, back string) []item {
 	if s != nil {
 		items = append(items, item{itemEnter, "enter", menuEnter, ""})
 	}
-	if unjoined(s) {
-		items = append(items, item{itemRejoin, "t", menuRejoin, ""}, item{itemDirect, "b", menuDirect, ""})
-	}
-	if len(routesOf(s)) > 0 {
+	switch {
+	case accelSwitch(s):
+		if s.Route != nil {
+			label, _ := accelToggle(s)
+			items = append(items, item{itemRoute, "s", label, ""})
+		}
+	case len(routesOf(s)) > 0:
 		items = append(items, item{itemRoute, "s", menuRoute, routeValue(s)})
 	}
 	connect := item{itemConnect, "c", menuUp, ""}
@@ -191,17 +192,22 @@ func unjoined(s *control.StatusData) bool {
 	return s != nil && (s.AccelJoin == control.AccelJoinJoining || s.AccelJoin == control.AccelJoinFailed)
 }
 
-// joinLines are the lines about joining 加速, none unless unjoined.
-func joinLines(s *control.StatusData) []string {
-	switch {
-	case !unjoined(s):
-		return nil
-	case s.AccelJoin == control.AccelJoinFailed:
-		return []string{yellow.Render(joinFailed), joinReasons}
-	case s.RouteActive != nil && *s.RouteActive == bundle.RouteDirect:
-		return []string{yellow.Render(joiningDirect)}
+// accelSwitch reports whether 加速 is a switch on the screen: the device has
+// the routes 加速 and 普通 and no other, and the daemon falls back from the
+// one to the other by itself. Otherwise the routes are a list to pick from.
+func accelSwitch(s *control.StatusData) bool {
+	routes := routesOf(s)
+	return joinReported(s) && len(routes) == 2 &&
+		slices.Contains(routes, bundle.RouteAccelerated) && slices.Contains(routes, bundle.RouteDirect)
+}
+
+// accelToggle is the label of the switch of 加速 for the selected route of s,
+// and the route that it selects.
+func accelToggle(s *control.StatusData) (label, route string) {
+	if s.Route != nil && *s.Route == bundle.RouteAccelerated {
+		return menuAccelOff, bundle.RouteDirect
 	}
-	return []string{yellow.Render(joiningFirst)}
+	return menuAccelOn, bundle.RouteAccelerated
 }
 
 // routeValue is the value of the item 换线路: the current route and the
@@ -342,15 +348,12 @@ type line struct{ head, text, measure string }
 // handshake grows, and from one state with a status to another.
 var widestShake = time.DateTime + "（" + age(59*time.Minute) + "）"
 
-// render returns the screen: the card, the lines about joining 加速 and
-// about the last key or action under it, the menu or the list of routes, the note, and the line
+// render returns the screen: the card, the lines about the last key or
+// action under it, the menu or the list of routes, the note, and the line
 // under the menu or the list last.
 func render(v view) string {
 	top := card(v)
 	var blocks [][]string
-	if lines := joinLines(v.status); lines != nil {
-		blocks = append(blocks, lines)
-	}
 	if d := v.done; d != nil {
 		blocks = append(blocks, outcomeLines(d, v.recovery))
 	}
@@ -499,7 +502,9 @@ func cardLines(v view) []line {
 	)
 }
 
-// routeRow is the value of the row of the routes: the routes of the
+// routeRow is the value of the row of the routes. With the switch of 加速,
+// and while the daemon has fallen back, it is the route that carries the
+// traffic alone, with fallenBack in the second case. Else the routes of the
 // device with the current one in the accent and the others muted, marked
 // with current on a terminal without colours. Without a current route, or
 // with one the device does not list, the current route alone, or none.
@@ -507,6 +512,15 @@ func routeRow(s *control.StatusData, colorless bool) string {
 	cur, routes := orNone(s.Route), routesOf(s)
 	if cur == none {
 		return none
+	}
+	if fallen := unjoined(s) && s.RouteActive != nil && *s.RouteActive != cur; fallen || accelSwitch(s) {
+		if s.RouteActive != nil {
+			cur = *s.RouteActive
+		}
+		if fallen {
+			return accent.Render(cur) + fallenBack
+		}
+		return accent.Render(cur)
 	}
 	if !slices.Contains(routes, cur) {
 		return accent.Render(cur)

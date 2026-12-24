@@ -50,7 +50,7 @@ sudo remotecc install --json
 ```sh
 remotecc verify --json   # 检查守护进程、隧道、握手、证书指纹和 ssh；通过时是 CONNECTION_VERIFIED
 remotecc status --json   # 隧道状态、最近一次握手、远程桌面地址
-remotecc                 # 状态界面（连接、断开、按 s 换线路、自动检查更新）；按回车进入工作区（需要在员工自己的终端窗口里运行）
+remotecc                 # 状态界面（连接、断开、按 s 打开或关闭加速、自动检查更新）；按回车进入工作区（需要在员工自己的终端窗口里运行）
 ```
 
 也可以 `mosh <员工ID>-vm` 或 `ssh <员工ID>-vm` 登录。
