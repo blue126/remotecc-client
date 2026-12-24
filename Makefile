@@ -30,7 +30,7 @@ GENERATED := docs/contracts/result-codes.md docs/contracts/tui-copy.md docs/cont
 FUZZTIME ?= 60s
 FUZZPKG  := ./internal/core/control
 
-.PHONY: build test fuzz cross clean check-version generate check-generated vectors checkbundle
+.PHONY: build test fuzz cross installer clean check-version generate check-generated vectors checkbundle
 
 check-version:
 	@if [ -z "$(strip $(VERSION))" ]; then \
@@ -102,6 +102,15 @@ cross: check-version
 		echo "building $$out"; \
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o "$$out" ./cmd/remotecc; \
 	done
+
+# The other files of a release: SHA256SUMS and install.sh, which pins VERSION and
+# the sums of the macOS builds in DIST ("make cross" makes them).
+DIST ?= dist
+installer: check-version
+	@cd "$(DIST)" && shasum -a 256 remotecc_darwin_amd64 remotecc_darwin_arm64 > SHA256SUMS
+	@sum() { awk -v f="remotecc_darwin_$$1" '$$2 == f { print $$1 }' "$(DIST)/SHA256SUMS"; }; \
+		sed -e 's/@VERSION@/$(VERSION)/g' -e "s/@SUM_AMD64@/$$(sum amd64)/" -e "s/@SUM_ARM64@/$$(sum arm64)/" \
+			install.sh.in > "$(DIST)/install.sh"
 
 clean:
 	rm -rf bin dist

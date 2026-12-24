@@ -14,38 +14,21 @@ Only macOS is supported for now (Apple silicon and Intel).
 - The employee's account is an administrator of this Mac (can use `sudo`).
 - Do not let the employee send the device bundle, private keys, verification codes or authorization links to anyone, and do not paste them into a chat.
 
-## 1. Download and place the program
-
-Run this as one command: it downloads the program for the Mac's chip from [GitHub Releases](https://github.com/blue126/remotecc-client/releases/latest), checks it against `SHA256SUMS`, and puts it in `/usr/local/bin`, a directory only administrators can change. Do not split it: the later lines need the variable and the directory the earlier ones set.
+## 1. Install or update
 
 ```sh
-(
-  set -e
-  arch=$(uname -m); [ "$arch" = x86_64 ] && arch=amd64
-  cd "$(mktemp -d)"
-  curl -fsSLO "https://github.com/blue126/remotecc-client/releases/latest/download/remotecc_darwin_${arch}"
-  curl -fsSLO "https://github.com/blue126/remotecc-client/releases/latest/download/SHA256SUMS"
-  grep " remotecc_darwin_${arch}\$" SHA256SUMS | shasum -a 256 -c -
-  sudo mkdir -p /usr/local/bin
-  sudo install -m 0755 "remotecc_darwin_${arch}" /usr/local/bin/remotecc
-)
+curl -fsSL https://github.com/blue126/remotecc-client/releases/latest/download/install.sh | sh -s -- --json
 ```
 
-The check line must print `OK`; if it does not, the command stops before anything is placed, and you stop too. The program has to run from a directory only root can change; from anywhere else install refuses (`BINARY_SIGNATURE_INVALID`).
+The same command installs remotecc and later updates it. It downloads the program for the Mac's chip from [GitHub Releases](https://github.com/blue126/remotecc-client/releases/latest), checks its SHA-256, puts it in `/usr/local/bin`, a directory only administrators can change, and runs `sudo remotecc install`. Do not put `sudo` in front: it asks for the administrator password when it needs it. If the download fails or does not match, it stops before anything is changed, and you stop too. An update restarts the background service of remotecc, so the tunnel drops for a moment.
 
-## 2. Install
-
-```sh
-sudo remotecc install --json
-```
-
-It looks for the device bundle in `~/Downloads`: `remotecc-device-bundle.zip`, the `remotecc-device-bundle` folder Safari unpacks it into, or a `device-bundle.zip` with its `device-bundle.sha256` beside it. If the bundle is elsewhere, give its path: `sudo remotecc install --json /path/to/remotecc-device-bundle.zip` (or the unpacked folder).
+It looks for the device bundle in `~/Downloads`: `remotecc-device-bundle.zip`, the `remotecc-device-bundle` folder Safari unpacks it into, or a `device-bundle.zip` with its `device-bundle.sha256` beside it. An update needs to find it too. If the bundle is elsewhere, give its path (or that of the unpacked folder) after `--json`.
 
 Install registers the system service, brings up the tunnel, waits for the first handshake and then checks the connection; this takes up to about two minutes. Ctrl-C does not interrupt it.
 
 A result of `INSTALLED` means it is done. Install adds a block managed by remotecc at the top of `~/.ssh/config`; the existing content is left as it was.
 
-## 3. Check and use
+## 2. Check and use
 
 ```sh
 remotecc verify --json   # checks the daemon, tunnel, handshake, certificate pin and ssh; CONNECTION_VERIFIED when it passes
@@ -71,12 +54,31 @@ Common result codes:
 | `BUNDLE_NOT_FOUND` | Have the employee download the device bundle from "我的工作区" (My workspace), or give its path after install. |
 | `BUNDLE_AMBIGUOUS` | `~/Downloads` holds several device bundles: pick one of those the output lists and give its path after install. |
 | `BUNDLE_SIGNATURE_INVALID` | The device bundle is damaged or was changed: do not use it, download it again; if it still fails, contact the administrator. |
-| `BINARY_SIGNATURE_INVALID` | The program is not in a directory only administrators can change: place it as in step 1 and install again. |
+| `BINARY_SIGNATURE_INVALID` | The program is not in a directory only administrators can change: install again with the command of step 1. |
 | `INSTALL_ROLLED_BACK` | No connection to the Hub within two minutes; install was undone and the computer is as it was: check the network and install again; if it still fails, give the output to the administrator. |
 | `INSTALLED_VERIFY_FAILED` | Installed, but the check failed: handle the `verify` result code in the output, then install again. |
 | `SSH_CONFIG_UNSAFE` | `~/.ssh/config` is a link or a special file and remotecc left it alone: make it a regular file and install again. |
 | `NO_RECENT_HANDSHAKE` | The tunnel is up but the Hub does not answer: check internet access, try another network; if it persists, contact the administrator. |
 | `TLS_PIN_FAILED` | The remote desktop certificate is wrong and the connection may be intercepted: do not open that address; contact the administrator. |
+
+## Download and place the program by hand
+
+For when you do not want to run a script from the network: this takes the place of the command above; run `sudo remotecc install --json` after it. Run it as one command and do not split it: the later lines need the variable and the directory the earlier ones set.
+
+```sh
+(
+  set -e
+  arch=$(uname -m); [ "$arch" = x86_64 ] && arch=amd64
+  cd "$(mktemp -d)"
+  curl -fsSLO "https://github.com/blue126/remotecc-client/releases/latest/download/remotecc_darwin_${arch}"
+  curl -fsSLO "https://github.com/blue126/remotecc-client/releases/latest/download/SHA256SUMS"
+  grep " remotecc_darwin_${arch}\$" SHA256SUMS | shasum -a 256 -c -
+  sudo mkdir -p /usr/local/bin
+  sudo install -m 0755 "remotecc_darwin_${arch}" /usr/local/bin/remotecc
+)
+```
+
+The check line must print `OK`; if it does not, the command stops before anything is placed, and you stop too. The program has to run from a directory only root can change; from anywhere else install refuses (`BINARY_SIGNATURE_INVALID`).
 
 ## Notes
 
