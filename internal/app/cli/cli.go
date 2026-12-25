@@ -88,7 +88,8 @@ type Result struct {
 	// the registry says to run install, or, when that would not help, what
 	// it left (install.Result.NextStep), and, once it succeeded, how to
 	// connect again when the device had a legacy tunnel; install says
-	// which device it could not clean up after (install.Result.NextStep).
+	// which device it could not clean up after (install.Result.NextStep);
+	// status --logs says how to get the log.
 	// The stderr of scripts keeps the registry's text, which is the
 	// contract.
 	NextStep string
@@ -111,7 +112,7 @@ func Commands() []Command {
 	return []Command{
 		{Name: "version", Summary: "print the build version", Run: runVersion},
 		{Name: "daemon", Summary: "run the daemon (started by the system service)", Run: runDaemon},
-		{Name: "status", Summary: "show the state of the daemon and the tunnel", Run: runStatus},
+		{Name: "status", Summary: "show the state of the daemon and the tunnel (--logs: and the recent log)", Run: runStatus},
 		{Name: "verify", Summary: "check the daemon, tunnel, handshake, certificate and workspace", Run: runVerify},
 		{Name: "install", Summary: "install from the device bundle (run with sudo)", Run: runInstall},
 		{Name: "uninstall", Summary: "remove remotecc from this computer (run with sudo)", Run: runUninstall},

@@ -254,6 +254,46 @@ func (c *Client) Status(ctx context.Context) (StatusData, error) {
 	return data, nil
 }
 
+// LogLine is one line of the log of the daemon.
+type LogLine struct {
+	Text string
+	// Truncated says that Text is only the beginning of the line.
+	Truncated bool
+}
+
+// Logs asks for the recent log of the daemon, page by page, and returns its
+// lines, the oldest first. The code is codes.OK once all pages have arrived.
+// Any other code is the answer of the daemon to a page, such as
+// codes.CommandRejected from a daemon that does not know the command, or
+// when the log was rotated away meanwhile; the lines are those until then,
+// as they are with an error.
+func (c *Client) Logs(ctx context.Context) ([]LogLine, codes.Code, error) {
+	var lines []LogLine
+	for cursor := ""; ; {
+		resp, err := c.Call(ctx, CmdLogs, LogsArgs{Cursor: cursor})
+		if err != nil {
+			return lines, "", err
+		}
+		if resp.Code != codes.OK {
+			return lines, resp.Code, nil
+		}
+		var data LogsData
+		if json.Unmarshal(resp.Data, &data) != nil || string(resp.Data) == "null" {
+			return lines, "", ErrProtocol
+		}
+		for i, text := range data.Lines {
+			lines = append(lines, LogLine{Text: text, Truncated: data.Truncated && i == len(data.Lines)-1})
+		}
+		if resp.Next == nil {
+			return lines, codes.OK, nil
+		}
+		if !validCursor(*resp.Next) || *resp.Next == cursor {
+			return lines, "", ErrProtocol
+		}
+		cursor = *resp.Next
+	}
+}
+
 // Close closes the connection.
 func (c *Client) Close() error { return c.conn.Close() }
 
@@ -289,6 +329,32 @@ func (c *Client) cause(ctx context.Context, err error) error {
 // CodeOf gives the result code of an error. A daemon that took the
 // connection but did not answer in time is a *NoAnswerError.
 func QueryStatus(ctx context.Context, d port.ControlDialer) (StatusData, error) {
+	return queryStatus(ctx, d, nil)
+}
+
+// LogsResult is what QueryStatusAndLogs got of the log.
+type LogsResult struct {
+	Lines []LogLine
+	// Code is codes.OK when Lines are all of the recent log. Otherwise it
+	// says why they are not, as Client.Logs does, or is that of CodeOf when
+	// the connection failed on the way.
+	Code codes.Code
+}
+
+// QueryStatusAndLogs is QueryStatus and then Client.Logs, on the same
+// connection. The error is that of the status alone.
+func QueryStatusAndLogs(ctx context.Context, d port.ControlDialer) (StatusData, LogsResult, error) {
+	var logs LogsResult
+	s, err := queryStatus(ctx, d, func(c *Client) {
+		var err error
+		if logs.Lines, logs.Code, err = c.Logs(ctx); err != nil {
+			logs.Code = CodeOf(err)
+		}
+	})
+	return s, logs, err
+}
+
+func queryStatus(ctx context.Context, d port.ControlDialer, then func(*Client)) (StatusData, error) {
 	conn, err := d.Dial(ctx)
 	if err != nil {
 		return StatusData{}, err
@@ -299,6 +365,9 @@ func QueryStatus(ctx context.Context, d port.ControlDialer) (StatusData, error) 
 	}
 	defer c.Close()
 	s, err := c.Status(ctx)
+	if err == nil && then != nil {
+		then(c)
+	}
 	return s, unanswered(err, false)
 }
 

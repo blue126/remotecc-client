@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -403,4 +405,93 @@ func TestNoAnswer(t *testing.T) {
 		t.Errorf("ended status: %v", err)
 	}
 	d.Wait()
+}
+
+// pagedLogs hands out pages in turn; the cursor of a page is its number.
+func pagedLogs(pages ...Result) Handler {
+	return Handle(func(_ context.Context, args LogsArgs) (Result, error) {
+		n := 0
+		if args.Cursor != "" {
+			n = int(args.Cursor[0] - '0')
+		}
+		res := pages[n]
+		if n < len(pages)-1 {
+			res.Next = string(rune('0' + n + 1))
+		}
+		return res, nil
+	})
+}
+
+func page(truncated bool, lines ...string) Result {
+	return Result{Code: codes.OK, Data: LogsData{Lines: lines, Truncated: truncated}}
+}
+
+func TestClientLogs(t *testing.T) {
+	status := Handle(func(context.Context, NoArgs) (Result, error) {
+		return Result{Code: codes.OK, Data: StatusData{Version: "1.2.3"}}, nil
+	})
+	rejected := Result{Code: codes.CommandRejected}
+	for name, tc := range map[string]struct {
+		logs Handler
+		want string
+		code codes.Code
+	}{
+		"empty":         {pagedLogs(page(false)), "[]", codes.OK},
+		"pages":         {pagedLogs(page(false, "a", "b"), page(true, "c"), page(false, "<\"d")), `[{a false} {b false} {c true} {<"d false}]`, codes.OK},
+		"rotated away":  {pagedLogs(page(false, "a"), rejected), "[{a false}]", codes.CommandRejected},
+		"older daemon":  {Handler{}, "[]", codes.CommandRejected},
+		"no logs data":  {pagedLogs(page(false, "a"), Result{Code: codes.OK}), "[{a false}]", codes.DaemonNotRunning},
+		"failed":        {pagedLogs(page(false, "a"), Result{}), "[{a false}]", codes.InternalError},
+		"the same page": {Handle(func(context.Context, LogsArgs) (Result, error) { r := page(false, "a"); r.Next = "x"; return r, nil }), "[{a false} {a false}]", codes.DaemonNotRunning},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := start(t, options{handlers: map[string]Handler{CmdStatus: status, CmdLogs: tc.logs}})
+			dials := 0
+			dialer := &fake.ControlDialer{Handler: func(conn net.Conn) {
+				dials++
+				server, _, err := h.lis.Dial(context.Background(), employee)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				go func() { _, _ = io.Copy(server, conn); _ = server.Close() }()
+				_, _ = io.Copy(conn, server)
+				_ = conn.Close()
+			}}
+			s, logs, err := QueryStatusAndLogs(context.Background(), dialer)
+			if err != nil || s.Version != "1.2.3" {
+				t.Fatalf("%+v, %v", s, err)
+			}
+			if got := fmt.Sprint(logs.Lines); got != tc.want || logs.Code != tc.code {
+				t.Errorf("%s, %s; want %s, %s", got, logs.Code, tc.want, tc.code)
+			}
+			if dials != 1 {
+				t.Errorf("%d connections", dials)
+			}
+		})
+	}
+}
+
+func TestQueryStatusAndLogsWithoutStatus(t *testing.T) {
+	_, logs, err := QueryStatusAndLogs(context.Background(), &fake.ControlDialer{Err: port.ErrNoEndpoint})
+	if !errors.Is(err, port.ErrNoEndpoint) || logs.Lines != nil {
+		t.Errorf("%+v, %v", logs, err)
+	}
+}
+
+// TestFits compares with the longest line there is.
+func TestFits(t *testing.T) {
+	res := page(false, "")
+	res.Next = strings.Repeat("c", maxCursor)
+	line, _ := success(longestID, res)
+	if !validID(longestID) || len(line) < maxID*2 {
+		t.Fatalf("%s", line)
+	}
+	room := MaxLine - len(line)
+	for extra, want := range map[int]bool{0: true, 1: false} {
+		res.Data = LogsData{Lines: []string{strings.Repeat("x", room+extra)}}
+		if got := Fits(res); got != want {
+			t.Errorf("%d bytes more than fit: %v", extra, got)
+		}
+	}
 }

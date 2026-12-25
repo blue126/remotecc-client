@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"path"
 	"runtime"
+	"strconv"
 	"strings"
 )
 
@@ -118,6 +119,23 @@ func installLog(goos string, roots Roots) (File, error) {
 		f.Path = path.Join(path.Dir(f.Path), "install.log")
 	}
 	return f, nil
+}
+
+const (
+	// LogMaxSize is the most bytes that daemon.log and install.log grow to
+	// before they are rotated.
+	LogMaxSize = 10_000_000
+	// LogBackups is how many rotated files are kept beside each of them.
+	LogBackups = 2
+)
+
+// RotatedLog returns the n-th rotated file of a log, 1 being the latest: the
+// log's own name with ".1", ".2" and so on. For 0 it is the log itself.
+func RotatedLog(log File, n int) File {
+	if n > 0 {
+		log.Path += "." + strconv.Itoa(n)
+	}
+	return log
 }
 
 // ServiceLabel is the name the daemon is registered under with the system

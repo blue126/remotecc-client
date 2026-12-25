@@ -28,7 +28,7 @@ func TestSystemPorts(t *testing.T) {
 		"NetEvents": reflect.TypeOf(d.NetEvents) == reflect.TypeFor[*darwin.NetEvents](),
 		"OpenTUN":   d.OpenTUN != nil,
 		// Filled in by runOn, or left to their defaults.
-		"Version": d.Version == "", "Roots": d.Roots == paths.Roots{}, "Bind": d.Bind == nil, "Log": d.Log == nil,
+		"Version": d.Version == "", "Roots": d.Roots == paths.Roots{}, "Bind": d.Bind == nil, "Log": d.Log == nil, "Logs": d.Logs == nil,
 	} {
 		if !ok {
 			t.Errorf("%s: %#v", name, reflect.ValueOf(d).FieldByName(name).Interface())
@@ -131,5 +131,49 @@ func TestOpenLogRefuses(t *testing.T) {
 				t.Errorf("%v, want %v", err, tc.is)
 			}
 		})
+	}
+}
+
+// TestOpenLogFileRotates rotates the log of the daemon role: the new file has
+// the same mode and checks, and what is written after goes into it.
+func TestOpenLogFileRotates(t *testing.T) {
+	data := t.TempDir()
+	f, err := paths.DaemonLog(paths.Roots{Program: data, Data: data})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := openLogFile(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := store.(*rotatingLog)
+	defer l.Close()
+	if l.limit != paths.LogMaxSize {
+		t.Errorf("limit %d", l.limit)
+	}
+	l.limit = 10
+	for _, line := range []string{"one\n", "12345678\n", "three\n", "12345679\n"} {
+		l.put(t, line)
+	}
+	l.wantFiles(t, "12345679\n", "three\n", "12345678\n")
+	for i := range 1 + paths.LogBackups {
+		if info, err := os.Lstat(l.path(i)); err != nil || info.Mode() != 0o600 {
+			t.Errorf("%s: %v, %v", l.path(i), info, err)
+		}
+	}
+	if got := l.read(t, 3); got != "three\n" {
+		t.Errorf("read %q", got)
+	}
+
+	// A link in place of a rotated file is not followed.
+	target := filepath.Join(t.TempDir(), "target")
+	if err := os.WriteFile(target, []byte("MARKER"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.Remove(l.path(1)), os.Symlink(target, l.path(1))); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := l.ReadAt(3, make([]byte, 6), 0); n != 0 || !errors.Is(err, syscall.ELOOP) {
+		t.Errorf("read %d bytes through a link, %v", n, err)
 	}
 }

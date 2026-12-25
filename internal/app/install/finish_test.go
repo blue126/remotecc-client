@@ -499,7 +499,8 @@ func TestStateDirMode(t *testing.T) {
 	}
 }
 
-// install.log keeps what was there and stays within its limit.
+// install.log keeps what was there, a text line of an earlier version too,
+// and is rotated when it would get too long.
 func TestInstallLogAppends(t *testing.T) {
 	e := newTestEnv(t)
 	wantCode(t, Run(e.deps, Request{}), codes.Installed)
@@ -511,9 +512,101 @@ func TestInstallLogAppends(t *testing.T) {
 	if strings.Count(log, "result INSTALLED") != 2 || !strings.Contains(log, "2026-12-07T10:00:00Z") {
 		t.Errorf("install.log %q", log)
 	}
-	must(t, e.priv.WriteFileAtomic(installLogPath, []byte(strings.Repeat("x\n", maxInstallLog)), 0o600))
+	wantJSONLines(t, log)
+
+	const text = "2026-12-07T08:00:00Z result INSTALLED\n"
+	must(t, e.priv.WriteFileAtomic(installLogPath, []byte(text), 0o600))
 	wantCode(t, Run(e.deps, Request{}), codes.Installed)
-	if log := e.read(installLogPath); len(log) > maxInstallLog || !strings.Contains(log, "result INSTALLED") || !strings.HasPrefix(log, "x\n") {
-		t.Errorf("install.log of %d bytes", len(log))
+	log, ok := strings.CutPrefix(e.read(installLogPath), text)
+	if !ok {
+		t.Errorf("install.log %q", log)
+	}
+	wantJSONLines(t, log)
+
+	// Each full log is moved on; the third is dropped.
+	full := func(c string) string { return strings.Repeat(c+"\n", maxInstallLog/2) }
+	for _, c := range []string{"a", "b", "c"} {
+		must(t, e.priv.WriteFileAtomic(installLogPath, []byte(full(c)), 0o600))
+		wantCode(t, Run(e.deps, Request{}), codes.Installed)
+		if log := e.read(installLogPath); !strings.Contains(log, "result INSTALLED") || strings.Contains(log, c+"\n"+c+"\n") {
+			t.Errorf("install.log of %d bytes", len(log))
+		}
+		if e.read(installLogPath+".1") != full(c) {
+			t.Errorf("install.log.1 is not the log before")
+		}
+	}
+	if e.read(installLogPath+".2") != full("b") {
+		t.Error("install.log.2 is not the log before that")
+	}
+	for _, n := range []string{".1", ".2"} {
+		if info, err := e.priv.Lstat(installLogPath + n); err != nil || info.Mode() != 0o600 {
+			t.Errorf("%s: %v, %v", n, info, err)
+		}
+	}
+	if _, err := e.priv.Lstat(installLogPath + ".3"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a fourth file: %v", err)
+	}
+	// daemon.log belongs to the daemon.
+	for _, c := range append(e.priv.Reads(), e.priv.Writes()...) {
+		if strings.HasPrefix(c.Path, root+"/logs/daemon.log") {
+			t.Errorf("%s of %s", c.Op, c.Path)
+		}
+	}
+}
+
+// wantJSONLines checks the form of the lines of install.log.
+func wantJSONLines(t *testing.T, log string) {
+	t.Helper()
+	for line := range strings.Lines(log) {
+		var m map[string]string
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Errorf("%v: %q", err, line)
+			continue
+		}
+		if at, err := time.Parse(time.RFC3339, m["time"]); err != nil || at.Location() != time.UTC || m["level"] != "INFO" || m["msg"] == "" || m["component"] != "install" || len(m) != 4 {
+			t.Errorf("line %q", line)
+		}
+	}
+}
+
+// TestInstallLogRotationFails cuts a rotation short at each of its writes: the
+// lines are written all the same, with a warning, and the next run rotates.
+func TestInstallLogRotationFails(t *testing.T) {
+	for _, failing := range []string{".1", ".2"} {
+		for _, replaced := range []bool{false, true} {
+			e := newTestEnv(t)
+			must(t, e.priv.MkdirAll(root+"/logs", 0o700))
+			old := strings.Repeat("x\n", maxInstallLog/2)
+			for n, data := range map[string]string{"": old, ".1": "one\n", ".2": "two\n"} {
+				must(t, e.priv.WriteFileAtomic(installLogPath+n, []byte(data), 0o600))
+			}
+			e.priv.FailWrite(installLogPath+failing, errors.New("injected"), replaced)
+			l := newInstallLog(e.clock)
+			l.add("first")
+			written, warning := l.write(e.priv, roots)
+			if written != installLogPath || !strings.Contains(warning, "cannot rotate install.log") {
+				t.Errorf("%s: %q, %q", failing, written, warning)
+			}
+			if log := e.read(installLogPath); !strings.HasPrefix(log, old) || !strings.Contains(log, `"msg":"first"`) {
+				t.Errorf("%s: install.log of %d bytes", failing, len(log))
+			}
+			before := e.read(installLogPath)
+			e.priv.FailWrite(installLogPath+failing, nil, false)
+			l = newInstallLog(e.clock)
+			l.add("second")
+			if written, warning := l.write(e.priv, roots); written != installLogPath || warning != "" {
+				t.Errorf("%s: %q, %q", failing, written, warning)
+			}
+			if log := e.read(installLogPath); strings.Contains(log, "x") || !strings.Contains(log, `"msg":"second"`) {
+				t.Errorf("%s: install.log of %d bytes", failing, len(log))
+			}
+			if e.read(installLogPath+".1") != before {
+				t.Errorf("%s: install.log.1 is not the log before", failing)
+			}
+			entries, err := e.priv.ReadDir(root + "/logs")
+			if err != nil || len(entries) != 3 {
+				t.Errorf("%s: %d files, %v", failing, len(entries), err)
+			}
+		}
 	}
 }

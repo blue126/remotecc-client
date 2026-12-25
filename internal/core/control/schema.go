@@ -18,7 +18,7 @@ import (
 // express is only described, and checked by the code.
 type ConstraintTable struct {
 	// Fields has exactly one entry for every field of Hello, Request,
-	// Response, StatusData and the argument types of the commands.
+	// Response, StatusData, LogsData and the argument types of the commands.
 	Fields []bundle.Constraint
 	// Commands has exactly one entry for every command.
 	Commands []CommandConstraint
@@ -55,7 +55,7 @@ const (
 
 // Constraints returns the constraint table of the control schema.
 func Constraints() ConstraintTable {
-	const hello, request, response, status = "Hello", "Request", "Response", "StatusData"
+	const hello, request, response, status, logs = "Hello", "Request", "Response", "StatusData", "LogsData"
 	maxRoutes := bundle.MaxEndpoints
 	return ConstraintTable{
 		Fields: []bundle.Constraint{
@@ -74,7 +74,7 @@ func Constraints() ConstraintTable {
 			{Object: response, Field: "code", Pattern: codePattern,
 				Description: "Result code; its meaning and next step are in result-codes.md. Adding result codes is a compatible change."},
 			{Object: response, Field: "data", Types: []string{"object", "null"},
-				Description: "Result data, an object or null; the data of status is $defs/status_data."},
+				Description: "Result data, an object or null; the data of status is $defs/status_data, that of logs $defs/logs_data."},
 			{Object: response, Field: "next",
 				Description: "Cursor of the next page, sent back unchanged as the cursor of logs; null when there is no next page."},
 
@@ -109,6 +109,11 @@ func Constraints() ConstraintTable {
 			{Object: status, Field: "problem", Pattern: codePattern,
 				Description: "Result code for why there is no tunnel although one is wanted, when the employee can do something about it: ROUTE_CONFLICT (another network interface holds the workspace or device address; the daemon connects again by itself once it is free). null otherwise. Absent from a daemon before Story 2.2. More codes may be added."},
 
+			{Object: logs, Field: "lines",
+				Description: "Whole lines of the daemon's log, oldest first, without their newlines; each is a JSON object as the daemon wrote it. Empty when there is no log."},
+			{Object: logs, Field: "truncated",
+				Description: "true when the only line of this page is longer than a page and just its beginning is given; the next page goes on with the line after it."},
+
 			{Object: "RouteArgs", Field: "name", Pattern: routeNamePattern, MaxLength: bundle.MaxEndpointNameRunes,
 				Description: "Route name: 1 to 32 code points, no white space or control characters (white space other than the space is checked separately by the daemon); looked up among the current device's routes by equality only."},
 			{Object: "AutoCheckArgs", Field: "state", Enum: []string{string(SwitchOn), string(SwitchOff)},
@@ -124,7 +129,7 @@ func Constraints() ConstraintTable {
 			{CmdCheckUpdate, "Checks for updates."},
 			{CmdApplyUpdate, "Installs an update."},
 			{CmdSetAutoCheck, "Turns automatic update checks on or off."},
-			{CmdLogs, "Fetches one page of logs."},
+			{CmdLogs, "Fetches one page of the daemon's recent log, oldest first; the data is logs_data. Without a cursor it starts with the first whole line of the last 256 KiB; following next leads to the end the log had at that request. A cursor that is invalid, of an earlier run of the daemon, or whose file has been rotated away gets COMMAND_REJECTED."},
 		},
 	}
 }
@@ -157,6 +162,12 @@ func Examples() []json.RawMessage {
 	if !ok {
 		panic("control: the status example does not encode")
 	}
+	logs, ok := success("5", Result{Code: codes.OK, Data: LogsData{
+		Lines: []string{`{"time":"2026-11-20T08:00:00Z","level":"INFO","msg":"tunnel_up"}`},
+	}})
+	if !ok {
+		panic("control: the logs example does not encode")
+	}
 	lines := [][]byte{
 		mustEncode(Hello{V: Version}),
 		mustEncode(Request{ID: "1", Cmd: CmdStatus}),
@@ -164,6 +175,7 @@ func Examples() []json.RawMessage {
 		status,
 		mustEncode(Request{ID: "4", Cmd: CmdSetAutoCheck, Args: encodeArgs(AutoCheckArgs{State: SwitchOff})}),
 		mustEncode(Request{ID: "5", Cmd: CmdLogs, Args: encodeArgs(LogsArgs{})}),
+		logs,
 		failure(nil, codes.CommandRejected),
 	}
 	out := make([]json.RawMessage, len(lines))

@@ -101,7 +101,7 @@ snap > /tmp/before; <运行该项的命令>; snap > /tmp/after; diff /tmp/before
 | `~/.ssh/config` 写入失败 | `sudo chflags uchg ~/.ssh` 后装（禁止在目录中改名），之后 `sudo chflags nouchg ~/.ssh` | `SSH_CONFIG_WRITE_FAILED`；`shasum ~/.ssh/config` 前后相同；守护进程照常运行 |
 | 隧道起不来时回滚 | 干净系统上让测试 Hub 不可达（例如断开 Hub 的 WireGuard 端口）后装 | 约 120 s 后 `INSTALL_ROLLED_BACK`；plist 已删除、`sudo launchctl list com.github.blue126.remotecc` 报找不到；`ifconfig -l` 与 `netstat -rn -f inet` 与安装前相同 |
 | verify 失败 | 隧道能起来但让 verify 失败（例如测试 Hub 的桌面证书换成另一张） | `INSTALLED_VERIFY_FAILED`，JSON 的 `verify` 为 verify 的码（如 `TLS_PIN_FAILED`），终端里有 `Connection check: Certificate fingerprint mismatch (TLS_PIN_FAILED): …` 与 `What to do: …`，末行指向 install.log；服务仍在运行；恢复后重跑 install 得 `INSTALLED` |
-| install.log | `sudo ls -la "$ROOT/logs/install.log"`；`sed -n 2p ~/EmployeeWorkspace/remotecc/<device_id>/client-key | sudo grep -cFf /dev/stdin "$ROOT/logs/install.log"`（私钥经管道传入，不上命令行） | `-rw-------` root；每次运行一段，末行 `result <码>`；grep 计数为 0（不含私钥） |
+| install.log | `sudo ls -la "$ROOT/logs/install.log"`；`sed -n 2p ~/EmployeeWorkspace/remotecc/<device_id>/client-key | sudo grep -cFf /dev/stdin "$ROOT/logs/install.log"`（私钥经管道传入，不上命令行） | `-rw-------` root；每次运行一段，每行一个 JSON 对象（`time`、`level`、`msg`、`component` 为 `install`），末行的 `msg` 为 `result <码>`（旧版本留下的文本行原样保留）；grep 计数为 0（不含私钥） |
 | 手动运行 daemon | 员工身份运行 `bin/remotecc daemon` | `NEEDS_ADMIN`，终端里有一行英文指向 `sudo remotecc install`（守护进程由系统服务运行） |
 
 完成本节后，第二节各项即可执行。

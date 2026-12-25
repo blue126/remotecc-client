@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"io"
 	"log/slog"
 	"time"
 
@@ -19,9 +18,10 @@ type host struct {
 	// ports returns Deps with every port set, the clock included, for the
 	// roots and the instance lock file. It touches no file.
 	ports func(roots paths.Roots, lock paths.File) Deps
-	// openLog opens the log file for appending, and creates it and its
-	// directory if needed. It writes nothing into the file.
-	openLog func(f paths.File) (io.WriteCloser, error)
+	// openLog opens the log file for appending and for reading, and creates
+	// it and its directory if needed. It writes nothing into the file, and
+	// does not rotate it before the first write.
+	openLog func(f paths.File) (logStore, error)
 	// run is Run.
 	run func(ctx context.Context, deps Deps) error
 }
@@ -40,7 +40,7 @@ func runOn(ctx context.Context, version string, h host) error {
 	if err != nil {
 		return failed("invalid directories", codes.InternalError, err)
 	}
-	logFile, err := paths.DaemonLog(roots)
+	logPath, err := paths.DaemonLog(roots)
 	if err != nil {
 		return failed("invalid directories", codes.InternalError, err)
 	}
@@ -55,12 +55,12 @@ func runOn(ctx context.Context, version string, h host) error {
 	}
 	// Opening the log writes nothing, so that an instance that finds the
 	// lock taken leaves no trace in it.
-	w, err := h.openLog(logFile)
+	w, err := h.openLog(logPath)
 	if err != nil {
 		return failed("cannot open the log", codes.InternalError, err)
 	}
 	defer w.Close()
-	deps.Log = slog.New(slog.NewJSONHandler(w, nil))
+	deps.Log, deps.Logs = slog.New(slog.NewJSONHandler(w, nil)), w
 	return h.run(ctx, deps)
 }
 

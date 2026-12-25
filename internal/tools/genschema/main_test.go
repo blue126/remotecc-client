@@ -461,7 +461,7 @@ func TestControlSchemaShape(t *testing.T) {
 	doc := controlSchema(t)
 	defs := doc["$defs"].(map[string]any)
 	var names []any
-	open := map[string]bool{helloDef: true, requestDef: true, responseDef: true, statusDef: true}
+	open := map[string]bool{helloDef: true, requestDef: true, responseDef: true, statusDef: true, logsDef: true}
 	for _, c := range control.Commands() {
 		names = append(names, c.Name)
 		open[argsPrefix+c.Name] = false
@@ -651,6 +651,7 @@ func TestControlSchemaAccepts(t *testing.T) {
 		"request extra key":     `{"id":"1","cmd":"status","args":{},"trace":true}`,
 		"status response":       `{"id":"1","code":"OK","data":` + status + `,"next":null}`,
 		"status with new field": `{"id":"1","code":"OK","data":` + strings.TrimSuffix(status, "}") + `,"uptime":5},"next":null}`,
+		"logs page":             `{"id":"1","code":"OK","data":{"lines":["{\"msg\":\"tunnel_up\"}"],"truncated":false},"next":"abc"}`,
 		"failure with null id":  `{"id":null,"code":"PROTOCOL_MISMATCH","data":null,"next":null}`,
 		"page with next":        `{"id":"9","code":"OK","data":{},"next":"abc"}`,
 		"response with new key": `{"id":"1","code":"NEW_CODE_2","data":null,"next":null,"hint":"x"}`,
@@ -662,6 +663,11 @@ func TestControlSchemaAccepts(t *testing.T) {
 	}
 	if err := schemacheck.ValidateDef(schema, statusDef, []byte(status)); err != nil {
 		t.Errorf("status data: %v", err)
+	}
+	for _, logs := range []string{`{"lines":[],"truncated":false}`, `{"lines":["a","b"],"truncated":true,"new":1}`} {
+		if err := schemacheck.ValidateDef(schema, logsDef, []byte(logs)); err != nil {
+			t.Errorf("logs data %s: %v", logs, err)
+		}
 	}
 	routes := strings.Replace(status, `"routes":null`, `"routes":["加速","普通","a","b","c","d","e","f"]`, 1)
 	if err := schemacheck.ValidateDef(schema, statusDef, []byte(routes)); err != nil {
@@ -718,6 +724,8 @@ func TestControlSchemaRejects(t *testing.T) {
 		"route_active a number":  {statusDef, strings.Replace(valid, `"route_active":null`, `"route_active":1`, 1), "$/route_active", "type"},
 		"problem not a code":     {statusDef, strings.Replace(valid, `"problem":null`, `"problem":"conflict"`, 1), "$/problem", "pattern"},
 		"accel_join null":        {statusDef, strings.Replace(valid, `"accel_join":"none"`, `"accel_join":null`, 1), "$/accel_join", "type"},
+		"log line an object":     {logsDef, `{"lines":[{}],"truncated":false}`, "$/lines/0", "type"},
+		"logs without truncated": {logsDef, `{"lines":[]}`, "$", "required"},
 		"status without tunnel":  {statusDef, `{"version":"1.0.0","device_id":null,"auto_check":true,"route":null,"last_handshake":null}`, "$", "required"},
 	} {
 		err := schemacheck.ValidateDef(schema, tc.def, []byte(tc.line))

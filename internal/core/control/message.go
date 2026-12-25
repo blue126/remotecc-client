@@ -144,6 +144,17 @@ type StatusData struct {
 	Problem *codes.Code `json:"problem"`
 }
 
+// LogsData is the data of a response to CmdLogs: one page of the log. Every
+// key is always present; keys may be added.
+type LogsData struct {
+	// Lines are whole lines of the log, the oldest first, without their
+	// newlines.
+	Lines []string `json:"lines"`
+	// Truncated says that the line of this page is longer than a page: it is
+	// the only one, and only its beginning.
+	Truncated bool `json:"truncated"`
+}
+
 // object decodes line as exactly one JSON object. Keys are kept as they are
 // and the last of several equal keys counts.
 func object(line []byte) (map[string]json.RawMessage, bool) {
@@ -256,6 +267,17 @@ func failure(id *string, code codes.Code) []byte {
 		panic("control: " + err.Error()) // strings and nulls cannot fail
 	}
 	return line
+}
+
+// longestID is a request ID whose encoding is the longest: every character of
+// it is escaped.
+var longestID = strings.Repeat(`"`, maxID)
+
+// Fits reports whether the response line with res is at most MaxLine bytes,
+// whatever the ID of the request. A handler that pages asks it.
+func Fits(res Result) bool {
+	_, ok := success(longestID, res)
+	return ok
 }
 
 // success returns the line of a response with the result of a handler, or

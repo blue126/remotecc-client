@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/blue126/remotecc-client/internal/core/codes"
@@ -14,20 +15,33 @@ import (
 // the answer of the daemon (10 s), the certificate (5 s) and ssh (30 s).
 const connectTimeout = 60 * time.Second
 
+// optLogs makes status show the recent log of the daemon too.
+const optLogs = "--logs"
+
 // runStatus asks the daemon for its status, over the control channel alone:
 // it never reaches the network. The result is OK whatever the state of the
 // tunnel, unless the daemon names a problem that keeps it from connecting:
-// then it is that code.
+// then it is that code. With --logs it also asks for the recent log; when not
+// all of it arrives, the result has what did, and the code for that unless the
+// daemon names a problem.
 func runStatus(deps Deps, args []string) Result {
-	if len(args) > 0 {
-		return Result{Code: codes.InvalidArgument, Detail: "status takes no arguments"}
+	withLogs := len(args) == 1 && args[0] == optLogs
+	if len(args) > 0 && !withLogs {
+		return Result{Code: codes.InvalidArgument, Detail: "status takes no arguments but " + optLogs}
 	}
 	if deps.Control == nil {
 		return Result{Code: codes.UnsupportedEnvironment, Detail: "status is not available on this operating system yet"}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
 	defer cancel()
-	s, err := control.QueryStatus(ctx, deps.Control)
+	var s control.StatusData
+	var logs control.LogsResult
+	var err error
+	if withLogs {
+		s, logs, err = control.QueryStatusAndLogs(ctx, deps.Control)
+	} else {
+		s, err = control.QueryStatus(ctx, deps.Control)
+	}
 	if err != nil {
 		return Result{Code: control.CodeOf(err), Fields: map[string]any{"version": deps.Version}, Detail: "the daemon did not answer"}
 	}
@@ -44,10 +58,35 @@ func runStatus(deps Deps, args []string) Result {
 	fields["last_handshake"] = s.LastHandshake
 	fields["auto_check"] = s.AutoCheck
 	fields["problem"] = s.Problem
+	res := Result{Code: codes.OK, Fields: fields, Plain: true, Lines: statusLines(deps.Version, s)}
 	if p := verify.Problem(s); p != "" {
-		return Result{Code: p, Fields: fields, Lines: statusLines(deps.Version, s)}
+		res.Code, res.Plain = p, false
 	}
-	return Result{Code: codes.OK, Fields: fields, Plain: true, Lines: statusLines(deps.Version, s)}
+	if withLogs {
+		addLogs(&res, logs)
+	}
+	return res
+}
+
+// addLogs adds the log to the result of status: in a terminal line by line
+// before the status, which stays in view that way. When the log is not
+// complete, a note says so; the code and the next step are about the log only
+// when status has no problem of its own to report.
+func addLogs(res *Result, logs control.LogsResult) {
+	lines := logLines(logs.Lines)
+	res.Fields["logs"] = lines
+	res.Lines = append(slices.Clone(lines), res.Lines...)
+	if logs.Code == codes.OK {
+		return
+	}
+	note, next := noteNoLogs, nextNoLogs
+	if len(lines) > 0 {
+		note, next = noteLogsCut, nextLogsCut
+	}
+	res.Notes = []string{note}
+	if res.Code == codes.OK {
+		res.Code, res.Plain, res.NextStep = logs.Code, false, next
+	}
 }
 
 // statusFields are the fields of the daemon that both commands show. None is

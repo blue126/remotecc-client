@@ -110,6 +110,8 @@ func validateSchema(root map[string]any, schema, inst any, at string) error {
 				_, match = inst.(map[string]any)
 			case "string":
 				_, match = inst.(string)
+			case "array":
+				_, match = inst.([]any)
 			default:
 				return fmt.Errorf("%s: unsupported type %v in schema", at, v)
 			}
@@ -124,6 +126,13 @@ func validateSchema(root map[string]any, schema, inst any, at string) error {
 			list, _ := v.([]any)
 			if !slices.ContainsFunc(list, func(e any) bool { return reflect.DeepEqual(e, inst) }) {
 				return fmt.Errorf("%s: value %v is not in the enum", at, inst)
+			}
+		case "items":
+			list, _ := inst.([]any)
+			for i, item := range list {
+				if err := validateSchema(root, v, item, fmt.Sprintf("%s/%d", at, i)); err != nil {
+					return err
+				}
 			}
 		case "required":
 			obj, _ := inst.(map[string]any)
@@ -696,8 +705,19 @@ func TestEnvelopeMatchesSchemaRequired(t *testing.T) {
 			t.Errorf("schema has no property for envelope field %q", f)
 		}
 	}
-	if len(props) != len(fields) {
+	// Of the fields of subcommands only the log of status --logs is declared.
+	if _, ok := props["logs"]; !ok || len(props) != len(fields)+1 {
 		t.Errorf("schema declares %d properties, envelope has %d fields", len(props), len(fields))
+	}
+	schema := loadSchema(t)
+	for logs, ok := range map[string]bool{`[]`: true, `["a","b"]`: true, `["a",1]`: false, `"a"`: false} {
+		var inst any
+		if err := json.Unmarshal([]byte(`{"schema_version":1,"code":"OK","logs":`+logs+`}`), &inst); err != nil {
+			t.Fatal(err)
+		}
+		if err := validateSchema(schema, schema, inst, "$"); (err == nil) != ok {
+			t.Errorf("logs %s: %v", logs, err)
+		}
 	}
 }
 

@@ -391,7 +391,7 @@ func newEnvAt(t *testing.T, roots paths.Roots) *env {
 	e.deps = Deps{
 		Version: "1.2.3", Roots: e.roots, Lock: e.lock, FS: e.fs, Control: e.lis,
 		Peers: &fake.PeerCred{ByConn: fake.PeerOf}, Clock: e.clock, NetConfig: e.nc, Resolver: e.res, NetEvents: e.ev,
-		OpenTUN: e.openTUN, Bind: e.bind, Log: e.log.logger(),
+		OpenTUN: e.openTUN, Bind: e.bind, Log: e.log.logger(), Logs: e.log,
 	}
 	return e
 }

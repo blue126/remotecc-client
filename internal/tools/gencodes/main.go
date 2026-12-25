@@ -145,6 +145,7 @@ type schemaDoc struct {
 type schemaProps struct {
 	SchemaVersion schemaConst `json:"schema_version"`
 	Code          schemaRef   `json:"code"`
+	Logs          schemaList  `json:"logs"`
 }
 
 type schemaConst struct {
@@ -154,6 +155,16 @@ type schemaConst struct {
 
 type schemaRef struct {
 	Ref string `json:"$ref"`
+}
+
+type schemaList struct {
+	Description string     `json:"description"`
+	Type        string     `json:"type"`
+	Items       schemaType `json:"items"`
+}
+
+type schemaType struct {
+	Type string `json:"type"`
 }
 
 type schemaDefs struct {
@@ -184,6 +195,11 @@ func renderSchema() ([]byte, error) {
 				Const:       codes.SchemaVersion,
 			},
 			Code: schemaRef{Ref: "#/$defs/code"},
+			Logs: schemaList{
+				Description: "Only from status --logs: the lines of the daemon's recent log, oldest first, each the text of a JSON object. A line longer than a page of the control protocol is cut and ends in \"… [truncated]\". When the log could not be fetched in full, these are the lines until then, and code says why (for example COMMAND_REJECTED), unless status has a problem to report (such as ROUTE_CONFLICT): then code stays that of the problem, and only the note on stderr says that the log is not complete.",
+				Type:        "array",
+				Items:       schemaType{Type: "string"},
+			},
 		},
 		Required:             []string{"schema_version", "code"},
 		AdditionalProperties: true,

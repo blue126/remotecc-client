@@ -33,7 +33,11 @@ From the result code registry in `internal/core/codes`:
   report them), `last_handshake`, `auto_check`, `vm_hostname`,
   `desktop_url` and `problem`, the result code for why there is no tunnel
   although one is wanted (`ROUTE_CONFLICT`, else null); that is then also the
-  `code` and the exit code of `status`, and of `verify`. `verify`
+  `code` and the exit code of `status`, and of `verify`. `status --logs` also
+  adds `logs`, the lines of the daemon's recent log, oldest first. When the
+  log cannot be fetched in full, `logs` has the lines until then and `code`
+  says why (for example `COMMAND_REJECTED` from an older daemon); a `problem`
+  keeps its own `code`, and then only the note on stderr says so. `verify`
   adds `checks`, the state (`ok`, `failed`, `skipped`) of each check in the
   order daemon, tunnel, handshake, tls_pin, ssh, workspace, and the device
   fields it got from the daemon. Both add `version`, the CLI's own.
@@ -48,9 +52,10 @@ From the message types, the command table and the constraint table in
 
 - `control-v1.schema.json`: JSON Schema (draft 2020-12) of one line of the
   control protocol between the daemon and its clients: hello, request and
-  response, with the status data and the arguments of every command under
-  `$defs`. The envelope, hello and status data are open; the arguments of a
-  command are closed. Rules a schema cannot express are in its descriptions.
+  response, with the status data, the logs data (`$defs/logs_data`, one page
+  of `logs`) and the arguments of every command under `$defs`. The envelope,
+  hello, status data and logs data are open; the arguments of a command are
+  closed. Rules a schema cannot express are in its descriptions.
   Members added to the status data are compatible within 1.0: since Story
   1.11 it also carries `employee_state_dir`, `vm_hostname`,
   `tls_certificate_sha256` and `desktop_url`, which `remotecc verify` needs

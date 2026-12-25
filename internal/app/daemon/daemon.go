@@ -45,6 +45,10 @@ type Deps struct {
 	// panic and not call back into the daemon. Nothing is written once Run has
 	// returned.
 	Log *slog.Logger
+	// Logs reads back what Log writes, for the command logs; nil means that
+	// the command is refused. The files belong to it alone: FS never opens
+	// them.
+	Logs LogReader
 }
 
 // ErrCleanup reports that the configuration of an interface may still be
@@ -154,18 +158,22 @@ func locked(ctx context.Context, deps Deps, up upFunc, log *logger) error {
 	c := newController(ctx, deps, log, up, store, files.WGKey.Path, st.AutoCheck)
 	c.stateDir = st.EmployeeStateDir // nothing runs yet
 	defer c.stop()
+	handlers := map[string]control.Handler{
+		control.CmdStatus:       control.Handle(c.status),
+		control.CmdUp:           control.Handle(c.up),
+		control.CmdDown:         control.Handle(c.down),
+		control.CmdRoute:        control.Handle(c.route),
+		control.CmdSetAutoCheck: control.Handle(c.setAutoCheck),
+	}
+	if deps.Logs != nil {
+		handlers[control.CmdLogs] = control.Handle(newLogPager(deps.Logs).logs)
+	}
 	srv, err := control.NewServer(control.Config{
 		Employee: employee,
 		Peers:    deps.Peers,
 		Clock:    deps.Clock,
-		Handlers: map[string]control.Handler{
-			control.CmdStatus:       control.Handle(c.status),
-			control.CmdUp:           control.Handle(c.up),
-			control.CmdDown:         control.Handle(c.down),
-			control.CmdRoute:        control.Handle(c.route),
-			control.CmdSetAutoCheck: control.Handle(c.setAutoCheck),
-		},
-		Report: log.control,
+		Handlers: handlers,
+		Report:   log.control,
 	})
 	if err != nil {
 		return startFailed(log, reasonServer, "cannot set up the control channel", err)

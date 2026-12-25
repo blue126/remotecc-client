@@ -11,6 +11,13 @@
     },
     "code": {
       "$ref": "#/$defs/code"
+    },
+    "logs": {
+      "description": "Only from status --logs: the lines of the daemon's recent log, oldest first, each the text of a JSON object. A line longer than a page of the control protocol is cut and ends in \"… [truncated]\". When the log could not be fetched in full, these are the lines until then, and code says why (for example COMMAND_REJECTED), unless status has a problem to report (such as ROUTE_CONFLICT): then code stays that of the problem, and only the note on stderr says that the log is not complete.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     }
   },
   "required": [

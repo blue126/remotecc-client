@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -283,6 +284,24 @@ func (b *syncBuffer) String() string {
 	return b.b.String()
 }
 
+// End, Size and ReadAt make it a daemon.LogReader with one file, so that the
+// command logs gives out what the daemon wrote.
+func (b *syncBuffer) End() (uint32, int64) { return 1, int64(len(b.String())) }
+
+func (b *syncBuffer) Size(file uint32) (int64, error) {
+	if file != 1 {
+		return 0, fs.ErrNotExist
+	}
+	return int64(len(b.String())), nil
+}
+
+func (b *syncBuffer) ReadAt(file uint32, p []byte, off int64) (int, error) {
+	if file != 1 {
+		return 0, fs.ErrNotExist
+	}
+	return strings.NewReader(b.String()).ReadAt(p, off)
+}
+
 // newLogs returns a logger at the lowest level, and what it writes.
 func newLogs() (*slog.Logger, *syncBuffer, *syncBuffer) {
 	var asJSON, asText syncBuffer
@@ -307,7 +326,7 @@ func TestNothingSecretShows(t *testing.T) {
 	m.lis.OnAccept = func() error { return f.get("accept") }
 	f.set("read "+m.files.Device.Path, tr.marker)
 	m.start(func(d *daemon.Deps) {
-		d.Log = log
+		d.Log, d.Logs = log, asJSON
 		d.FS = faultyFS{d.FS, f}
 		d.NetConfig = faultyNet{d.NetConfig, f}
 		d.Resolver = faultyResolver{&fake.Resolver{Hosts: map[string][]netip.Addr{host: {m.hub.Endpoint.Addr()}}}, f}
@@ -419,7 +438,7 @@ func TestNothingSecretShows(t *testing.T) {
 		code := "COMMAND_REJECTED"
 		args := "{}"
 		switch c.Name {
-		case control.CmdStatus, control.CmdUp:
+		case control.CmdStatus, control.CmdUp, control.CmdLogs:
 			code = "OK"
 		case control.CmdDown:
 			continue // below
@@ -442,6 +461,15 @@ func TestNothingSecretShows(t *testing.T) {
 	ask("down", "{}", "INTERNAL_ERROR")
 	logged(`"msg":"cleanup_failed","reason":"close","cause":"permission_denied"`)
 
+	// The whole log, as the employee gets it: all the failures are in it.
+	written := asJSON.String()
+	given := m.logs()
+	tr.scan(t, "logs", given)
+	if !strings.HasPrefix(given, written) || !strings.Contains(given, `"msg":"command_failed","reason":"panic","command":"up"`) {
+		t.Errorf("logs gave %d bytes, %d are written", len(given), len(written))
+	}
+	checkLog(t, given)
+
 	// The end, with everything failing.
 	f.set("accept", errors.Join(net.ErrClosed, tr.marker))
 	_ = m.dialed(port.Identity{Kind: port.IdentityUID, Value: "502"}) // wakes Accept
@@ -458,6 +486,32 @@ func TestNothingSecretShows(t *testing.T) {
 	tr.scan(t, "log, JSON", asJSON.String())
 	tr.scan(t, "log, text", asText.String())
 	checkLog(t, asJSON.String())
+}
+
+// logs returns the log as status --logs fetches it.
+func (m *machine) logs() string {
+	m.t.Helper()
+	c, _, err := m.lis.Dial(m.ctx, port.Identity{Kind: port.IdentityUID, Value: employeeUID})
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	client, err := control.Open(m.ctx, c)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	defer client.Close()
+	lines, code, err := client.Logs(m.ctx)
+	if err != nil || code != codes.OK {
+		m.t.Errorf("logs: %s, %v", code, err)
+	}
+	var b strings.Builder
+	for _, l := range lines {
+		if l.Truncated {
+			m.t.Error("a line was cut")
+		}
+		b.WriteString(l.Text + "\n")
+	}
+	return b.String()
 }
 
 // ask sends a command and returns the answer as it is.

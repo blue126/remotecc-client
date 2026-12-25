@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/blue126/remotecc-client/internal/core/bundle"
 	"github.com/blue126/remotecc-client/internal/core/codes"
+	"github.com/blue126/remotecc-client/internal/core/control"
 	"github.com/blue126/remotecc-client/internal/core/paths"
 	"github.com/blue126/remotecc-client/internal/core/state"
 	"github.com/blue126/remotecc-client/internal/port"
@@ -57,7 +59,7 @@ func TestCommands(t *testing.T) {
 			cl := e.dial(peer)
 			for _, req := range []string{
 				`"route","args":{"name":"主线路"}`, `"check-update","args":{}`, `"apply-update","args":null`,
-				`"logs","args":{}`, `"logs","args":{"cursor":"a"}`, `"route"`, `"dial"`,
+				`"logs","args":{"cursor":"a"}`, `"logs","args":{"cursor":""}`, `"route"`, `"dial"`,
 				`"set-auto-check"`, `"set-auto-check","args":{"state":"On"}`, `"set-auto-check","args":{"state":"on","x":""}`,
 			} {
 				if got := cl.exchange(`{"id":"2","cmd":` + req + `}`); got != `{"id":"2","code":"COMMAND_REJECTED","data":null,"next":null}` {
@@ -72,7 +74,20 @@ func TestCommands(t *testing.T) {
 			if got := cl.exchange(`{"id":"2","cmd":"set-auto-check","args":{"state":"on"}}`); got != `{"id":"2","code":"OK","data":null,"next":null}` {
 				t.Errorf("set-auto-check: %s", got)
 			}
-			for _, req := range []string{"up", "down", "status", "route", "set-auto-check"} {
+			// The log so far.
+			var logs struct {
+				Code string
+				Data control.LogsData
+				Next *string
+			}
+			got := cl.exchange(`{"id":"2","cmd":"logs"}`)
+			if err := json.Unmarshal([]byte(got), &logs); err != nil {
+				t.Fatal(err)
+			}
+			if text := strings.Join(logs.Data.Lines, "\n") + "\n"; logs.Code != "OK" || logs.Data.Truncated || logs.Next != nil || text != e.log.text() {
+				t.Errorf("logs: %s\nwant %s", got, e.log.text())
+			}
+			for _, req := range []string{"up", "down", "status", "route", "set-auto-check", "logs"} {
 				if got := cl.exchange(`{"id":"2","cmd":"` + req + `","args":{"x":""}}`); got != `{"id":"2","code":"COMMAND_REJECTED","data":null,"next":null}` {
 					t.Errorf("%s: %s", req, got)
 				}

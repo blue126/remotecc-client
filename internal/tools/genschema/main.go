@@ -426,6 +426,7 @@ const (
 	requestDef  = "request"
 	responseDef = "response"
 	statusDef   = "status_data"
+	logsDef     = "logs_data"
 	argsPrefix  = "args."
 )
 
@@ -460,7 +461,7 @@ func controlDocument(cmds []control.Command, table control.ConstraintTable, exam
 			"Which definition a line must meet depends on its position: the first line of either side is a hello "+
 			"(a daemon that refuses a connection sends a response instead); after it the client sends requests "+
 			"and the daemon answers each with a response. The root anyOf only says that a line fits one of them. "+
-			"Unknown members of a hello, a request, a response or status data are ignored, and the last of repeated members counts; "+
+			"Unknown members of a hello, a request, a response, status data or logs data are ignored, and the last of repeated members counts; "+
 			"the arguments of a command are closed. "+
 			"Rules a schema cannot express are in the descriptions and are checked by the daemon. "+
 			"Patterns are ECMA-262 regular expressions, as JSON Schema requires, and match the whole value; a trailing line feed never matches.",
@@ -538,13 +539,17 @@ func controlBody(r *renderer, cmds []control.Command, descs []control.CommandCon
 	if err != nil {
 		return nil, err
 	}
+	logs, err := def(reflect.TypeFor[control.LogsData](), "The data of a response to logs: one page. Every member is always present; members may be added.")
+	if err != nil {
+		return nil, err
+	}
 
 	// Missing and null arguments are the empty object. For a command with a
 	// required argument they are refused, so its arguments must be there as
 	// an object; for any other command, arguments that are an object must
 	// be its own.
 	var dispatch []any
-	defs := object{{helloDef, hello}, {requestDef, request}, {responseDef, response}, {statusDef, status}}
+	defs := object{{helloDef, hello}, {requestDef, request}, {responseDef, response}, {statusDef, status}, {logsDef, logs}}
 	for _, c := range cmds {
 		t := reflect.TypeOf(c.Args)
 		if t == nil || t.Kind() != reflect.Struct {

@@ -29,7 +29,7 @@ const (
 	CmdApplyUpdate = "apply-update"
 	// CmdSetAutoCheck turns the automatic update check on or off.
 	CmdSetAutoCheck = "set-auto-check"
-	// CmdLogs returns a page of the log.
+	// CmdLogs returns a page of the recent log of the daemon, a LogsData.
 	CmdLogs = "logs"
 )
 
@@ -223,8 +223,8 @@ type Handler struct {
 // when the server stops and 10 minutes after the request. An error, whatever
 // it is, is answered with codes.InternalError; its text is not sent.
 //
-// Paging is up to f, by the length of the whole encoded response line: one
-// longer than MaxLine is answered with codes.InternalError.
+// Paging is up to f, by the length of the whole encoded response line, which
+// Fits checks: one longer than MaxLine is answered with codes.InternalError.
 func Handle[A Args](f func(ctx context.Context, args A) (Result, error)) Handler {
 	if f == nil {
 		return Handler{}

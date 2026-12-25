@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"errors"
-	"io"
 	"os"
 	"runtime"
 	"slices"
@@ -38,17 +37,17 @@ type observed struct {
 
 // systemHost returns a host whose ports are those of e. euid is the
 // effective user ID it reports.
-func (e *env) systemHost(euid int, o *observed, w io.WriteCloser) host {
+func (e *env) systemHost(euid int, o *observed, w logStore) host {
 	return host{
 		euid: func() int { return euid },
 		ports: func(roots paths.Roots, lock paths.File) Deps {
 			o.ports++
 			o.roots, o.lock = roots, lock
 			d := e.deps
-			d.Version, d.Roots, d.Log = "", paths.Roots{}, nil
+			d.Version, d.Roots, d.Log, d.Logs = "", paths.Roots{}, nil, nil
 			return d
 		},
-		openLog: func(f paths.File) (io.WriteCloser, error) {
+		openLog: func(f paths.File) (logStore, error) {
 			o.opened++
 			o.log = f
 			if w == nil {
@@ -120,8 +119,8 @@ func TestSystem(t *testing.T) {
 				if o.roots != roots || o.lock != lock || o.log != logPath {
 					t.Errorf("roots %+v, lock %+v, log %+v", o.roots, o.lock, o.log)
 				}
-				if d := o.ran[0]; d.Version != "1.2.3" || d.Roots != roots || d.Log == nil {
-					t.Errorf("version %q, roots %+v, log %v", d.Version, d.Roots, d.Log)
+				if d := o.ran[0]; d.Version != "1.2.3" || d.Roots != roots || d.Log == nil || d.Logs != LogReader(w) {
+					t.Errorf("version %q, roots %+v, log %v, %v", d.Version, d.Roots, d.Log, d.Logs)
 				}
 				if n := w.closed.Load(); n != 1 {
 					t.Errorf("log closed %d times", n)

@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"errors"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -18,7 +17,7 @@ import (
 // returns: NEEDS_ADMIN when the effective user is not root, before any file
 // is touched, and otherwise those of Run.
 func System(ctx context.Context, version string) error {
-	return runOn(ctx, version, host{euid: os.Geteuid, ports: systemPorts, openLog: openLog, run: Run})
+	return runOn(ctx, version, host{euid: os.Geteuid, ports: systemPorts, openLog: openLogFile, run: Run})
 }
 
 // systemPorts returns the adapters of macOS. Making them touches no file.
@@ -38,10 +37,19 @@ func systemPorts(_ paths.Roots, lock paths.File) Deps {
 	}
 }
 
+// openLogFile opens the log f, which is rotated as it grows.
+func openLogFile(f paths.File) (logStore, error) {
+	l, err := openRotating(f, openLog, openLogRead)
+	if err != nil {
+		return nil, err
+	}
+	return l, nil
+}
+
 // openLog opens f for appending. It creates the directory of f, but not the
 // data root above it, and the file with the mode of f. Neither the directory
 // nor the file may be a symbolic link, and the file must be a regular one.
-func openLog(f paths.File) (io.WriteCloser, error) {
+func openLog(f paths.File) (*os.File, error) {
 	dir := filepath.Dir(f.Path)
 	if err := os.Mkdir(dir, paths.LogDirMode); err != nil && !errors.Is(err, fs.ErrExist) {
 		return nil, err
@@ -57,11 +65,27 @@ func openLog(f paths.File) (io.WriteCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
+	return regular(file)
+}
+
+// openLogRead opens the log file at path for reading. It must be a regular
+// file, not a symbolic link.
+func openLogRead(path string) (*os.File, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	return regular(file)
+}
+
+// regular returns file if it is a regular one, and closes it otherwise.
+func regular(file *os.File) (*os.File, error) {
+	info, err := file.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = &fs.PathError{Op: "open", Path: file.Name(), Err: syscall.EINVAL}
+	}
+	if err != nil {
 		_ = file.Close()
-		if err == nil {
-			err = &fs.PathError{Op: "open", Path: f.Path, Err: syscall.EINVAL}
-		}
 		return nil, err
 	}
 	return file, nil

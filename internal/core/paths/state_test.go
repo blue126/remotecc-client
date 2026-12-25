@@ -323,3 +323,15 @@ func TestEmployeeFilesAndSSHConfig(t *testing.T) {
 		t.Error("modes")
 	}
 }
+
+func TestRotatedLog(t *testing.T) {
+	log := File{Path: "/d/logs/daemon.log", Mode: 0o600}
+	for n, want := range []string{"/d/logs/daemon.log", "/d/logs/daemon.log.1", "/d/logs/daemon.log.2"} {
+		if got := RotatedLog(log, n); got != (File{Path: want, Mode: 0o600}) {
+			t.Errorf("%d: %+v", n, got)
+		}
+	}
+	if LogBackups != 2 || LogMaxSize > 10_000_000 {
+		t.Errorf("%d files of %d bytes", 1+LogBackups, LogMaxSize)
+	}
+}

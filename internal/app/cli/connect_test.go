@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -184,6 +185,125 @@ func TestStatusProblem(t *testing.T) {
 		t.Errorf("exit %d", exit)
 	}
 	wantLines(t, stdout, "✗ "+e.CLI.Label+": "+e.CLI.Meaning, "Tunnel: connecting", "Next step: "+e.CLI.NextStep, "(result code ROUTE_CONFLICT)")
+}
+
+// logsDaemon is scriptedDaemon(s) that answers logs with the answers in
+// turn: code, data and next of each.
+func logsDaemon(s control.StatusData, answers ...string) func(net.Conn) {
+	return func(conn net.Conn) {
+		defer conn.Close()
+		client, status := net.Pipe()
+		go scriptedDaemon(s)(status)
+		defer client.Close()
+		r, from := bufio.NewReader(conn), bufio.NewReader(client)
+		for {
+			line, err := r.ReadString('\n')
+			if err != nil {
+				return
+			}
+			var req struct{ ID, Cmd string }
+			_ = json.Unmarshal([]byte(line), &req)
+			var answer string
+			if req.Cmd == control.CmdLogs {
+				if len(answers) == 0 {
+					return // the connection is lost
+				}
+				answer = fmt.Sprintf(`{"id":%q,%s}`+"\n", req.ID, answers[0])
+				answers = answers[1:]
+			} else {
+				_, _ = client.Write([]byte(line))
+				answer, _ = from.ReadString('\n')
+			}
+			if _, err := conn.Write([]byte(answer)); err != nil {
+				return
+			}
+		}
+	}
+}
+
+const (
+	logsPage1    = `"code":"OK","data":{"lines":["{\"msg\":\"tunnel_up\"}","{\"msg\":\"route_changed\"}"],"truncated":false},"next":"p2"`
+	logsPage2    = `"code":"OK","data":{"lines":["{\"msg\":\"long"],"truncated":true},"next":null`
+	logsRejected = `"code":"COMMAND_REJECTED","data":null,"next":null`
+)
+
+// TestStatusLogs has status --logs, in a terminal and as JSON.
+func TestStatusLogs(t *testing.T) {
+	schema := loadSchema(t)
+	conflict := codes.RouteConflict
+	problem := fixtureStatus()
+	problem.Tunnel, problem.Problem = control.TunnelStateConnecting, &conflict
+	first := []string{`{"msg":"tunnel_up"}`, `{"msg":"route_changed"}`}
+	for name, tc := range map[string]struct {
+		status  control.StatusData
+		answers []string
+		want    codes.Code
+		logs    []string
+		note    string
+	}{
+		"all":             {fixtureStatus(), []string{logsPage1, logsPage2}, codes.OK, append(first[:2:2], `{"msg":"long… [truncated]`), ""},
+		"none":            {fixtureStatus(), []string{`"code":"OK","data":{"lines":[],"truncated":false},"next":null`}, codes.OK, []string{}, ""},
+		"problem":         {problem, []string{logsPage1, logsPage2}, conflict, append(first[:2:2], `{"msg":"long… [truncated]`), ""},
+		"problem, no log": {problem, []string{logsRejected}, conflict, []string{}, noteNoLogs},
+		"rotated away":    {fixtureStatus(), []string{logsPage1, logsRejected}, codes.CommandRejected, first, noteLogsCut},
+		"older daemon":    {fixtureStatus(), []string{logsRejected}, codes.CommandRejected, []string{}, noteNoLogs},
+		"lost":            {fixtureStatus(), []string{logsPage1}, codes.DaemonNotRunning, first, noteLogsCut},
+	} {
+		t.Run(name, func(t *testing.T) {
+			deps := func() Deps {
+				c := newConnectDeps(tc.status)
+				c.dialer.Handler = logsDaemon(tc.status, tc.answers...)
+				return c.deps()
+			}
+			stdout, stderr, exit := runCLI(Commands(), deps(), "status", "--logs")
+			assertContract(t, schema, stdout, stderr, exit, tc.want)
+			var line struct {
+				Tunnel string
+				Logs   []string
+			}
+			if err := json.Unmarshal([]byte(stdout), &line); err != nil {
+				t.Fatal(err)
+			}
+			if line.Logs == nil || !slices.Equal(line.Logs, tc.logs) || line.Tunnel != string(tc.status.Tunnel) {
+				t.Errorf("stdout %s", stdout)
+			}
+			if tc.note != "" && !strings.Contains(stderr, tc.note) {
+				t.Errorf("stderr %q", stderr)
+			}
+
+			stdout, _, exit = runCLI(Commands(), terminal(deps()), "status", "--logs")
+			if exit != tc.want.ExitCode() {
+				t.Errorf("exit %d", exit)
+			}
+			// The lines as they are, one after the other, then the status.
+			if want := strings.Join(append(tc.logs[:len(tc.logs):len(tc.logs)], "Tunnel: "+string(tc.status.Tunnel)), "\n") + "\n"; !strings.Contains("\n"+stdout, "\n"+want) {
+				t.Errorf("terminal %s", stdout)
+			}
+			if tc.note != "" {
+				wantLines(t, stdout, tc.note, "(result code "+string(tc.want)+")")
+			}
+			if tc.status.Problem != nil {
+				e, _ := codes.Lookup(conflict)
+				wantLines(t, stdout, "✗ "+e.CLI.Label+": "+e.CLI.Meaning, "Next step: "+e.CLI.NextStep)
+			}
+		})
+	}
+	// The daemon that does not run: no logs member.
+	d := fixtureDeps()
+	d.Control = &fake.ControlDialer{Err: port.ErrNoEndpoint}
+	stdout, stderr, exit := runCLI(Commands(), d, "status", "--logs")
+	assertContract(t, schema, stdout, stderr, exit, codes.DaemonNotRunning)
+	// Without --logs the command is not sent, and there is no logs member.
+	c := newConnectDeps(fixtureStatus())
+	c.dialer.Handler = logsDaemon(fixtureStatus())
+	if stdout, _, exit := runCLI(Commands(), c.deps(), "status"); exit != 0 || strings.Contains(stdout, `"logs"`) {
+		t.Errorf("status: %s", stdout)
+	}
+	for _, args := range [][]string{{"--logs", "x"}, {"--log"}, {"--logs", "--logs"}} {
+		if _, stderr, exit := runCLI(Commands(), fixtureDeps(), append([]string{"status"}, args...)...); exit != 2 || !strings.Contains(stderr, "status takes no arguments but --logs") {
+			t.Errorf("%q: %q, %d", args, stderr, exit)
+		}
+	}
 }
 
 func TestStatusFailures(t *testing.T) {

@@ -277,6 +277,27 @@ func statusLines(version string, s control.StatusData) []string {
 	}
 }
 
+// logLines are the lines of the log as they are shown, never nil. What was
+// cut says so.
+func logLines(lines []control.LogLine) []string {
+	out := make([]string, 0, len(lines))
+	for _, l := range lines {
+		if l.Truncated {
+			l.Text += "… [truncated]"
+		}
+		out = append(out, l.Text)
+	}
+	return out
+}
+
+// What status --logs says when it did not get all of the log.
+const (
+	noteLogsCut = "The log is not complete: the daemon stopped sending it after the lines shown."
+	nextLogsCut = "Run remotecc status --logs again."
+	noteNoLogs  = "The daemon did not send its log. A daemon older than this program may not have the command for it."
+	nextNoLogs  = "Run remotecc status --logs again; if the versions of client and daemon differ, run sudo remotecc install first."
+)
+
 // Terminal lines for results whose detail a person must act on.
 const (
 	lineDaemonByHand = "The daemon is run by the system service, not by hand. To install or repair it: sudo remotecc install"

@@ -124,6 +124,12 @@ func TestSchemaShape(t *testing.T) {
 			Code struct {
 				Ref string `json:"$ref"`
 			} `json:"code"`
+			Logs struct {
+				Type  string `json:"type"`
+				Items struct {
+					Type string `json:"type"`
+				} `json:"items"`
+			} `json:"logs"`
 		} `json:"properties"`
 		Required             []string `json:"required"`
 		AdditionalProperties *bool    `json:"additionalProperties"`
@@ -145,6 +151,9 @@ func TestSchemaShape(t *testing.T) {
 	}
 	if doc.Type != "object" || doc.Properties.Code.Ref != "#/$defs/code" || doc.Defs.Code.Type != "string" {
 		t.Errorf("unexpected schema structure: %+v", doc)
+	}
+	if logs := doc.Properties.Logs; logs.Type != "array" || logs.Items.Type != "string" {
+		t.Errorf("logs = %+v", logs)
 	}
 	if doc.Properties.SchemaVersion.Const != codes.SchemaVersion {
 		t.Errorf("schema_version const = %d, want %d", doc.Properties.SchemaVersion.Const, codes.SchemaVersion)

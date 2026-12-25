@@ -47,6 +47,23 @@ func (l *logBuffer) text() string {
 	return l.b.String()
 }
 
+// End, Size and ReadAt make a logBuffer a LogReader with one file.
+func (l *logBuffer) End() (uint32, int64) { return 1, int64(len(l.text())) }
+
+func (l *logBuffer) Size(file uint32) (int64, error) {
+	if file != 1 {
+		return 0, fs.ErrNotExist
+	}
+	return int64(len(l.text())), nil
+}
+
+func (l *logBuffer) ReadAt(file uint32, p []byte, off int64) (int, error) {
+	if file != 1 {
+		return 0, fs.ErrNotExist
+	}
+	return strings.NewReader(l.text()).ReadAt(p, off)
+}
+
 func (l *logBuffer) logger() *slog.Logger {
 	return slog.New(slog.NewJSONHandler(l, &slog.HandlerOptions{Level: slog.LevelDebug}))
 }
