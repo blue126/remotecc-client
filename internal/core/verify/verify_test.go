@@ -247,6 +247,47 @@ func TestMatrix(t *testing.T) {
 	}
 }
 
+// TestCheckDesktopPin tells a certificate that differs from one that cannot
+// be read, which verify reports alike.
+func TestCheckDesktopPin(t *testing.T) {
+	done, cancel := context.WithCancel(context.Background())
+	cancel()
+	for name, tc := range map[string]struct {
+		ctx     context.Context
+		url     string
+		pin     string
+		leaf    []byte
+		leafErr error
+		want    Pin
+		calls   int
+	}{
+		"matches":         {url: desktop, pin: digest(leaf), leaf: leaf, want: PinMatches, calls: 1},
+		"upper case pin":  {url: desktop, pin: strings.ToUpper(digest(leaf)), leaf: leaf, want: PinMatches, calls: 1},
+		"differs":         {url: desktop, pin: digest(leaf), leaf: []byte("another"), want: PinDiffers, calls: 1},
+		"empty pin":       {url: desktop, pin: "", leaf: leaf, want: PinDiffers, calls: 1},
+		"unreachable":     {url: desktop, pin: digest(leaf), leafErr: errors.New("connection refused"), want: PinUnreadable, calls: 1},
+		"too late":        {ctx: done, url: desktop, pin: digest(leaf), leaf: leaf, want: PinUnreadable, calls: 1},
+		"not https":       {url: "http://" + gateway + ":8443/", pin: digest(leaf), leaf: leaf, want: PinUnreadable},
+		"without a port":  {url: "https://" + gateway + "/", pin: digest(leaf), leaf: leaf, want: PinUnreadable},
+		"with a password": {url: "https://u:p@" + gateway + ":8443/", pin: digest(leaf), leaf: leaf, want: PinUnreadable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := tc.ctx
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			f := &fake.Fetcher{Leaves: map[string][]byte{gateway + ":8443": tc.leaf}, LeafErr: tc.leafErr}
+			got, detail := CheckDesktopPin(ctx, f, tc.url, tc.pin)
+			if got != tc.want || (detail == "") != (got == PinMatches) {
+				t.Errorf("%d (%q), want %d", got, detail, tc.want)
+			}
+			if f.Calls() != tc.calls {
+				t.Errorf("%d connections, want %d", f.Calls(), tc.calls)
+			}
+		})
+	}
+}
+
 func TestSSHCommand(t *testing.T) {
 	e := newEnv(t, goodStatus())
 	if r := e.run(); r.Code != codes.ConnectionVerified {

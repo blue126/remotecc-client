@@ -15,6 +15,7 @@ import (
 	"github.com/blue126/remotecc-client/internal/core/bundle"
 	"github.com/blue126/remotecc-client/internal/core/codes"
 	"github.com/blue126/remotecc-client/internal/core/control"
+	"github.com/blue126/remotecc-client/internal/core/verify"
 	"github.com/blue126/remotecc-client/internal/port"
 )
 
@@ -26,6 +27,8 @@ const (
 	// the answer, and this the rest. It is at least as long as both, so
 	// that the answer of a slow up arrives.
 	actionTimeout = control.CommandTimeout + 2*control.ClientTimeout
+	// pinTimeout bounds the check of the certificate of the desktop (R10).
+	pinTimeout = 5 * time.Second
 )
 
 // refreshInterval is how often the screen asks for the status by itself,
@@ -51,6 +54,11 @@ type Deps struct {
 	// Clock gives the time against which the age of the handshake is
 	// shown, and the timer of the refresh.
 	Clock port.Clock
+	// Fetcher reads the certificate of the desktop of the workspace, and
+	// Browser opens the desktop once that is the pinned one. With either nil
+	// the screen does not offer the desktop.
+	Fetcher port.Fetcher
+	Browser port.Browser
 	// Location is the zone of the times shown; nil is UTC.
 	Location *time.Location
 	// Version is the version of this program.
@@ -59,10 +67,13 @@ type Deps struct {
 	// options are added to those of the program; tests set a window size,
 	// which a terminal gives by itself.
 	options []tea.ProgramOption
-	// queryTimeout and actionTimeout, when set, replace those of the
-	// package; tests shorten them.
-	queryTimeout, actionTimeout time.Duration
+	// queryTimeout, actionTimeout and pinTimeout, when set, replace those
+	// of the package; tests shorten them.
+	queryTimeout, actionTimeout, pinTimeout time.Duration
 }
+
+// canOpen reports whether the program can check and open the desktop.
+func (d Deps) canOpen() bool { return d.Fetcher != nil && d.Browser != nil }
 
 // timeouts returns the bounds of a query and of a command.
 func (d Deps) timeouts() (query, action time.Duration) {
@@ -125,6 +136,17 @@ type (
 		route, previous string
 		up              bool
 	}
+	// pinMsg is the outcome of the check of the certificate of the desktop
+	// at address.
+	pinMsg struct {
+		address string
+		pin     verify.Pin
+	}
+	// openedMsg is the end of opening address in the browser.
+	openedMsg struct {
+		address string
+		err     error
+	}
 	// tickMsg is the time to ask for the status again.
 	tickMsg struct{}
 	// hurryMsg is the time to ask again during a switch of 加速.
@@ -163,6 +185,7 @@ type model struct {
 	querying bool   // the query of seq runs
 	seq      int    // the number of the latest query; earlier answers are dropped
 	waiting  string // the text of the action that runs, empty without one
+	opening  bool   // the action that runs opens the desktop, and asks the daemon nothing
 	enter    bool   // the employee enters the workspace
 
 	listing bool   // the list of routes shows
@@ -216,7 +239,12 @@ func (m model) settle() model {
 }
 
 // items are the items of the menu as the screen shows them.
-func (m model) items() []item { return menuItems(m.status, m.back()) }
+func (m model) items() []item { return menuItems(m.status, m.back(), m.deps.canOpen()) }
+
+// commanding reports whether a command to the daemon runs: no status is
+// asked for until its answer. Opening the desktop is none, so the refresh
+// goes on.
+func (m model) commanding() bool { return m.waiting != "" && !m.opening }
 
 // back is the route the menu offers to switch back to, empty unless the
 // watch of a switch prompts.
@@ -247,7 +275,7 @@ func (m model) update(msg tea.Msg) (model, tea.Cmd) {
 		return m, nil
 	case hurryMsg:
 		m.hurry = false
-		if m.querying || m.waiting != "" {
+		if m.querying || m.commanding() {
 			return m, nil // the status that comes decides
 		}
 		return m.ask()
@@ -295,12 +323,31 @@ func (m model) update(msg tea.Msg) (model, tea.Cmd) {
 		w := *m.watch
 		w.due = true
 		m.watch = &w
-		if m.waiting != "" {
+		if m.commanding() {
 			return m, nil // the status after the action decides
 		}
 		return m.ask() // the answer to it decides, even a failure
+	case pinMsg:
+		switch msg.pin {
+		case verify.PinMatches:
+			m.waiting = waitingBrowser
+			return m, m.open(msg.address)
+		case verify.PinDiffers:
+			m.done = &outcome{action: menuDesktop, code: codes.TLSPinFailed}
+		default:
+			m.done = &outcome{lines: []string{yellow.Render(desktopUnreachable)}}
+		}
+		m.waiting, m.opening = "", false
+		return m, nil
+	case openedMsg:
+		m.waiting, m.opening = "", false
+		m.done = &outcome{lines: []string{green.Render(desktopOpened)}}
+		if msg.err != nil {
+			m.done = &outcome{lines: []string{yellow.Render(browserFailed), msg.address}}
+		}
+		return m, nil
 	case tickMsg:
-		if m.querying || m.waiting != "" {
+		if m.querying || m.commanding() {
 			return m, m.tick()
 		}
 		m, cmd := m.ask()
@@ -452,7 +499,7 @@ func (m model) key(k tea.KeyPressMsg) (model, tea.Cmd) {
 		m.watch, m.listing, m.done, m.waiting = nil, false, nil, waitingBack
 		return m, m.act(actionMsg{action: actionBack, route: back}, control.CmdRoute, control.RouteArgs{Name: back})
 	}
-	if m.listing && slices.Contains([]string{"r", "c", "d", "a"}, name) {
+	if m.listing && slices.Contains([]string{"r", "c", "d", "a", "o"}, name) {
 		m.listing = false // another action
 	}
 	switch name {
@@ -470,6 +517,14 @@ func (m model) key(k tea.KeyPressMsg) (model, tea.Cmd) {
 	case "d":
 		m.done, m.waiting, m.watch = nil, waitingDown, nil
 		return m, m.act(actionMsg{action: actionDown}, control.CmdDown, nil)
+	case "o":
+		address, pin, ok := desktopOf(m.status)
+		if !ok || !m.deps.canOpen() {
+			m.note = needDesktop
+			return m, nil
+		}
+		m.done, m.waiting, m.opening = nil, waitingPin, true
+		return m, m.checkPin(address, pin)
 	case "a":
 		// The opposite of what is shown; nothing without a status.
 		if m.status == nil {
@@ -574,7 +629,8 @@ func (m model) view() view {
 	vw := view{
 		status: m.status, failure: m.failure, late: m.late, done: m.done, note: m.note, waiting: m.waiting,
 		now: m.now, loc: m.deps.Location, version: m.deps.Version, recovery: m.recovery,
-		toDirect: !m.direct.IsZero() && m.waiting == "",
+		toDirect: !m.direct.IsZero() && !m.commanding(),
+		browser:  m.deps.canOpen(),
 		listing:  m.listing, cursor: m.cursor, sel: m.sel, selIndex: m.selIndex,
 		width: m.width, height: m.height, colorless: m.colorless,
 	}
@@ -631,6 +687,28 @@ func (m model) act(msg actionMsg, cmd string, args any) tea.Cmd {
 		}
 		return msg
 	}
+}
+
+// checkPin compares the certificate of the desktop at address with pin. The
+// answer carries address, the one to open: a later status may have another.
+func (m model) checkPin(address, pin string) tea.Cmd {
+	f, timeout := m.deps.Fetcher, pinTimeout
+	if m.deps.pinTimeout > 0 {
+		timeout = m.deps.pinTimeout
+	}
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		got, _ := verify.CheckDesktopPin(ctx, f, address, pin)
+		return pinMsg{address: address, pin: got}
+	}
+}
+
+// open opens address in the browser. It is a command of its own after
+// checkPin, so that nothing opens once the screen has ended.
+func (m model) open(address string) tea.Cmd {
+	b := m.deps.Browser
+	return func() tea.Msg { return openedMsg{address: address, err: b.Open(address)} }
 }
 
 // wait ends the watch id after watchTime on the clock of deps. A watch

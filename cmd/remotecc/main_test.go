@@ -10,10 +10,12 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/blue126/remotecc-client/internal/app/cli"
 	"github.com/blue126/remotecc-client/internal/app/userfschild"
 	"github.com/blue126/remotecc-client/internal/buildinfo"
+	"github.com/blue126/remotecc-client/internal/port/fake"
 )
 
 // run invokes the CLI exactly as main does, with captured output.
@@ -274,9 +276,21 @@ func TestInstallWithoutRoot(t *testing.T) {
 	}
 }
 
-// Without arguments remotecc shows the status screen of the tui role.
+// Without arguments remotecc shows the status screen of the tui role, which
+// gets its ports from those of the CLI.
 func TestNewDepsWiresTheScreen(t *testing.T) {
-	if deps := newDeps(strings.NewReader("")); deps.Screen == nil {
+	deps := newDeps(strings.NewReader(""))
+	if deps.Screen == nil {
 		t.Error("no status screen")
+	}
+	if (deps.Browser != nil) != (runtime.GOOS == "darwin") {
+		t.Errorf("browser %v on %s", deps.Browser, runtime.GOOS)
+	}
+	// Fakes, as other systems have no adapters yet.
+	deps.Control, deps.Clock = &fake.ControlDialer{}, fake.NewClock(time.Now())
+	deps.Fetcher, deps.Browser = &fake.Fetcher{}, &fake.Browser{}
+	s := screenDeps(deps)
+	if s.Control != deps.Control || s.Clock != deps.Clock || s.Fetcher != deps.Fetcher || s.Browser != deps.Browser {
+		t.Errorf("the screen lacks a port: %+v", s)
 	}
 }

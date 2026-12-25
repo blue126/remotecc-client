@@ -111,10 +111,24 @@ const (
 	// the daemon does not say whether 加速 is on.
 	needTunnel = "连接后才能打开或关闭加速。"
 
+	// The desktop of the workspace (R10): the lines while its certificate is
+	// checked and the browser starts, and those about how it went. A
+	// certificate that differs has the copy of TLS_PIN_FAILED; one that
+	// cannot be read does not, as that copy speaks of a hijacked connection.
+	waitingPin         = "正在核对证书……"
+	waitingBrowser     = "正在打开浏览器……"
+	desktopOpened      = "浏览器会警告自签名证书，指纹已核对，可以继续"
+	desktopUnreachable = "连不上工作区桌面，没有打开浏览器；请稍后再试。"
+	// browserFailed is followed by the address on a line of its own.
+	browserFailed = "浏览器没有打开。指纹已核对，可以自己在浏览器里打开这个地址："
+	// needDesktop answers o while the item does not show.
+	needDesktop = "连接后才能打开工作区桌面。"
+
 	// The menu under the card (R11): the labels of its items, the arrow
 	// between the current and the other route in the value of menuRoute,
 	// and the line under it.
 	menuEnter   = "进入工作区"
+	menuDesktop = "打开工作区桌面"
 	menuRoute   = "换线路"
 	menuUp      = "连接"
 	menuDown    = "断开连接"
@@ -147,6 +161,7 @@ type item struct{ id, key, label, value string }
 const (
 	itemBack    = "back"
 	itemEnter   = "enter"
+	itemDesktop = "desktop"
 	itemRoute   = "route"
 	itemConnect = "connect"
 	itemAuto    = "auto"
@@ -154,16 +169,20 @@ const (
 )
 
 // menuItems are the items of the menu for the status s, with the switch
-// back to back first when back is set: 切回, 进入工作区 with a status, 打开加速
-// or 关闭加速 on a device with that switch, else 换线路 with routes, 连接 or
+// back to back first when back is set: 切回, 进入工作区 with a status, 打开工作区
+// 桌面 when browser is set and the status has a desktop to open, 打开加速 or
+// 关闭加速 on a device with that switch, else 换线路 with routes, 连接 or
 // 断开连接, the auto check with a status, 退出.
-func menuItems(s *control.StatusData, back string) []item {
+func menuItems(s *control.StatusData, back string, browser bool) []item {
 	var items []item
 	if back != "" {
 		items = append(items, item{itemBack, "b", fmt.Sprintf(keyBack, back), ""})
 	}
 	if s != nil {
 		items = append(items, item{itemEnter, "enter", menuEnter, ""})
+	}
+	if _, _, ok := desktopOf(s); ok && browser {
+		items = append(items, item{itemDesktop, "o", menuDesktop, ""})
 	}
 	switch {
 	case accelSwitch(s):
@@ -187,6 +206,16 @@ func menuItems(s *control.StatusData, back string) []item {
 		items = append(items, auto)
 	}
 	return append(items, item{itemQuit, "q", menuQuit, ""})
+}
+
+// desktopOf returns the address of the desktop of the workspace and the pin
+// of its certificate, both from s; false unless the tunnel is up and s has
+// both.
+func desktopOf(s *control.StatusData) (address, pin string, ok bool) {
+	if s == nil || s.Tunnel != control.TunnelStateUp || s.DesktopURL == nil || *s.DesktopURL == "" || s.TLSCertificateSHA256 == nil {
+		return "", "", false
+	}
+	return *s.DesktopURL, *s.TLSCertificateSHA256, true
 }
 
 // unjoined reports whether the daemon is joining 加速, or has failed to. A
@@ -303,6 +332,9 @@ type outcome struct {
 	sent   bool       // with late: the command was written
 	// after, when set, is a line of the screen after the copy.
 	after string
+	// lines, when set, are the whole answer, one that has no result code;
+	// action, code and late are not used then.
+	lines []string
 }
 
 // view is everything the screen shows. render makes the text of it.
@@ -331,6 +363,8 @@ type view struct {
 	// menu, with the cursor on the route of that index.
 	listing bool
 	cursor  int
+	// browser: the program can open the desktop of the workspace.
+	browser bool
 	// sel is the identity of the selected item of the menu, selIndex the
 	// index it had (see highlight).
 	sel      string
@@ -398,6 +432,8 @@ func render(v view) string {
 func outcomeLines(d *outcome, recovery string) []string {
 	var lines []string
 	switch {
+	case len(d.lines) > 0:
+		return d.lines
 	case d.late && d.sent:
 		lines = append(lines, d.action+"："+outcomeUnknown)
 	case d.late:
@@ -602,7 +638,7 @@ func under(s string, width int) []string {
 // all of it muted while an action runs (waiting). When the window is too
 // narrow for the column, the keys go before any label wraps.
 func menuLines(v view) []string {
-	items := menuItems(v.status, v.back)
+	items := menuItems(v.status, v.back, v.browser)
 	sel := highlight(items, v.sel, v.selIndex, v.status != nil)
 	heads, texts, keys := make([]string, len(items)), make([]string, len(items)), make([]string, len(items))
 	textWidth, keyWidth := 0, 0

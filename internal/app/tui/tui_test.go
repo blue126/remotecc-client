@@ -22,6 +22,7 @@ import (
 
 	"github.com/blue126/remotecc-client/internal/core/codes"
 	"github.com/blue126/remotecc-client/internal/core/control"
+	"github.com/blue126/remotecc-client/internal/core/verify"
 	"github.com/blue126/remotecc-client/internal/port"
 	"github.com/blue126/remotecc-client/internal/port/fake"
 )
@@ -106,9 +107,13 @@ type screen struct {
 	m      tea.Model
 	msgs   chan tea.Msg
 	quit   bool
-	// queryTimeout and actionTimeout, when set before the model starts,
-	// replace those of the package.
-	queryTimeout, actionTimeout time.Duration
+	// fetcher has the certificate that upStatus pins; browser records what
+	// opens.
+	fetcher port.Fetcher
+	browser *fake.Browser
+	// queryTimeout, actionTimeout and pinTimeout, when set before the model
+	// starts, replace those of the package.
+	queryTimeout, actionTimeout, pinTimeout time.Duration
 }
 
 // newScreen starts the model against a daemon that answers statuses,
@@ -124,9 +129,15 @@ func newScreen(t *testing.T, statuses ...control.StatusData) *screen {
 // newScreenWith is newScreen with edit applied before the first query.
 func newScreenWith(t *testing.T, edit func(*screen)) *screen {
 	d := &daemon{statuses: []control.StatusData{upStatus()}, answers: map[string]codes.Code{}, silent: map[string]bool{}, held: map[string]chan struct{}{}}
-	s := &screen{t: t, daemon: d, dialer: &fake.ControlDialer{Handler: d.handle}, clock: fake.NewClock(fxNow), msgs: make(chan tea.Msg, 16)}
+	s := &screen{t: t, daemon: d, dialer: &fake.ControlDialer{Handler: d.handle}, clock: fake.NewClock(fxNow), msgs: make(chan tea.Msg, 16),
+		fetcher: &fake.Fetcher{Leaves: map[string][]byte{fxDesktop: fxLeaf}}, browser: &fake.Browser{}}
 	edit(s)
-	s.m = newModel(Deps{Control: s.dialer, Clock: s.clock, Location: fxZone, Version: "1.2.3", queryTimeout: s.queryTimeout, actionTimeout: s.actionTimeout})
+	deps := Deps{Control: s.dialer, Clock: s.clock, Location: fxZone, Version: "1.2.3", Fetcher: s.fetcher,
+		queryTimeout: s.queryTimeout, actionTimeout: s.actionTimeout, pinTimeout: s.pinTimeout}
+	if s.browser != nil {
+		deps.Browser = s.browser
+	}
+	s.m = newModel(deps)
 	s.run(s.m.Init())
 	return s
 }
@@ -1606,8 +1617,8 @@ func (s *screen) wantSelected(want string) {
 	}
 }
 
-// R11: ↓ ↓ Enter on a connected screen selects 换线路, then 断开连接, and
-// sends down as d does; ↑ at the first and ↓ at the last item stay; k and j
+// R11: ↓ ↓ ↓ Enter on a connected screen selects 打开工作区桌面, 换线路, then
+// 断开连接, and sends down as d does; ↑ at the first and ↓ at the last item stay; k and j
 // move too, also by their base code under an input method; Enter on 退出
 // quits without entering.
 func TestScreenArrows(t *testing.T) {
@@ -1618,10 +1629,12 @@ func TestScreenArrows(t *testing.T) {
 	}
 	s.wantSelected(itemEnter)
 	s.press(downKey)
+	s.wantSelected(itemDesktop)
+	s.press(downKey)
 	s.wantSelected(itemRoute)
 	s.press(downKey)
 	s.wantSelected(itemConnect)
-	if got := s.view(); !strings.Contains(got, "\n进入工作区 回车\n换线路 加速 → 普通 s\n▸ 断开连接 d\n") {
+	if got := s.view(); !strings.Contains(got, "\n进入工作区 回车\n打开工作区桌面 o\n换线路 加速 → 普通 s\n▸ 断开连接 d\n") {
 		t.Errorf("screen\n%s", got)
 	}
 	held := make(chan struct{})
@@ -1660,6 +1673,7 @@ func TestScreenArrows(t *testing.T) {
 func TestScreenEnterItems(t *testing.T) {
 	s := newScreen(t)
 	nextOf[statusMsg](s)
+	s.press(downKey)
 	s.press(downKey)
 	if s.press(enterKey) || !s.model().listing {
 		t.Errorf("Enter on 换线路: list %v", s.model().listing)
@@ -1719,10 +1733,10 @@ func TestScreenMenuFollowsState(t *testing.T) {
 	downOff := upStatus()
 	downOff.Tunnel, downOff.LastHandshake, downOff.AutoCheck = control.TunnelStateDown, nil, false
 	noRoutes := upStatus()
-	noRoutes.Routes = nil
+	noRoutes.Tunnel, noRoutes.Routes = control.TunnelStateDown, nil
 	s := newScreen(t, upStatus(), downOff, downOff, noRoutes, upStatus())
 	nextOf[statusMsg](s)
-	for range 3 {
+	for range 4 {
 		s.press(downKey)
 	}
 	s.wantSelected(itemAuto)
@@ -1742,7 +1756,7 @@ func TestScreenMenuFollowsState(t *testing.T) {
 	s.press(key('r'))
 	nextOf[statusMsg](s) // without routes
 	s.wantSelected(itemConnect)
-	if got := s.view(); !strings.HasSuffix(got, "\n\n进入工作区 回车\n▸ 断开连接 d\n关闭自动检查更新 a\n退出 q\n\n"+menuHint) {
+	if got := s.view(); !strings.HasSuffix(got, "\n\n进入工作区 回车\n▸ 连接 c\n关闭自动检查更新 a\n退出 q\n\n"+menuHint) {
 		t.Errorf("no routes: screen\n%s", got)
 	}
 	s.press(key('r'))
@@ -1838,6 +1852,225 @@ func TestScreenSwitchBackItem(t *testing.T) {
 	}
 }
 
+// ---- the desktop of the workspace (R10) ----
+
+// fxURL is the address of the desktop in upStatus.
+const fxURL = "https://" + fxDesktop + "/"
+
+// heldFetcher reads the certificate only once held is closed, or gives up
+// when its context is done; started gets a value for each call.
+type heldFetcher struct {
+	*fake.Fetcher
+	started, held chan struct{}
+}
+
+func newHeldFetcher() *heldFetcher {
+	return &heldFetcher{Fetcher: &fake.Fetcher{Leaves: map[string][]byte{fxDesktop: fxLeaf}}, started: make(chan struct{}, 8), held: make(chan struct{})}
+}
+
+func (f *heldFetcher) LeafCertificate(ctx context.Context, hostport string) ([]byte, error) {
+	f.started <- struct{}{}
+	select {
+	case <-f.held:
+	case <-ctx.Done():
+	}
+	return f.Fetcher.LeafCertificate(ctx, hostport)
+}
+
+// wantOpened checks the addresses that the browser opened.
+func (s *screen) wantOpened(want ...string) {
+	s.t.Helper()
+	if got := s.browser.Opened; !slices.Equal(got, want) {
+		s.t.Errorf("opened %q, want %q", got, want)
+	}
+}
+
+// R10: o, or Enter on the item, checks the certificate and then opens the
+// address of the status; the screen says that the warning is expected. The
+// daemon is asked nothing.
+func TestScreenDesktop(t *testing.T) {
+	for name, press := range map[string]func(*screen){
+		"o":     func(s *screen) { s.press(key('o')) },
+		"ime":   func(s *screen) { s.press(imeKey("哦", 'o')) },
+		"enter": func(s *screen) { s.press(downKey); s.press(enterKey) },
+		"list":  func(s *screen) { s.press(key('s')); s.press(key('o')) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newScreen(t)
+			nextOf[statusMsg](s)
+			press(s)
+			if got := s.view(); !strings.Contains(got, "\n\n正在核对证书……\n\n") || s.model().listing {
+				t.Errorf("checking: screen\n%s", got)
+			}
+			if msg := nextOf[pinMsg](s); msg.pin != verify.PinMatches {
+				t.Errorf("%+v", msg)
+			}
+			if got := s.view(); !strings.Contains(got, "\n\n"+waitingBrowser+"\n\n") {
+				t.Errorf("opening: screen\n%s", got)
+			}
+			nextOf[openedMsg](s)
+			s.wantOpened(fxURL)
+			got := s.view()
+			if !strings.Contains(got, "\n\n浏览器会警告自签名证书，指纹已核对，可以继续\n\n") || strings.Contains(got, waitingPin) || strings.Contains(got, waitingBrowser) {
+				t.Errorf("screen\n%s", got)
+			}
+			if m := s.model(); m.waiting != "" || m.opening {
+				t.Errorf("waiting %q, opening %v", m.waiting, m.opening)
+			}
+			s.wantRequests("status")
+		})
+	}
+}
+
+// R10: another certificate: nothing opens, and the copy of TLS_PIN_FAILED
+// says not to go on.
+func TestScreenDesktopPinDiffers(t *testing.T) {
+	s := newScreenWith(t, func(s *screen) {
+		s.fetcher = &fake.Fetcher{Leaves: map[string][]byte{fxDesktop: []byte("another")}}
+	})
+	nextOf[statusMsg](s)
+	s.press(key('o'))
+	nextOf[pinMsg](s)
+	s.wantOpened()
+	if got := s.view(); !strings.Contains(got, "\n打开工作区桌面：证书指纹不符（TLS_PIN_FAILED）\n") || !strings.Contains(got, "不要打开该地址，不要在浏览器里继续访问") {
+		t.Errorf("screen\n%s", got)
+	}
+	if m := s.model(); m.waiting != "" || m.opening {
+		t.Errorf("waiting %q, opening %v", m.waiting, m.opening)
+	}
+}
+
+// R10: a certificate that cannot be read, or not in time: nothing opens, and
+// nothing speaks of a certificate that differs.
+func TestScreenDesktopUnreachable(t *testing.T) {
+	for name, edit := range map[string]func(*screen){
+		"refused": func(s *screen) { s.fetcher = &fake.Fetcher{LeafErr: fmt.Errorf("connection refused")} },
+		"too late": func(s *screen) {
+			s.fetcher, s.pinTimeout = newHeldFetcher(), 20*time.Millisecond
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newScreenWith(t, edit)
+			nextOf[statusMsg](s)
+			s.press(key('o'))
+			nextOf[pinMsg](s)
+			s.wantOpened()
+			if got := s.view(); !strings.Contains(got, "\n\n连不上工作区桌面，没有打开浏览器；请稍后再试。\n\n") || strings.Contains(got, "TLS_PIN_FAILED") {
+				t.Errorf("screen\n%s", got)
+			}
+		})
+	}
+	if pinTimeout != 5*time.Second {
+		t.Errorf("the check may take %v", pinTimeout)
+	}
+}
+
+// R10: a browser that does not open: the screen says so, with the address.
+func TestScreenDesktopBrowserFails(t *testing.T) {
+	s := newScreenWith(t, func(s *screen) { s.browser.Err = fmt.Errorf("no browser") })
+	nextOf[statusMsg](s)
+	s.press(key('o'))
+	nextOf[pinMsg](s)
+	nextOf[openedMsg](s)
+	if got := s.view(); !strings.Contains(got, "\n\n"+browserFailed+"\n"+fxURL+"\n\n") || strings.Contains(got, desktopOpened) {
+		t.Errorf("screen\n%s", got)
+	}
+}
+
+// R10: while the item does not show, o says to connect first; nothing is
+// checked and nothing opens.
+func TestScreenDesktopNotOffered(t *testing.T) {
+	status := func(edit func(*control.StatusData)) func(*screen) {
+		return func(s *screen) { edit(&s.daemon.statuses[0]) }
+	}
+	for name, edit := range map[string]func(*screen){
+		"down":       status(func(s *control.StatusData) { s.Tunnel = control.TunnelStateDown }),
+		"no address": status(func(s *control.StatusData) { s.DesktopURL = nil }),
+		"no status":  func(s *screen) { s.mute(control.CmdStatus) },
+		"no browser": func(s *screen) { s.browser = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newScreenWith(t, edit)
+			nextOf[statusMsg](s)
+			if s.press(key('o')) {
+				t.Error("o started a command")
+			}
+			if got := s.view(); strings.Contains(got, menuDesktop+" o") || !strings.HasSuffix(got, "\n\n连接后才能打开工作区桌面。\n"+menuHint) {
+				t.Errorf("screen\n%s", got)
+			}
+			if n := s.fetcher.(*fake.Fetcher).Calls(); n != 0 {
+				t.Errorf("%d certificates read", n)
+			}
+			if s.browser != nil {
+				s.wantOpened()
+			}
+		})
+	}
+}
+
+// R10: while the check runs, and while the browser starts, o starts no
+// second one. The refresh goes on, and the address that opens is the one
+// that was checked, not that of the later status.
+func TestScreenDesktopOnce(t *testing.T) {
+	later := upStatus()
+	later.DesktopURL, later.TLSCertificateSHA256 = ptr("https://192.0.2.99:8443/"), ptr(digest([]byte("another")))
+	f := newHeldFetcher()
+	s := newScreenWith(t, func(s *screen) {
+		s.fetcher, s.daemon.statuses = f, []control.StatusData{upStatus(), later}
+	})
+	nextOf[statusMsg](s)
+	s.press(key('o'))
+	<-f.started
+	if s.press(key('o')) || s.press(enterKey) {
+		t.Error("a second check started")
+	}
+	s.tick(refreshInterval)
+	nextOf[tickMsg](s)
+	nextOf[statusMsg](s)
+	s.wantRequests("status", "status")
+	if got := *s.model().status.DesktopURL; got != *later.DesktopURL {
+		t.Fatalf("no refresh during the check: %s", got)
+	}
+	if got := s.view(); !strings.Contains(got, "\n"+waitingPin+"\n") {
+		t.Errorf("screen\n%s", got)
+	}
+	if s.press(key('o')) {
+		t.Error("a second check started after the refresh")
+	}
+	close(f.held)
+	nextOf[pinMsg](s)
+	if s.press(key('o')) {
+		t.Error("a second check started while the browser starts")
+	}
+	nextOf[openedMsg](s)
+	s.wantOpened(fxURL)
+	if got := f.LeafRequests; !slices.Equal(got, []string{fxDesktop}) {
+		t.Errorf("certificates of %q", got)
+	}
+	if !s.press(key('o')) {
+		t.Error("o does nothing after the first has ended")
+	}
+	if msg := nextOf[pinMsg](s); msg.address != *later.DesktopURL {
+		t.Errorf("checked %s", msg.address)
+	}
+}
+
+// R10: q quits during the check, and nothing opens after that.
+func TestScreenDesktopQuit(t *testing.T) {
+	f := newHeldFetcher()
+	s := newScreenWith(t, func(s *screen) { s.fetcher = f })
+	nextOf[statusMsg](s)
+	s.press(key('o'))
+	<-f.started
+	s.press(key('q'))
+	nextOf[tea.QuitMsg](s)
+	close(f.held)
+	if msg := <-s.msgs; msg != (pinMsg{address: fxURL, pin: verify.PinMatches}) {
+		t.Errorf("%+v", msg)
+	}
+	s.wantOpened() // the message reaches no Update any more
+}
+
 // ---- joining 加速 (R3) ----
 
 // joinScreen shows the statuses in turn.
@@ -1879,6 +2112,7 @@ func TestScreenAccelToggle(t *testing.T) {
 			if byKey {
 				s.press(key('s'))
 			} else {
+				s.press(downKey)
 				s.press(downKey)
 				s.wantSelected(itemRoute)
 				s.press(enterKey)

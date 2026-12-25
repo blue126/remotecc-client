@@ -33,12 +33,12 @@ A result of `INSTALLED` means it is done. Install adds a block managed by remote
 ```sh
 remotecc verify --json   # checks the daemon, tunnel, handshake, certificate pin and ssh; CONNECTION_VERIFIED when it passes
 remotecc status --json   # tunnel state, latest handshake, remote desktop address
-remotecc                 # status screen (connect, disconnect, turn acceleration on or off with s, automatic update check); Enter enters the workspace (run it in the employee's own terminal window)
+remotecc                 # status screen (connect, disconnect, turn acceleration on or off with s, open the workspace desktop in the browser with o, automatic update check); Enter enters the workspace (run it in the employee's own terminal window)
 ```
 
 `mosh <employee ID>-vm` or `ssh <employee ID>-vm` also log in.
 
-Sign in to personal Claude only inside the VM: run `workspace-login` in the VM, or open the `desktop_url` that `status` reports (the VM's remote desktop). Do not sign in to personal Claude on the employee's own computer, and do not open Claude's authorization links in a local browser.
+Sign in to personal Claude only inside the VM: run `workspace-login` in the VM, or choose 打开工作区桌面 (the VM's remote desktop, key o) on the status screen, which checks the certificate first. Do not sign in to personal Claude on the employee's own computer, and do not open Claude's authorization links in a local browser.
 
 ## For the assistant: reading results
 

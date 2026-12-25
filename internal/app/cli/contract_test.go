@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/blue126/remotecc-client/internal/core/codes"
+	"github.com/blue126/remotecc-client/internal/port/fake"
 )
 
 // secretMarker stands for secret material (a private key, raw bundle
@@ -32,6 +33,7 @@ func fixtureDeps() Deps {
 	d.Uninstall = fixtureUninstall
 	d.Env, d.Stdin, d.LookupEnv = fixtureEnter()
 	d.Screen = testScreen(d.Control, new([]screenRun))
+	d.Browser = &fake.Browser{}
 	return d
 }
 

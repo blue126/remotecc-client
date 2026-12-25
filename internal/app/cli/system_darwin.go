@@ -10,11 +10,13 @@ import (
 // SystemDeps returns Deps with the adapters of macOS. Version, Daemon,
 // Install and Stdin are left to the caller. Making them touches nothing.
 func SystemDeps() Deps {
+	procs := darwin.NewProcRunner()
 	return Deps{
 		Control:   darwin.NewControlDialer(paths.ControlEndpoint()),
 		Clock:     systemClock{},
 		Fetcher:   darwin.NewFetcher(),
-		Procs:     darwin.NewProcRunner(),
+		Procs:     procs,
+		Browser:   darwin.NewBrowser(procs),
 		Env:       darwin.NewEnv(),
 		LookupEnv: os.LookupEnv,
 

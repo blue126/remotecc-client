@@ -32,6 +32,10 @@ type Deps struct {
 	Clock   port.Clock
 	Fetcher port.Fetcher
 	Procs   port.ProcRunner
+	// Browser opens the desktop of the workspace from the status screen,
+	// which cmd makes; no subcommand uses it. nil means that the screen
+	// does not offer it.
+	Browser port.Browser
 	// Install runs the install role for a parsed request. nil means it is
 	// not available.
 	Install func(req install.Request) install.Result

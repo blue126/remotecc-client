@@ -33,12 +33,12 @@ curl -fsSL https://github.com/blue126/remotecc-client/releases/latest/download/i
 ```sh
 remotecc verify --json   # 检查守护进程、隧道、握手、证书指纹和 ssh；通过时是 CONNECTION_VERIFIED
 remotecc status --json   # 隧道状态、最近一次握手、远程桌面地址
-remotecc                 # 状态界面（连接、断开、按 s 打开或关闭加速、自动检查更新）；按回车进入工作区（需要在员工自己的终端窗口里运行）
+remotecc                 # 状态界面（连接、断开、按 s 打开或关闭加速、按 o 在浏览器里打开工作区桌面、自动检查更新）；按回车进入工作区（需要在员工自己的终端窗口里运行）
 ```
 
 也可以 `mosh <员工ID>-vm` 或 `ssh <员工ID>-vm` 登录。
 
-个人 Claude 只在 VM 里登录：在 VM 里运行 `workspace-login`，或打开 `status` 给出的 `desktop_url`（VM 的远程桌面）。不要在员工自己的电脑上登录个人 Claude，也不要用本机浏览器打开 Claude 的授权链接。
+个人 Claude 只在 VM 里登录：在 VM 里运行 `workspace-login`，或在状态界面选“打开工作区桌面”（VM 的远程桌面，按 o），它会先核对证书。不要在员工自己的电脑上登录个人 Claude，也不要用本机浏览器打开 Claude 的授权链接。
 
 ## 给助手：读结果
 

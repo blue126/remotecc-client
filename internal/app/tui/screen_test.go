@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"flag"
 	"fmt"
 	"os"
@@ -28,6 +30,17 @@ var (
 
 const fxRecovery = "到“系统设置 → 通用 → 登录项与扩展”重新打开 remotecc；无效时重新运行安装。"
 
+// fxLeaf is the certificate that upStatus pins, fxDesktop the host and port
+// of its desktop.
+var fxLeaf = []byte("leaf certificate DER")
+
+const fxDesktop = "192.0.2.10:8443"
+
+func digest(der []byte) string {
+	sum := sha256.Sum256(der)
+	return hex.EncodeToString(sum[:])
+}
+
 func ptr[T any](v T) *T { return &v }
 
 // upStatus is the status of a tunnel that is up, with a handshake 35 s
@@ -37,7 +50,7 @@ func upStatus() control.StatusData {
 		Version: "1.2.3", DeviceID: ptr("alice"), AutoCheck: true, Tunnel: control.TunnelStateUp,
 		Route: ptr("加速"), LastHandshake: ptr(fxNow.Add(-35 * time.Second).Format(time.RFC3339)),
 		EmployeeStateDir: "/Users/alice/EmployeeWorkspace/remotecc/alice", VMHostname: ptr("oci-hub-alice"),
-		TLSCertificateSHA256: ptr(strings.Repeat("0a", 32)), DesktopURL: ptr("https://192.0.2.10:8443/"),
+		TLSCertificateSHA256: ptr(digest(fxLeaf)), DesktopURL: ptr("https://192.0.2.10:8443/"),
 		Routes: &[]string{"加速", "普通"},
 	}
 }
@@ -51,7 +64,7 @@ func joinStatus(join control.AccelJoin, active string) control.StatusData {
 }
 
 func fxView(s *control.StatusData) view {
-	return view{status: s, now: fxNow, loc: fxZone, version: "1.2.3", recovery: fxRecovery}
+	return view{status: s, now: fxNow, loc: fxZone, version: "1.2.3", recovery: fxRecovery, browser: true}
 }
 
 // sgr matches an SGR sequence, the colours and the bold of the screen.
@@ -92,7 +105,7 @@ func flat(s string) string {
 // upRows is the menu of upStatus, as plain shows it, and upMenu the menu
 // with the line under it.
 const (
-	upRows = "▸ 进入工作区 回车\n换线路 加速 → 普通 s\n断开连接 d\n关闭自动检查更新 a\n退出 q"
+	upRows = "▸ 进入工作区 回车\n打开工作区桌面 o\n换线路 加速 → 普通 s\n断开连接 d\n关闭自动检查更新 a\n退出 q"
 	upMenu = upRows + "\n\n" + menuHint
 )
 
@@ -407,26 +420,26 @@ func TestMenu(t *testing.T) {
 		back string
 		want string
 	}{
-		"connected":   {&up, "", "进入工作区|换线路 加速 → 普通|断开连接|关闭自动检查更新|退出"},
-		"other route": {&other, "", "进入工作区|换线路 普通 → 加速|断开连接|关闭自动检查更新|退出"},
+		"connected":   {&up, "", "进入工作区|打开工作区桌面|换线路 加速 → 普通|断开连接|关闭自动检查更新|退出"},
+		"other route": {&other, "", "进入工作区|打开工作区桌面|换线路 普通 → 加速|断开连接|关闭自动检查更新|退出"},
 		"down":        {&down, "", "进入工作区|换线路|连接|打开自动检查更新|退出"},
 		"connecting":  {&connecting, "", "进入工作区|换线路 加速 → 普通|断开连接|关闭自动检查更新|退出"},
-		"three":       {&three, "", "进入工作区|换线路 加速|断开连接|关闭自动检查更新|退出"},
-		"unlisted":    {&unlisted, "", "进入工作区|换线路 备用|断开连接|关闭自动检查更新|退出"},
-		"no routes":   {&noRoutes, "", "进入工作区|断开连接|关闭自动检查更新|退出"},
+		"three":       {&three, "", "进入工作区|打开工作区桌面|换线路 加速|断开连接|关闭自动检查更新|退出"},
+		"unlisted":    {&unlisted, "", "进入工作区|打开工作区桌面|换线路 备用|断开连接|关闭自动检查更新|退出"},
+		"no routes":   {&noRoutes, "", "进入工作区|打开工作区桌面|断开连接|关闭自动检查更新|退出"},
 		"no status":   {nil, "", "连接|退出"},
-		"prompt":      {&up, "普通", "切回“普通”|进入工作区|换线路 加速 → 普通|断开连接|关闭自动检查更新|退出"},
-		"joining":     {ptr(joinStatus(control.AccelJoinJoining, "普通")), "", "进入工作区|关闭加速|断开连接|关闭自动检查更新|退出"},
-		"dialling":    {ptr(joinStatus(control.AccelJoinJoining, "加速")), "", "进入工作区|关闭加速|断开连接|关闭自动检查更新|退出"},
-		"failed":      {ptr(joinStatus(control.AccelJoinFailed, "普通")), "", "进入工作区|关闭加速|断开连接|关闭自动检查更新|退出"},
-		"joined":      {ptr(joinStatus(control.AccelJoinJoined, "加速")), "", "进入工作区|关闭加速|断开连接|关闭自动检查更新|退出"},
-		"none":        {ptr(joinStatus(control.AccelJoinNone, "加速")), "", "进入工作区|关闭加速|断开连接|关闭自动检查更新|退出"},
-		"accel off":   {&accelOff, "", "进入工作区|打开加速|断开连接|关闭自动检查更新|退出"},
+		"prompt":      {&up, "普通", "切回“普通”|进入工作区|打开工作区桌面|换线路 加速 → 普通|断开连接|关闭自动检查更新|退出"},
+		"joining":     {ptr(joinStatus(control.AccelJoinJoining, "普通")), "", "进入工作区|打开工作区桌面|关闭加速|断开连接|关闭自动检查更新|退出"},
+		"dialling":    {ptr(joinStatus(control.AccelJoinJoining, "加速")), "", "进入工作区|打开工作区桌面|关闭加速|断开连接|关闭自动检查更新|退出"},
+		"failed":      {ptr(joinStatus(control.AccelJoinFailed, "普通")), "", "进入工作区|打开工作区桌面|关闭加速|断开连接|关闭自动检查更新|退出"},
+		"joined":      {ptr(joinStatus(control.AccelJoinJoined, "加速")), "", "进入工作区|打开工作区桌面|关闭加速|断开连接|关闭自动检查更新|退出"},
+		"none":        {ptr(joinStatus(control.AccelJoinNone, "加速")), "", "进入工作区|打开工作区桌面|关闭加速|断开连接|关闭自动检查更新|退出"},
+		"accel off":   {&accelOff, "", "进入工作区|打开工作区桌面|打开加速|断开连接|关闭自动检查更新|退出"},
 		"accel down":  {&accelDown, "", "进入工作区|连接|关闭自动检查更新|退出"},
 		"prompt only": {nil, "普通", "切回“普通”|连接|退出"},
 	} {
 		var got []string
-		for _, it := range menuItems(tc.s, tc.back) {
+		for _, it := range menuItems(tc.s, tc.back, true) {
 			got = append(got, strings.TrimSpace(it.label+" "+it.value))
 		}
 		if strings.Join(got, "|") != tc.want {
@@ -436,15 +449,15 @@ func TestMenu(t *testing.T) {
 	// The identities stay while the labels change; each runs its key.
 	ids := func(s *control.StatusData) string {
 		var out []string
-		for _, it := range menuItems(s, "") {
+		for _, it := range menuItems(s, "", true) {
 			out = append(out, it.id+":"+it.key)
 		}
 		return strings.Join(out, " ")
 	}
-	if got, want := ids(&up), "enter:enter route:s connect:d auto:a quit:q"; got != want {
+	if got, want := ids(&up), "enter:enter desktop:o route:s connect:d auto:a quit:q"; got != want {
 		t.Errorf("up: %s, want %s", got, want)
 	}
-	if got, want := ids(ptr(joinStatus(control.AccelJoinFailed, "普通"))), "enter:enter route:s connect:d auto:a quit:q"; got != want {
+	if got, want := ids(ptr(joinStatus(control.AccelJoinFailed, "普通"))), "enter:enter desktop:o route:s connect:d auto:a quit:q"; got != want {
 		t.Errorf("failed: %s, want %s", got, want)
 	}
 	if got, want := ids(&down), "enter:enter route:s connect:c auto:a quit:q"; got != want {
@@ -452,18 +465,43 @@ func TestMenu(t *testing.T) {
 	}
 }
 
+// R10: the desktop shows in the menu only with the tunnel up, an address and
+// its pin in the status, and a program that can open it.
+func TestMenuDesktop(t *testing.T) {
+	for name, tc := range map[string]struct {
+		edit    func(*control.StatusData)
+		browser bool
+		want    bool
+	}{
+		"up":            {func(*control.StatusData) {}, true, true},
+		"no browser":    {func(*control.StatusData) {}, false, false},
+		"down":          {func(s *control.StatusData) { s.Tunnel = control.TunnelStateDown }, true, false},
+		"connecting":    {func(s *control.StatusData) { s.Tunnel = control.TunnelStateConnecting }, true, false},
+		"no address":    {func(s *control.StatusData) { s.DesktopURL = nil }, true, false},
+		"empty address": {func(s *control.StatusData) { s.DesktopURL = ptr("") }, true, false},
+		"no pin":        {func(s *control.StatusData) { s.TLSCertificateSHA256 = nil }, true, false},
+	} {
+		s := upStatus()
+		tc.edit(&s)
+		items := menuItems(&s, "", tc.browser)
+		if got := slices.IndexFunc(items, func(it item) bool { return it.id == itemDesktop }); (got == 1) != tc.want || !tc.want && got != -1 {
+			t.Errorf("%s: at %d, want it %v", name, got, tc.want)
+		}
+	}
+}
+
 // R11: the selected item: the one with the identity, else the one at the
 // index with a status known, else none.
 func TestHighlight(t *testing.T) {
 	up := upStatus()
-	items := menuItems(&up, "")
+	items := menuItems(&up, "", true)
 	for _, tc := range []struct {
 		sel   string
 		index int
 		known bool
 		want  int
 	}{
-		{itemEnter, 3, true, 0}, {itemAuto, 0, true, 3}, {itemBack, 2, true, 2}, {itemBack, 9, true, 4},
+		{itemEnter, 3, true, 0}, {itemAuto, 0, true, 4}, {itemBack, 2, true, 2}, {itemBack, 9, true, 5},
 		{itemBack, -1, true, 0}, {itemEnter, 0, false, 0}, {itemBack, 1, false, -1},
 	} {
 		if got := highlight(items, tc.sel, tc.index, tc.known); got != tc.want {
@@ -483,7 +521,7 @@ func TestRenderMenu(t *testing.T) {
 	v := fxView(&s)
 	v.sel = itemAuto
 	got := render(v)
-	if !strings.HasSuffix(plain(got), "\n进入工作区 回车\n换线路 加速 → 普通 s\n断开连接 d\n▸ 关闭自动检查更新 a\n退出 q\n\n"+menuHint) ||
+	if !strings.HasSuffix(plain(got), "\n进入工作区 回车\n打开工作区桌面 o\n换线路 加速 → 普通 s\n断开连接 d\n▸ 关闭自动检查更新 a\n退出 q\n\n"+menuHint) ||
 		!strings.Contains(got, accent.Render(marker)+" "+accent.Render(menuAutoOff)) {
 		t.Errorf("screen\n%q", got)
 	}
@@ -621,7 +659,7 @@ func TestRenderPrompt(t *testing.T) {
 	v.done = &outcome{action: actionRoute, code: codes.RouteChanged}
 	v.back, v.prompt = "普通", prompt
 	want := "\n\n换线路：线路已切换（ROUTE_CHANGED）\n\n加速线路需要在个人页确认网络已接入\n按 b 切回“普通”。\n\n" +
-		"▸ 切回“普通” b\n进入工作区 回车\n换线路 加速 → 普通 s\n断开连接 d\n关闭自动检查更新 a\n退出 q\n\n" + menuHint
+		"▸ 切回“普通” b\n进入工作区 回车\n打开工作区桌面 o\n换线路 加速 → 普通 s\n断开连接 d\n关闭自动检查更新 a\n退出 q\n\n" + menuHint
 	got := render(v)
 	if !strings.HasSuffix(plain(got), want) || !strings.Contains(got, yellow.Render(prompt)) {
 		t.Errorf("screen\n%s", plain(got))
@@ -639,7 +677,7 @@ func TestRenderNoHandshake(t *testing.T) {
 	v.done = &outcome{action: actionRoute, code: codes.RouteChanged}
 	v.back, v.prompt = "加速", noHandshakeText("普通")
 	want := "\n\n换线路：线路已切换（ROUTE_CHANGED）\n\n换到“普通”后 30 秒内还没有握手。\n按 b 切回“加速”。\n\n" +
-		"▸ 切回“加速” b\n进入工作区 回车\n换线路 普通 → 加速 s\n断开连接 d\n关闭自动检查更新 a\n退出 q\n\n" + menuHint
+		"▸ 切回“加速” b\n进入工作区 回车\n打开工作区桌面 o\n换线路 普通 → 加速 s\n断开连接 d\n关闭自动检查更新 a\n退出 q\n\n" + menuHint
 	if got := plain(render(v)); !strings.HasSuffix(got, want) || strings.Contains(got, prompt) {
 		t.Errorf("screen\n%s", got)
 	}
@@ -785,7 +823,7 @@ func TestRenderAccelRow(t *testing.T) {
 			v := fxView(&tc.s)
 			v.colorless = colorless
 			got := render(v)
-			want := "\n线路 " + tc.row + "\n员工 alice\n更新 待安装 无 · 自动检查 开\n\n▸ 进入工作区 回车\n" + tc.by + " s\n断开连接 d\n"
+			want := "\n线路 " + tc.row + "\n员工 alice\n更新 待安装 无 · 自动检查 开\n\n▸ 进入工作区 回车\n打开工作区桌面 o\n" + tc.by + " s\n断开连接 d\n"
 			if !strings.Contains(plain(got), want) || tc.inUse != "" && !strings.Contains(got, accent.Render(tc.inUse)) {
 				t.Errorf("%s:\n%s", name, plain(got))
 			}
@@ -860,6 +898,13 @@ func TestRenderGolden(t *testing.T) {
 	accelOff := joinStatus(control.AccelJoinNone, "普通")
 	accelOff.Route = ptr("普通")
 
+	desktop := func(edit func(*view)) view {
+		v := fxView(&up)
+		v.sel = itemDesktop
+		edit(&v)
+		return v
+	}
+
 	for name, v := range map[string]view{
 		"connected": fxView(&up), "stale": fxView(&stale), "disconnected": fxView(&down), "connecting": fxView(&connecting),
 		"route-conflict":     fxView(&conflict),
@@ -867,6 +912,11 @@ func TestRenderGolden(t *testing.T) {
 		"route-prompt": promptView, "outcome-failure": failed, "pending-update": fxView(&pending), "no-color": colorless,
 		"narrow": narrow, "accel-on": fxView(ptr(joinStatus(control.AccelJoinJoined, "加速"))),
 		"accel-fallen-back": fxView(ptr(joinStatus(control.AccelJoinJoining, "普通"))), "accel-off": fxView(&accelOff),
+		"desktop-checking": desktop(func(v *view) { v.waiting = waitingPin }),
+		"desktop-opened":   desktop(func(v *view) { v.done = &outcome{lines: []string{desktopOpened}} }),
+		"desktop-pin-failed": desktop(func(v *view) {
+			v.done = &outcome{action: menuDesktop, code: codes.TLSPinFailed}
+		}),
 		"accel-switching": fxView(ptr(joinStatus(control.AccelJoinJoining, "加速"))),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -900,7 +950,7 @@ func TestMenuKeys(t *testing.T) {
 	v := fxView(&s)
 	v.back = "普通"
 	lines := menuLines(v)
-	wantKeys := []string{"b", "回车", "s", "d", "a", "q"}
+	wantKeys := []string{"b", "回车", "o", "s", "d", "a", "q"}
 	if len(lines) != len(wantKeys) {
 		t.Fatalf("menu\n%s", strings.Join(lines, "\n"))
 	}

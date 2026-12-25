@@ -216,20 +216,48 @@ func (r *run) handshake() bool {
 }
 
 // tlsPin compares the leaf certificate of the desktop entry with the pin.
+// One that cannot be read fails like one that differs.
 func (r *run) tlsPin() bool {
-	hostport, ok := desktopHostPort(*r.status.DesktopURL)
-	if !ok {
-		return r.fail(codes.TLSPinFailed, "the desktop entry is not an https address")
-	}
-	der, err := r.deps.Fetcher.LeafCertificate(r.ctx, hostport)
-	if err != nil {
-		return r.fail(codes.TLSPinFailed, "cannot read the certificate of the desktop entry")
-	}
-	sum := sha256.Sum256(der)
-	if hex.EncodeToString(sum[:]) != strings.ToLower(*r.status.TLSCertificateSHA256) {
-		return r.fail(codes.TLSPinFailed, "the certificate of the desktop entry is not the pinned one")
+	pin, detail := CheckDesktopPin(r.ctx, r.deps.Fetcher, *r.status.DesktopURL, *r.status.TLSCertificateSHA256)
+	if pin != PinMatches {
+		return r.fail(codes.TLSPinFailed, detail)
 	}
 	return true
+}
+
+// Pin is the outcome of CheckDesktopPin.
+type Pin int
+
+// Outcomes of CheckDesktopPin. The zero value is not a match.
+const (
+	// PinUnreadable: there is no certificate to compare, because the
+	// address is not an https one with a port or the server did not present
+	// a certificate in time. It says nothing about who answers there.
+	PinUnreadable Pin = iota
+	// PinDiffers: the server presented another certificate.
+	PinDiffers
+	// PinMatches: the server presented the pinned certificate.
+	PinMatches
+)
+
+// CheckDesktopPin compares the leaf certificate that the desktop entry
+// desktopURL presents with the pin sha256Hex, the SHA-256 of its DER in
+// hexadecimal. Unless they match, detail says for people what is wrong. It
+// is the only place that judges the certificate of the desktop entry.
+func CheckDesktopPin(ctx context.Context, fetcher port.Fetcher, desktopURL, sha256Hex string) (pin Pin, detail string) {
+	hostport, ok := desktopHostPort(desktopURL)
+	if !ok {
+		return PinUnreadable, "the desktop entry is not an https address"
+	}
+	der, err := fetcher.LeafCertificate(ctx, hostport)
+	if err != nil {
+		return PinUnreadable, "cannot read the certificate of the desktop entry"
+	}
+	sum := sha256.Sum256(der)
+	if hex.EncodeToString(sum[:]) != strings.ToLower(sha256Hex) {
+		return PinDiffers, "the certificate of the desktop entry is not the pinned one"
+	}
+	return PinMatches, ""
 }
 
 // desktopHostPort returns the host and port of an https desktop entry.
