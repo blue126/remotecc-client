@@ -465,7 +465,8 @@ func titleLine(version string, width int) string {
 	return left + muted.Render(strings.Repeat("─", fill)) + right
 }
 
-// cardLines are the lines in the card: the state with its dot, and the
+// cardLines are the lines in the card: the state with its dot, or the
+// problem that keeps the daemon from connecting with its next step, and the
 // rows of a status; the copy of a failure and its next step without one.
 func cardLines(v view) []line {
 	mark := func(style lipgloss.Style) string { return style.Render(dot) + " " }
@@ -490,6 +491,11 @@ func cardLines(v view) []line {
 	if old {
 		state, style = stale, yellow
 	}
+	problem := verify.Problem(*s)
+	if problem != "" {
+		e, _ := codes.Lookup(problem)
+		state, style = e.Label, red
+	}
 	shake := none
 	if at, known := handshake(s); known {
 		shake = at.In(location(v.loc)).Format(time.DateTime) + "（" + age(v.now.Sub(at)) + "）"
@@ -498,6 +504,9 @@ func cardLines(v view) []line {
 	lines := []line{{mark(style), padTo(state, stateWidth) + muted.Render(labelShake) + " " + shake, lead + widestShake}}
 	if old {
 		lines = append(lines, line{head: "  ", text: yellow.Render(staleReasons)})
+	}
+	if problem != "" {
+		lines = append(lines, line{head: "  ", text: nextStep(problem, v.recovery)})
 	}
 	auto := off
 	if s.AutoCheck {

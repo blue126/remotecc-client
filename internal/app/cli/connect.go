@@ -15,7 +15,9 @@ import (
 const connectTimeout = 60 * time.Second
 
 // runStatus asks the daemon for its status, over the control channel alone:
-// it never reaches the network.
+// it never reaches the network. The result is OK whatever the state of the
+// tunnel, unless the daemon names a problem that keeps it from connecting:
+// then it is that code.
 func runStatus(deps Deps, args []string) Result {
 	if len(args) > 0 {
 		return Result{Code: codes.InvalidArgument, Detail: "status takes no arguments"}
@@ -32,7 +34,8 @@ func runStatus(deps Deps, args []string) Result {
 	fields := statusFields(deps.Version, s)
 	fields["tunnel"] = s.Tunnel
 	fields["route"] = s.Route
-	// Both are null with a daemon that does not report them.
+	// These two, and problem, are null with a daemon that does not report
+	// them.
 	fields["route_active"] = s.RouteActive
 	fields["accel_join"] = nil
 	if s.AccelJoin != "" {
@@ -40,6 +43,10 @@ func runStatus(deps Deps, args []string) Result {
 	}
 	fields["last_handshake"] = s.LastHandshake
 	fields["auto_check"] = s.AutoCheck
+	fields["problem"] = s.Problem
+	if p := verify.Problem(s); p != "" {
+		return Result{Code: p, Fields: fields, Lines: statusLines(deps.Version, s)}
+	}
 	return Result{Code: codes.OK, Fields: fields, Plain: true, Lines: statusLines(deps.Version, s)}
 }
 

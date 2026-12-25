@@ -324,8 +324,23 @@ func TestConfigureConflicts(t *testing.T) {
 			rg.s.do(func() { set(rg.s) })
 			before := rg.snapshot()
 			err := rg.net.Configure("utun7", local, peer, host, 1280)
-			wantFixed(t, err, ErrConflict)
+			foreign := name == "other address on the interface"
+			if foreign {
+				wantFixed(t, err, ErrOtherAddress)
+			} else {
+				wantFixed(t, err, ErrConflict)
+			}
+			if got := port.Cause(err) == port.ErrRouteConflict; got == foreign {
+				t.Errorf("cause %v", port.Cause(err))
+			}
 			rg.wantCalls(0, read)
+			// Conflict sees the same, and also before there is an interface.
+			for _, own := range []string{"utun7", ""} {
+				if got, err := rg.net.Conflict(own, local, peer); err != nil || got != (!foreign || own == "") {
+					t.Errorf("Conflict(%q): %v, %v", own, got, err)
+				}
+			}
+			rg.wantCalls(0, seq(read, read, read))
 			if r := rg.record(); r.local.IsValid() {
 				t.Errorf("recorded %+v", r)
 			}
@@ -338,6 +353,72 @@ func TestConfigureConflicts(t *testing.T) {
 			}
 			rg.wantCalls(n, nil)
 		})
+	}
+}
+
+// TestConfigureConflictMeanwhile has the route taken by another interface
+// right after the address was set.
+func TestConfigureConflictMeanwhile(t *testing.T) {
+	rg := newRig(t)
+	rg.open()
+	rg.s.hook = func(_ context.Context, argv string, apply func() port.Result) (port.Result, error, bool) {
+		if argv != setAddr {
+			return port.Result{}, nil, false
+		}
+		res := apply()
+		rg.s.do(func() {
+			rg.s.routes = append(rg.s.routes, simRoute{dest: "192.0.2.1", gateway: "link#6", flags: "UHSI", netif: "en0"})
+		})
+		return res, nil, true
+	}
+	err := rg.net.Configure("utun7", local, peer, host, 1280)
+	if !errors.Is(err, ErrSetAddress) || port.Cause(err) != port.ErrRouteConflict {
+		t.Errorf("%v, cause %v", err, port.Cause(err))
+	}
+}
+
+// TestConflict reads only, and does not count the own interface.
+func TestConflict(t *testing.T) {
+	rg := newRig(t)
+	want := func(ifname string, want bool) {
+		t.Helper()
+		n := rg.calls()
+		if got, err := rg.net.Conflict(ifname, local, peer); err != nil || got != want {
+			t.Errorf("Conflict(%q): %v, %v", ifname, got, err)
+		}
+		rg.wantCalls(n, read)
+	}
+	want("", false)
+	rg.open()
+	if err := rg.net.Configure("utun7", local, peer, host, 1280); err != nil {
+		t.Fatal(err)
+	}
+	want("utun7", false)
+	// As "route change" to lo0 does.
+	rg.s.do(func() {
+		for i, r := range rg.s.routes {
+			if r.dest == "192.0.2.1" {
+				rg.s.routes[i].netif = "lo0"
+			}
+		}
+	})
+	want("utun7", true)
+
+	n := rg.calls()
+	for _, bad := range []func() (bool, error){
+		func() (bool, error) { return rg.net.Conflict("en0", local, peer) },
+		func() (bool, error) { return rg.net.Conflict("", netip.Addr{}, peer) },
+		func() (bool, error) { return rg.net.Conflict("", local, local) },
+	} {
+		_, err := bad()
+		wantFixed(t, err, ErrInvalid)
+	}
+	rg.wantCalls(n, nil)
+	rg.s.hook = func(_ context.Context, argv string, _ func() port.Result) (port.Result, error, bool) {
+		return failed("no"), nil, argv == listRoutes
+	}
+	if got, err := rg.net.Conflict("utun7", local, peer); got || !errors.Is(err, ErrRead) {
+		t.Errorf("unreadable: %v, %v", got, err)
 	}
 }
 

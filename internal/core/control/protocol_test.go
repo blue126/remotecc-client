@@ -446,7 +446,7 @@ func TestReadsFollowIdentification(t *testing.T) {
 
 func TestStatusData(t *testing.T) {
 	line, ok := success("1", Result{Code: codes.OK, Data: StatusData{Version: "1.2.3", Tunnel: TunnelStateDown, AccelJoin: AccelJoinNone}})
-	if want := `{"id":"1","code":"OK","data":{"version":"1.2.3","device_id":null,"auto_check":false,"tunnel":"down","route":null,"last_handshake":null,"employee_state_dir":"","vm_hostname":null,"tls_certificate_sha256":null,"desktop_url":null,"pending_update":null,"routes":null,"route_active":null,"accel_join":"none"},"next":null}` + "\n"; !ok || string(line) != want {
+	if want := `{"id":"1","code":"OK","data":{"version":"1.2.3","device_id":null,"auto_check":false,"tunnel":"down","route":null,"last_handshake":null,"employee_state_dir":"","vm_hostname":null,"tls_certificate_sha256":null,"desktop_url":null,"pending_update":null,"routes":null,"route_active":null,"accel_join":"none","problem":null},"next":null}` + "\n"; !ok || string(line) != want {
 		t.Errorf("%s, want %s", line, want)
 	}
 
@@ -464,10 +464,11 @@ func TestStatusData(t *testing.T) {
 	}
 	// The route of a tunnel is always one of them.
 	route, active := routes[0], routes[1]
+	problem := codes.RouteConflict
 	line, ok = success(strings.Repeat("i", maxID), Result{Code: codes.OK, Data: StatusData{
 		Version: strings.Repeat("9", 64), DeviceID: &device, AutoCheck: true, Tunnel: TunnelStateConnecting, Route: &route, LastHandshake: &at,
 		EmployeeStateDir: dir, VMHostname: &vm, TLSCertificateSHA256: &leaf, DesktopURL: &desktop, PendingUpdate: &pending, Routes: &routes,
-		RouteActive: &active, AccelJoin: AccelJoinJoining,
+		RouteActive: &active, AccelJoin: AccelJoinJoining, Problem: &problem,
 	}})
 	if !ok || len(line) > MaxLine {
 		t.Fatalf("%d bytes, %v", len(line), ok)
@@ -479,7 +480,7 @@ func TestStatusData(t *testing.T) {
 	want := `{"version":"` + strings.Repeat("9", 64) + `","device_id":"` + device + `","auto_check":true,"tunnel":"connecting","route":"` +
 		route + `","last_handshake":"` + at + `","employee_state_dir":"/` + strings.Repeat(`\u2028`, 341) +
 		`","vm_hostname":"` + vm + `","tls_certificate_sha256":"` + leaf + `","desktop_url":"` + desktop + `","pending_update":"` + pending + `","routes":["` + strings.Join(routes, `","`) +
-		`"],"route_active":"` + active + `","accel_join":"joining"}`
+		`"],"route_active":"` + active + `","accel_join":"joining","problem":"ROUTE_CONFLICT"}`
 	if string(resp.Data) != want {
 		t.Errorf("%s, want %s", resp.Data, want)
 	}

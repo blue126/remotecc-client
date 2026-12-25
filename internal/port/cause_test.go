@@ -33,6 +33,7 @@ func TestCause(t *testing.T) {
 		"closed":            {fs.ErrClosed, fs.ErrClosed},
 		"canceled":          {fmt.Errorf("x: %w", context.Canceled), context.Canceled},
 		"deadline":          {fmt.Errorf("x: %w", context.DeadlineExceeded), context.DeadlineExceeded},
+		"route conflict":    {fmt.Errorf("x: %w", ErrRouteConflict), ErrRouteConflict},
 		"fixed order":       {errors.Join(context.Canceled, fs.ErrExist, fs.ErrPermission), fs.ErrPermission},
 		"own Is":            {loose{unknown}, fs.ErrInvalid},
 		"not in the list":   {net.ErrClosed, nil},

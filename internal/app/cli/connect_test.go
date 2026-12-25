@@ -112,7 +112,7 @@ func TestStatusOutput(t *testing.T) {
 	stdout, stderr, exit := runCLI(Commands(), c.deps(), "status")
 	assertContract(t, schema, stdout, stderr, exit, codes.OK)
 	const want = `{"schema_version":1,"code":"OK","accel_join":null,"auto_check":true,"daemon_version":"1.2.3","desktop_url":"https://192.0.2.10:8443/",` +
-		`"device_id":"demo","last_handshake":"2026-12-07T07:59:30Z","route":"主线路","route_active":null,"tunnel":"up","version":"1.2.3-fixture","vm_hostname":"oci-hub-vm1"}` + "\n"
+		`"device_id":"demo","last_handshake":"2026-12-07T07:59:30Z","problem":null,"route":"主线路","route_active":null,"tunnel":"up","version":"1.2.3-fixture","vm_hostname":"oci-hub-vm1"}` + "\n"
 	if stdout != want {
 		t.Errorf("stdout %s\nwant   %s", stdout, want)
 	}
@@ -157,10 +157,33 @@ func TestStatusWithoutDevice(t *testing.T) {
 	s.Tunnel, s.Route, s.LastHandshake = control.TunnelStateConnecting, nil, nil
 	stdout, _, exit := runCLI(Commands(), newConnectDeps(s).deps(), "status")
 	const want = `{"schema_version":1,"code":"OK","accel_join":null,"auto_check":true,"daemon_version":"1.2.3","desktop_url":null,` +
-		`"device_id":null,"last_handshake":null,"route":null,"route_active":null,"tunnel":"connecting","version":"1.2.3-fixture","vm_hostname":null}` + "\n"
+		`"device_id":null,"last_handshake":null,"problem":null,"route":null,"route_active":null,"tunnel":"connecting","version":"1.2.3-fixture","vm_hostname":null}` + "\n"
 	if stdout != want || exit != 0 {
 		t.Errorf("stdout %s, exit %d", stdout, exit)
 	}
+}
+
+// TestStatusProblem has a daemon that cannot connect since another interface
+// has the addresses: that is the result, with all fields, and a person sees
+// what to do.
+func TestStatusProblem(t *testing.T) {
+	schema := loadSchema(t)
+	conflict := codes.RouteConflict
+	s := fixtureStatus()
+	s.Tunnel, s.Route, s.LastHandshake, s.Problem = control.TunnelStateConnecting, nil, nil, &conflict
+	stdout, stderr, exit := runCLI(Commands(), newConnectDeps(s).deps(), "status")
+	assertContract(t, schema, stdout, stderr, exit, codes.RouteConflict)
+	const want = `{"schema_version":1,"code":"ROUTE_CONFLICT","accel_join":null,"auto_check":true,"daemon_version":"1.2.3","desktop_url":"https://192.0.2.10:8443/",` +
+		`"device_id":"demo","last_handshake":null,"problem":"ROUTE_CONFLICT","route":null,"route_active":null,"tunnel":"connecting","version":"1.2.3-fixture","vm_hostname":"oci-hub-vm1"}` + "\n"
+	if stdout != want {
+		t.Errorf("stdout %s\nwant   %s", stdout, want)
+	}
+	stdout, _, exit = runCLI(Commands(), terminal(newConnectDeps(s).deps()), "status")
+	e, _ := codes.Lookup(conflict)
+	if exit != conflict.ExitCode() {
+		t.Errorf("exit %d", exit)
+	}
+	wantLines(t, stdout, "✗ "+e.CLI.Label+": "+e.CLI.Meaning, "Tunnel: connecting", "Next step: "+e.CLI.NextStep, "(result code ROUTE_CONFLICT)")
 }
 
 func TestStatusFailures(t *testing.T) {
@@ -226,6 +249,10 @@ func TestVerifyFailures(t *testing.T) {
 			codes.NotAuthorized, "daemon"},
 		"tunnel down": {func(s *control.StatusData, _ *connectDeps) { s.Tunnel = control.TunnelStateDown },
 			codes.TunnelDown, "tunnel"},
+		"route conflict": {func(s *control.StatusData, _ *connectDeps) {
+			conflict := codes.RouteConflict
+			s.Tunnel, s.Problem = control.TunnelStateConnecting, &conflict
+		}, codes.RouteConflict, "tunnel"},
 		"old handshake": {func(s *control.StatusData, _ *connectDeps) {
 			s.LastHandshake = ptr(fxNow.Add(-181 * time.Second).Format(time.RFC3339))
 		},

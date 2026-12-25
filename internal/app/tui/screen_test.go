@@ -799,6 +799,31 @@ func TestRenderAccelRow(t *testing.T) {
 	}
 }
 
+// R3: a conflict shows in place of 连接中, in red, with the next step of the
+// registry on the next line; a problem that this version does not know, or
+// one next to a tunnel that is up, does not.
+func TestRenderProblem(t *testing.T) {
+	s := upStatus()
+	s.Tunnel, s.Route, s.LastHandshake, s.Problem = control.TunnelStateConnecting, nil, nil, ptr(codes.RouteConflict)
+	raw := render(fxView(&s))
+	e, _ := codes.Lookup(codes.RouteConflict)
+	if got := plain(raw); !strings.Contains(got, "● 路由冲突 最近握手 无\n") || strings.Contains(got, tunnelConnecting) || !strings.Contains(flat(raw), "无"+strings.Join(strings.Fields(e.NextStep), "")+"线路") {
+		t.Errorf("screen\n%s", got)
+	}
+	if !strings.Contains(raw, red.Render(dot)) || !strings.Contains(plain(raw), menuDown) {
+		t.Errorf("not red, or no %s:\n%s", menuDown, raw)
+	}
+	s.Problem = ptr(codes.Code("NEW_PROBLEM"))
+	if got := plain(render(fxView(&s))); !strings.Contains(got, "● 连接中 最近握手 无\n线路") {
+		t.Errorf("screen\n%s", got)
+	}
+	s = upStatus()
+	s.Problem = ptr(codes.RouteConflict)
+	if got := plain(render(fxView(&s))); !strings.Contains(got, "● 已连接 ") {
+		t.Errorf("screen\n%s", got)
+	}
+}
+
 // The golden screens, without their colours: the look of each state, as
 // the owner chose it (option A). go test -update writes them.
 func TestRenderGolden(t *testing.T) {
@@ -808,6 +833,8 @@ func TestRenderGolden(t *testing.T) {
 	down.Tunnel, down.Route, down.LastHandshake = control.TunnelStateDown, nil, at(-time.Hour)
 	connecting := upStatus()
 	connecting.Tunnel, connecting.LastHandshake = control.TunnelStateConnecting, nil
+	conflict := connecting
+	conflict.Route, conflict.Problem = nil, ptr(codes.RouteConflict)
 	pending := upStatus()
 	pending.PendingUpdate, pending.Version = ptr("1.3.0"), "1.2.4"
 	up := upStatus()
@@ -835,6 +862,7 @@ func TestRenderGolden(t *testing.T) {
 
 	for name, v := range map[string]view{
 		"connected": fxView(&up), "stale": fxView(&stale), "disconnected": fxView(&down), "connecting": fxView(&connecting),
+		"route-conflict":     fxView(&conflict),
 		"daemon-unreachable": unreachable, "no-answer": noAnswerView, "loading": fxView(nil), "route-list": listing,
 		"route-prompt": promptView, "outcome-failure": failed, "pending-update": fxView(&pending), "no-color": colorless,
 		"narrow": narrow, "accel-on": fxView(ptr(joinStatus(control.AccelJoinJoined, "加速"))),

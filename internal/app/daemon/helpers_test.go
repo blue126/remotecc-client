@@ -806,7 +806,7 @@ func statusText(tunnel, device, route, handshake string) string {
 		routes = `["` + firstRoute + `","` + otherRoute + `"]`
 	}
 	return fmt.Sprintf(`{"version":"1.2.3","device_id":%s,"auto_check":true,"tunnel":%s,"route":%s,"last_handshake":%s,`+
-		`"employee_state_dir":"`+testStateDir+`","vm_hostname":%s,"tls_certificate_sha256":%s,"desktop_url":%s,"pending_update":null,"routes":%s,"route_active":%s,"accel_join":"none"}`,
+		`"employee_state_dir":"`+testStateDir+`","vm_hostname":%s,"tls_certificate_sha256":%s,"desktop_url":%s,"pending_update":null,"routes":%s,"route_active":%s,"accel_join":"none","problem":null}`,
 		q(device), q(tunnel), q(route), q(handshake), q(vm), q(leaf), q(desktop), routes, q(route))
 }
 

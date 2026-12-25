@@ -106,6 +106,8 @@ func Constraints() ConstraintTable {
 				Description: "Name of the route that carries the traffic of the tunnel; null without a tunnel. It differs from route while the daemon falls back from 加速 to 普通, and stays 普通 while it probes 加速. Absent from a daemon before Story 7.3."},
 			{Object: status, Field: "accel_join",
 				Description: "State of joining the route 加速: joining (dialled, neither joined nor failed yet), joined (a handshake over 加速 completed), failed (probing failed for 10 minutes; the daemon stays on 普通 and goes on probing), none (another route is selected, there is no tunnel, or the device does not have both routes). Absent from a daemon before Story 7.3. More values may be added."},
+			{Object: status, Field: "problem", Pattern: codePattern,
+				Description: "Result code for why there is no tunnel although one is wanted, when the employee can do something about it: ROUTE_CONFLICT (another network interface holds the workspace or device address; the daemon connects again by itself once it is free). null otherwise. Absent from a daemon before Story 2.2. More codes may be added."},
 
 			{Object: "RouteArgs", Field: "name", Pattern: routeNamePattern, MaxLength: bundle.MaxEndpointNameRunes,
 				Description: "Route name: 1 to 32 code points, no white space or control characters (white space other than the space is checked separately by the daemon); looked up among the current device's routes by equality only."},

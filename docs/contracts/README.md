@@ -30,8 +30,10 @@ From the result code registry in `internal/core/codes`:
   subcommand adds its own non-secret fields after it. `status` adds the
   daemon's `daemon_version`, `device_id`, `tunnel`, `route`,
   `route_active` and `accel_join` (both null with a daemon that does not
-  report them), `last_handshake`, `auto_check`, `vm_hostname` and
-  `desktop_url`; `verify`
+  report them), `last_handshake`, `auto_check`, `vm_hostname`,
+  `desktop_url` and `problem`, the result code for why there is no tunnel
+  although one is wanted (`ROUTE_CONFLICT`, else null); that is then also the
+  `code` and the exit code of `status`, and of `verify`. `verify`
   adds `checks`, the state (`ok`, `failed`, `skipped`) of each check in the
   order daemon, tunnel, handshake, tls_pin, ssh, workspace, and the device
   fields it got from the daemon. Both add `version`, the CLI's own.
@@ -61,7 +63,11 @@ From the message types, the command table and the constraint table in
   differs from the selected `route` while the daemon falls back from 加速 to
   普通 (null without a tunnel), and `accel_join`, how far joining 加速 is:
   `none`, `joining`, `joined` or `failed`. A client that finds no
-  `accel_join` talks to an older daemon, which never falls back.
+  `accel_join` talks to an older daemon, which never falls back. Since Story
+  2.2 it carries `problem`, a result code for why there is no tunnel although
+  one is wanted: `ROUTE_CONFLICT` while another network interface holds the
+  workspace or device address, else null. The `code` of the response stays
+  `OK`.
 
 From the state file types and their constraint tables in
 `internal/core/state`:

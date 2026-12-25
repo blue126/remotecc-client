@@ -37,6 +37,9 @@ const (
 	// resolveAge is how old the last lookup of the host has to be, along
 	// with the handshake, before the watch looks it up again.
 	resolveAge = handshakeAge
+	// resubscribeDelay runs from a failure of the events of the network until
+	// they are subscribed to again.
+	resubscribeDelay = time.Minute
 )
 
 // link is the part of tunnel.Tunnel that the daemon uses.
@@ -92,6 +95,11 @@ type controller struct {
 	round   *round      // of down, nil without one
 	debris  []*leftover // what is left to clean up, of any generation
 
+	// problem is why there is no tunnel although there is to be one, as far
+	// as the employee can do something about it: codes.RouteConflict, or
+	// empty.
+	problem codes.Code
+
 	device    *deviceInfo // as of the last read of the device file
 	autoCheck bool        // as read at start, then as set-auto-check wrote it
 	stateDir  string      // the employee state directory, as of the last read of the state file
@@ -116,6 +124,7 @@ type instance struct {
 	link      link
 	device    deviceInfo
 	endpoints []bundle.Endpoint
+	ifname    string // of its interface
 	// gateway and local are the inner addresses of the tunnel.
 	gateway, local netip.Addr
 	// route is the selected route, and dest where the packets go: another
@@ -132,6 +141,15 @@ type instance struct {
 	greeted   bool          // its first handshake was seen
 	checking  bool          // a read of the watch is running
 	refresh   bool          // a refresh of its endpoint is queued
+	// rehandshake: the computer woke or changed the network, or the address
+	// of the Hub changed with that, and no handshake was started since.
+	rehandshake bool
+	// endLookup ends the lookup of the refresh that runs; nil without one.
+	endLookup context.CancelFunc
+	// Of the check whether another interface occupies the addresses: it
+	// runs, it has to run again, and the timer for another try.
+	checkingRoutes, checkRoutesAgain bool
+	recheck                          *timer
 }
 
 // change is a route operation: a route command, a refresh of the endpoint of
@@ -259,6 +277,7 @@ func (c *controller) renew(reason string) {
 	}
 	c.running, c.pending = nil, nil
 	c.retry.stop()
+	c.problem = ""
 	c.retire(reason)
 }
 
@@ -295,6 +314,7 @@ func (c *controller) retire(reason string) {
 	}
 	c.log.change(msgTunnelDown, reason)
 	close(c.inst.retired)
+	c.inst.recheck.stop()
 	c.leave(c.inst)
 	c.debris = append(c.debris, &leftover{link: c.inst.link, fresh: true})
 	c.inst = nil
@@ -462,8 +482,10 @@ func (c *controller) pump() {
 			if ch.inst != c.inst || ch.inst.join != nil {
 				continue // not the current one any more, or its join looks it up
 			}
-			// The next one counts from here, whatever becomes of this one.
-			ch.inst.dest.resolved = c.deps.Clock.Now()
+			if !literal(ch.inst.dest.host) {
+				// The next one counts from here, whatever becomes of this one.
+				ch.inst.dest.resolved = c.deps.Clock.Now()
+			}
 		}
 		// Whether the tunnel is up is decided here.
 		inst, g := c.inst, c.gen
@@ -507,11 +529,11 @@ func (c *controller) finish(r *round, clean bool) {
 // publish makes l the current instance.
 func (c *controller) publish(o outcome) {
 	inst := &instance{
-		link: o.link, device: o.device, endpoints: o.endpoints,
+		link: o.link, device: o.device, endpoints: o.endpoints, ifname: o.ifname,
 		gateway: o.gateway, local: o.local, route: o.route, dest: o.target.dest,
 		retired: make(chan struct{}),
 	}
-	c.inst = inst
+	c.inst, c.problem = inst, ""
 	c.log.change(msgTunnelUp, "")
 	c.joinBy(inst, o.target, o.first)
 	if len(c.waiters) > 0 {
@@ -554,8 +576,12 @@ func (c *controller) try(a *attempt) {
 			c.publish(o)
 		default:
 			c.running = nil
+			taken := o.fault.code == codes.RouteConflict
+			if taken {
+				c.problem = codes.RouteConflict
+			}
 			for _, w := range c.waiters {
-				if w.attempt == a {
+				if w.attempt == a || taken {
 					w.failure = o.fault.code
 				}
 			}

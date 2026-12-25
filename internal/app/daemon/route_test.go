@@ -524,14 +524,20 @@ func TestNoRefreshWithHandshakes(t *testing.T) {
 }
 
 // TestNoRefreshOfAnAddress has a route whose host is an address: it is
-// never looked up, and the handshake is not read for it.
+// never looked up, and the handshake is not read for it. A wake or a change
+// of the network starts a handshake all the same.
 func TestNoRefreshOfAnAddress(t *testing.T) {
 	bubble(t, func(t *testing.T) {
 		e := connected(t, onRoute(otherRoute), func(e *env) { e.handshake = e.clock.Now() })
 		e.pass(pollInterval)
 		n := e.last().readCount()
-		e.ev.Emit(port.NetEvent{Kind: port.Wake})
+		for i, kind := range []port.NetEventKind{port.Wake, port.NetworkChanged} {
+			e.ev.Emit(port.NetEvent{Kind: kind})
+			e.wantHandshakes(i + 1)
+		}
 		e.pass(10 * time.Minute)
+		e.wantHandshakes(2)
+		e.wantTarget(otherEndpoint, 0)
 		if got := e.last().readCount(); got != n {
 			t.Errorf("%d reads", got-n)
 		}
@@ -540,41 +546,85 @@ func TestNoRefreshOfAnAddress(t *testing.T) {
 	})
 }
 
-// TestRefreshOnWake looks the host up at once, whenever the system wakes.
-func TestRefreshOnWake(t *testing.T) {
+// TestRefreshOnNetEvent starts a handshake and looks the host up at once,
+// whenever the system wakes or changes the network.
+func TestRefreshOnNetEvent(t *testing.T) {
+	t.Run("wake", func(t *testing.T) { bubble(t, func(t *testing.T) { refreshOn(t, port.Wake, "wake") }) })
+	t.Run("network", func(t *testing.T) {
+		bubble(t, func(t *testing.T) { refreshOn(t, port.NetworkChanged, "network_changed") })
+	})
+}
+
+func refreshOn(t *testing.T, sudden port.NetEventKind, reason string) {
+	e := connected(t, func(e *env) { e.handshake = e.clock.Now() })
+	e.wantLog(append(begun, "first_handshake handshake_at=2026-01-01T00:00:00Z")...)
+	before := e.counts()
+	for _, kind := range []port.NetEventKind{port.RoutesChanged, port.Sleep} {
+		e.ev.Emit(port.NetEvent{Kind: kind})
+	}
+	e.settle()
+	e.wantCounts(before, counts{})
+	e.wantHandshakes(0)
+
+	// The handshake does not wait for the lookup.
+	g := &gate{}
+	g.close()
+	e.res.OnLookup = func(ctx context.Context, _ string) error { return g.pass(ctx) }
+
+	e.res.Hosts[hubHost] = []netip.Addr{movedAddr}
+	e.ev.Emit(port.NetEvent{Kind: sudden})
+	e.wantHandshakes(1)
+	e.wantTarget(firstEndpoint, 0)
+	g.open()
+	e.wantHandshakes(2) // with the new address
+	e.wantCounts(before, counts{lookups: 1})
+	e.wantTarget(movedEndpoint, 1)
+	e.wantLog("endpoint_changed " + reason)
+
+	e.ev.Emit(port.NetEvent{Kind: sudden})
+	e.settle()
+	e.wantCounts(before, counts{lookups: 2})
+	e.wantTarget(movedEndpoint, 1)
+	e.wantHandshakes(3)
+
+	e.res.Hosts = nil
+	e.ev.Emit(port.NetEvent{Kind: sudden})
+	e.settle()
+	e.wantCounts(before, counts{lookups: 3})
+	e.wantLog("endpoint_refresh_failed resolve cause=dns_not_found")
+	e.wantHandshakes(4)
+
+	e.do("down", "OK")
+	e.ev.Emit(port.NetEvent{Kind: sudden})
+	e.settle()
+	e.wantCounts(before, counts{lookups: 3, resets: 1})
+	e.wantStatus("down", "demo", "", "")
+	e.finish()
+}
+
+// TestNetEventDuringRefresh has the network change while the lookup after a
+// wake hangs, as when a lid opens: the next handshake does not wait for it.
+func TestNetEventDuringRefresh(t *testing.T) {
 	bubble(t, func(t *testing.T) {
 		e := connected(t, func(e *env) { e.handshake = e.clock.Now() })
 		e.wantLog(append(begun, "first_handshake handshake_at=2026-01-01T00:00:00Z")...)
 		before := e.counts()
-		for _, kind := range []port.NetEventKind{port.NetworkChanged, port.Sleep} {
-			e.ev.Emit(port.NetEvent{Kind: kind})
-		}
-		e.settle()
-		e.wantCounts(before, counts{})
-
+		g := &gate{}
+		g.close()
+		e.res.OnLookup = func(ctx context.Context, _ string) error { return g.pass(ctx) }
+		e.ev.Emit(port.NetEvent{Kind: port.Wake})
+		e.wantHandshakes(1)
+		e.pass(3 * time.Second)
 		e.res.Hosts[hubHost] = []netip.Addr{movedAddr}
-		e.ev.Emit(port.NetEvent{Kind: port.Wake})
-		e.settle()
-		e.wantCounts(before, counts{lookups: 1})
-		e.wantTarget(movedEndpoint, 1)
-		e.wantLog("endpoint_changed wake")
-
-		e.ev.Emit(port.NetEvent{Kind: port.Wake})
-		e.settle()
+		e.ev.Emit(port.NetEvent{Kind: port.NetworkChanged})
+		e.wantHandshakes(2) // without time passing
+		e.wantTarget(firstEndpoint, 0)
 		e.wantCounts(before, counts{lookups: 2})
+		g.open()
+		e.wantHandshakes(3)
 		e.wantTarget(movedEndpoint, 1)
-
-		e.res.Hosts = nil
-		e.ev.Emit(port.NetEvent{Kind: port.Wake})
-		e.settle()
-		e.wantCounts(before, counts{lookups: 3})
-		e.wantLog("endpoint_refresh_failed resolve cause=dns_not_found")
-
-		e.do("down", "OK")
-		e.ev.Emit(port.NetEvent{Kind: port.Wake})
-		e.settle()
-		e.wantCounts(before, counts{lookups: 3, resets: 1})
-		e.wantStatus("down", "demo", "", "")
+		e.wantLog("endpoint_changed network_changed")
+		e.wantOneInterface()
 		e.finish()
 	})
 }

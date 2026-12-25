@@ -28,8 +28,11 @@ type Deps struct {
 	Clock     port.Clock
 	NetConfig port.NetConfig
 	Resolver  port.Resolver
-	// NetEvents, when set, tells the daemon of wakes, after which the host of
-	// the route is looked up again; nil means no events.
+	// NetEvents, when set, tells the daemon of wakes and of changes of the
+	// network, after which the host of the route is looked up again and a
+	// handshake started, and of changes of the routes, after which it looks
+	// whether another interface occupies the addresses of the tunnel; nil
+	// means no events.
 	NetEvents port.NetEvents
 	// OpenTUN makes a tunnel interface. It leaves nothing behind when it
 	// fails. Nothing but the daemon uses the device it returns.

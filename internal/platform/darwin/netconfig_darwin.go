@@ -188,8 +188,11 @@ func (n *Net) configure(ctx context.Context, r *record, local, peer netip.Addr, 
 	if err != nil {
 		return err
 	}
-	if st.conflict || st.foreign {
+	if st.conflict {
 		return ErrConflict
+	}
+	if st.foreign {
+		return ErrOtherAddress
 	}
 	if st.routes > 1 {
 		return ErrAddRoute
@@ -208,7 +211,10 @@ func (n *Net) configure(ctx context.Context, r *record, local, peer netip.Addr, 
 		if st, err = inspect(); err != nil {
 			return err
 		}
-		if st.conflict || st.foreign || !ok(st) {
+		if st.conflict {
+			return fail(kind, ErrConflict) // it came meanwhile
+		}
+		if st.foreign || !ok(st) {
 			return fail(kind, nil)
 		}
 		return nil
@@ -241,6 +247,23 @@ func (n *Net) configure(ctx context.Context, r *record, local, peer netip.Addr, 
 		err = fail(ErrAddRoute, nil)
 	}
 	return err
+}
+
+// Conflict reports whether an interface other than ifname has local or peer
+// as an address, or a route to peer/32 of any scope. ifname may be empty.
+// It only reads, and does not wait for a Configure or Reset. Each tool call
+// has 5 s, the whole call 15 s.
+func (n *Net) Conflict(ifname string, local, peer netip.Addr) (bool, error) {
+	if ifname != "" && !validName(ifname) || !local.Is4() || !peer.Is4() || local == peer {
+		return false, ErrInvalid
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
+	defer cancel()
+	s, err := n.read(ctx)
+	if err != nil {
+		return false, err
+	}
+	return len(s.occupants(peer, local, []string{ifname})) > 0, nil
 }
 
 // Reset undoes what Configure recorded for ifname, and succeeds once it has

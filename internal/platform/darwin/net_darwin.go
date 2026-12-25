@@ -12,7 +12,7 @@ import (
 	"github.com/blue126/remotecc-client/internal/port"
 )
 
-// Errors of OpenTUN, Configure and Reset. Their texts are fixed; errors.Is
+// Errors of OpenTUN, Configure, Reset and Conflict. Their texts are fixed; errors.Is
 // matches them, and errors.As reaches a syscall.Errno or a context error
 // when the system or the deadline was the cause. A tool that exits with a
 // non-zero status, or whose output is incomplete or cannot be parsed, gives
@@ -34,9 +34,12 @@ var (
 	// ErrMissing reports that the interface of an open device is not listed.
 	ErrMissing = errors.New("darwin: the interface is not listed")
 	// ErrConflict reports that the local address or the route to the peer
-	// belongs to another interface, or that the interface has addresses of
-	// its own. Configure writes nothing then.
-	ErrConflict = errors.New("darwin: the address or route is in use elsewhere")
+	// belongs to another interface. Configure writes nothing then. It matches
+	// port.ErrRouteConflict.
+	ErrConflict error = conflictError{}
+	// ErrOtherAddress reports that the interface has addresses that Configure did
+	// not give it. Configure writes nothing then.
+	ErrOtherAddress = errors.New("darwin: the interface has other addresses")
 	// ErrRead reports that the interfaces or the routing table could not be
 	// read.
 	ErrRead = errors.New("darwin: cannot read the interface configuration")
@@ -57,6 +60,12 @@ var (
 	// it.
 	ErrLeft = errors.New("darwin: the recorded configuration is still present")
 )
+
+// conflictError is the type of ErrConflict.
+type conflictError struct{}
+
+func (conflictError) Error() string        { return "darwin: the address or route is in use elsewhere" }
+func (conflictError) Is(target error) bool { return target == port.ErrRouteConflict }
 
 // opError is an error of a step: a fixed text, and maybe the system or
 // context error that caused it.

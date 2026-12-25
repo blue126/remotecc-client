@@ -133,6 +133,8 @@ func (r *recorder) Reset(ifname string) error {
 	return nil
 }
 
+func (r *recorder) Conflict(string, netip.Addr, netip.Addr) (bool, error) { return false, nil }
+
 func (r *recorder) leftovers(ifname string) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()

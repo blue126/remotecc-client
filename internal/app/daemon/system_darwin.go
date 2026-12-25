@@ -33,6 +33,7 @@ func systemPorts(_ paths.Roots, lock paths.File) Deps {
 		Clock:     systemClock{},
 		NetConfig: net,
 		Resolver:  darwin.NewResolver(),
+		NetEvents: darwin.NewNetEvents(),
 		OpenTUN:   net.OpenTUN,
 	}
 }

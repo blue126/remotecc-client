@@ -74,6 +74,8 @@ func daemon(t *testing.T, s control.StatusData) func(net.Conn) {
 	}
 }
 
+func code(c codes.Code) *codes.Code { return &c }
+
 type env struct {
 	dialer  *fake.ControlDialer
 	fetcher *fake.Fetcher
@@ -165,6 +167,16 @@ func TestMatrix(t *testing.T) {
 			want: codes.TunnelDown, states: "ok failed skipped skipped skipped skipped", counts: counts{1, 0, 0}},
 		"tunnel connecting": {status: func(s *control.StatusData) { s.Tunnel, s.Route = control.TunnelStateConnecting, nil },
 			want: codes.TunnelDown, states: "ok failed skipped skipped skipped skipped", counts: counts{1, 0, 0}},
+
+		"route conflict": {status: func(s *control.StatusData) {
+			s.Tunnel, s.Route, s.Problem = control.TunnelStateConnecting, nil, code(codes.RouteConflict)
+		}, want: codes.RouteConflict, states: "ok failed skipped skipped skipped skipped", counts: counts{1, 0, 0}},
+		"problem not known": {status: func(s *control.StatusData) {
+			s.Tunnel, s.Route, s.Problem = control.TunnelStateConnecting, nil, code("NEW_PROBLEM")
+		}, want: codes.TunnelDown, states: "ok failed skipped skipped skipped skipped", counts: counts{1, 0, 0}},
+		"no problem": {status: func(s *control.StatusData) {
+			s.Tunnel, s.Route, s.Problem = control.TunnelStateConnecting, nil, code(codes.OK)
+		}, want: codes.TunnelDown, states: "ok failed skipped skipped skipped skipped", counts: counts{1, 0, 0}},
 
 		"connecting before the device is read": {status: func(s *control.StatusData) {
 			s.Tunnel, s.Route = control.TunnelStateConnecting, nil

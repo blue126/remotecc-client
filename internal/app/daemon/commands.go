@@ -184,6 +184,10 @@ func (c *controller) snapshot() control.StatusData {
 		EmployeeStateDir: c.stateDir,
 		AccelJoin:        control.AccelJoinNone,
 	}
+	if c.problem != "" {
+		problem := c.problem
+		data.Problem = &problem
+	}
 	dev := c.device
 	switch {
 	case c.inst != nil:

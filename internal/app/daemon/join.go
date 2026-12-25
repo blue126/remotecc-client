@@ -366,8 +366,10 @@ func (c *controller) observe(inst *instance, s tunnel.Stats) {
 		if j.dial.answered(s) {
 			j.phase, j.fallback, j.eager, j.seen = control.AccelJoinJoined, false, false, at
 			// This address works: one that a lookup gave meanwhile is not
-			// worth the session.
-			j.fast.endpoint = inst.dest.endpoint
+			// worth the session, unless a new one is due anyway.
+			if !inst.rehandshake {
+				j.fast.endpoint = inst.dest.endpoint
+			}
 			c.log.change(msgRouteJoined, "")
 		}
 	default:
@@ -433,13 +435,16 @@ func (c *controller) pace(inst *instance) {
 	}
 }
 
-// nextStep is what is due now. A probe comes before a handshake over 普通:
+// nextStep is what is due now. A handshake after a wake or a change of the
+// network comes first. A probe comes before a handshake over 普通:
 // the Hub drops an initiation within 50 ms of the one before it.
 func (c *controller) nextStep(inst *instance) step {
 	j, now := inst.join, c.deps.Clock.Now()
 	due := j.eager || !now.Before(j.next)
 	old := now.Sub(j.seen) >= handshakeAge
 	switch {
+	case inst.rehandshake:
+		return stepRedial
 	case j.phase == control.AccelJoinJoined:
 		if old || j.fast.moved(inst.dest) {
 			return stepRedial
@@ -477,7 +482,7 @@ func (c *controller) lookUp(inst *instance, l *leg, why string) {
 	if literal(l.host) {
 		return
 	}
-	if !l.wanted || l.why != reasonWake { // a wake that waits stays one
+	if !l.wanted || !sudden(l.why) { // a wake that waits stays one
 		l.why = why
 	}
 	l.wanted = true
@@ -485,7 +490,8 @@ func (c *controller) lookUp(inst *instance, l *leg, why string) {
 }
 
 // lookUpNext starts a lookup that is wanted, that of 普通 first, unless one
-// is running. While 加速 is joined, only a wake can give it another address.
+// is running. While 加速 is joined, only a wake or a change of the network
+// can give it another address.
 func (c *controller) lookUpNext(inst *instance) {
 	j := inst.join
 	l := &j.direct
@@ -509,10 +515,13 @@ func (c *controller) lookUpNext(inst *instance) {
 				return
 			}
 			if bad.code == "" {
-				if l == &j.fast && j.phase == control.AccelJoinJoined && why != reasonWake {
+				if l == &j.fast && j.phase == control.AccelJoinJoined && !sudden(why) {
 					addr = l.endpoint.Addr()
 				}
 				l.endpoint = netip.AddrPortFrom(addr, bundle.WireGuardPort)
+				if sudden(why) && l == j.inUse(inst) && l.moved(inst.dest) {
+					inst.rehandshake = true
+				}
 			} else if bad.reason != "" {
 				c.log.failed(slog.LevelWarn, msgRefreshFailed, bad.reason, bad.cause)
 			}
@@ -530,13 +539,17 @@ func (j *join) inUse(inst *instance) *leg {
 	return &j.direct
 }
 
-// woken handles a wake of the system.
-func (c *controller) woken(inst *instance) {
+// rejoin handles a wake or a change of the network, as why says: a new
+// handshake on the route in use, whose time runs anew on 加速, and during a
+// fallback the quick phase of the probes again.
+func (c *controller) rejoin(inst *instance, why string) {
 	j := inst.join
+	c.lookUp(inst, j.inUse(inst), why)
 	if j.fallback {
 		c.restart(j)
+		c.lookUp(inst, &j.fast, why)
 	}
-	c.lookUp(inst, j.inUse(inst), reasonWake)
+	c.consider(inst)
 }
 
 // ---- operations ----
@@ -553,6 +566,7 @@ func (c *controller) advance(ch *change) {
 		inUse destination
 		why   string
 		old   bool
+		again bool
 		stop  chan struct{}
 	)
 	c.update(func() {
@@ -579,7 +593,8 @@ func (c *controller) advance(ch *change) {
 		case stepRedial:
 			l := j.inUse(inst)
 			to, why = l.destination, l.why
-			old = !l.moved(inUse)
+			again, inst.rehandshake = inst.rehandshake, false
+			old = !again && !l.moved(inUse)
 		}
 		j.acting = true
 		if do != stepRedial {
@@ -595,7 +610,7 @@ func (c *controller) advance(ch *change) {
 	case stepDirect:
 		c.goDirect(inst, j, to)
 	case stepRedial:
-		c.redial(inst, j, to, inUse, old, why)
+		c.redial(inst, j, to, inUse, old, again, why)
 	}
 }
 
@@ -696,12 +711,17 @@ func (c *controller) goDirect(inst *instance, j *join, to destination) {
 
 // redial starts a new handshake on the route in use, at to, which is another
 // address than that in use unless old is set: the handshake is too old, or
-// did not complete. On 加速 the time for it runs anew.
-func (c *controller) redial(inst *instance, j *join, to, inUse destination, old bool, why string) {
+// did not complete. again: it is due after a wake or a change of the
+// network, whether the address can be changed or not. On 加速 the time for it
+// runs anew.
+func (c *controller) redial(inst *instance, j *join, to, inUse destination, old, again bool, why string) {
 	if to.endpoint != inUse.endpoint && !c.setEndpoint(inst, to) {
 		// Not again before the next lookup.
 		c.commitJoin(inst, j, func() { j.inUse(inst).endpoint = inUse.endpoint })
-		return
+		if !again {
+			return
+		}
+		to.endpoint = inUse.endpoint
 	}
 	d, _ := c.handshake(inst.link)
 	c.commitJoin(inst, j, func() {

@@ -653,16 +653,22 @@ func TestJoinResolveHangsWhileDown(t *testing.T) {
 }
 
 // TestJoinAddressMoves has another address of the host of 加速 after a wake.
+// The first handshake does not wait for the lookup.
 func TestJoinAddressMoves(t *testing.T) {
 	bubble(t, func(t *testing.T) {
 		n := newJoin(t, fast, direct)
 		n.begin()
 		n.run(10 * time.Second)
 		n.res.Hosts[hubHost] = []netip.Addr{movedAddr}
+		g := n.hang(hubHost)
 		n.ev.Emit(port.NetEvent{Kind: port.Wake})
 		n.settle()
-		n.wantTarget(movedEndpoint, 1)
+		n.wantTarget(firstEndpoint, 0)
 		n.wantHandshakes(1)
+		g.open()
+		n.run(time.Second)
+		n.wantTarget(movedEndpoint, 1)
+		n.wantHandshakes(2)
 		n.wantLogged("endpoint_changed wake", 1)
 		n.run(time.Second)
 		n.wantJoin(fast, fast, control.AccelJoinJoined)
@@ -958,20 +964,141 @@ func seconds(from, step, to float64) []float64 {
 	return out
 }
 
-// TestJoinOnWake begins the quick phase again, joining or failed.
-func TestJoinOnWake(t *testing.T) {
-	for _, after := range []time.Duration{95 * time.Second, joinLimit + 45*time.Second} {
-		t.Run(after.String(), func(t *testing.T) {
-			bubble(t, func(t *testing.T) {
-				n := fellBack(t, direct)
-				n.run(after)
-				for _, kind := range []port.NetEventKind{port.NetworkChanged, port.Sleep, port.Wake} {
+// TestJoinOnNetEvent has a wake, or a change of the network, during the
+// fallback, joining or failed: a handshake over 普通 at once, and the quick
+// phase from its beginning.
+func TestJoinOnNetEvent(t *testing.T) {
+	for _, kind := range []port.NetEventKind{port.NetworkChanged, port.Wake} {
+		for _, after := range []time.Duration{95 * time.Second, joinLimit + 45*time.Second} {
+			t.Run(string(kind)+" "+after.String(), func(t *testing.T) {
+				bubble(t, func(t *testing.T) {
+					n := fellBack(t, direct)
+					n.run(after)
+					at := n.since()
+					n.ev.Emit(port.NetEvent{Kind: port.Sleep})
+					n.ev.Emit(port.NetEvent{Kind: port.RoutesChanged})
+					n.wantTimes(direct, at)
 					n.ev.Emit(port.NetEvent{Kind: kind})
-				}
-				n.wantJoin(fast, direct, control.AccelJoinJoining)
+					n.wantTimes(direct, at, 0)
+					n.wantJoin(fast, direct, control.AccelJoinJoining)
+					n.run(12 * time.Second)
+					n.wantTimes(fast, at, 5, 10)
+					n.wantTimes(direct, at, 0, 6, 11) // and after the probes
+					n.wantOneInterface()
+					n.finish()
+				})
+			})
+		}
+	}
+}
+
+// TestJoinNetworkChanged has a wake, or a change of the network, while 加速 is
+// joined and its handshake recent: 加速 is dialled at once, and stays if it
+// answers. If not, 普通 follows after 6 s.
+func TestJoinNetworkChanged(t *testing.T) {
+	for _, kind := range []port.NetEventKind{port.NetworkChanged, port.Wake} {
+		t.Run(string(kind), func(t *testing.T) {
+			bubble(t, func(t *testing.T) {
+				n := newJoin(t, fast, direct)
+				n.begin()
+				n.run(20 * time.Second)
 				at := n.since()
-				n.run(12 * time.Second)
-				n.wantTimes(fast, at, 5, 10)
+				n.ev.Emit(port.NetEvent{Kind: kind})
+				n.wantTimes(fast, at, 0)
+				n.run(2 * time.Second)
+				n.wantJoin(fast, fast, control.AccelJoinJoined)
+				n.run(time.Minute)
+				n.wantTimes(fast, at, 0)
+				n.wantTimes(direct, 0)
+
+				// The new network is not registered.
+				n.set(false, fast)
+				at = n.since()
+				n.ev.Emit(port.NetEvent{Kind: kind})
+				n.wantTimes(fast, at, 0)
+				n.wantJoin(fast, fast, control.AccelJoinJoining)
+				n.run(joinTimeout - tick)
+				n.wantJoin(fast, fast, control.AccelJoinJoining)
+				n.run(tick)
+				n.wantJoin(fast, direct, control.AccelJoinJoining)
+				n.wantTimes(direct, at, joinTimeout.Seconds())
+				n.do("up", "OK")
+				n.wantOneInterface()
+				n.finish()
+			})
+		})
+	}
+}
+
+// TestJoinNetworkChangedWhileDialling has the change in the 6 s for 加速,
+// whose time runs anew.
+func TestJoinNetworkChangedWhileDialling(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		n := newJoin(t, direct)
+		n.begin()
+		n.until(4 * time.Second)
+		n.ev.Emit(port.NetEvent{Kind: port.NetworkChanged})
+		n.wantTimes(fast, 0, 4)
+		n.until(4*time.Second + joinTimeout - tick)
+		n.wantJoin(fast, fast, control.AccelJoinJoining)
+		n.run(tick)
+		n.wantJoin(fast, direct, control.AccelJoinJoining)
+		n.finish()
+	})
+}
+
+// TestJoinNetworkChangedDuringProbe has the change while a probe holds the
+// slot: 普通 is dialled right after it.
+func TestJoinNetworkChangedDuringProbe(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		n := fellBack(t, direct)
+		n.until(12*time.Second + tick)
+		if got := n.routeOf(n.last()); got != fast {
+			t.Fatalf("no probe runs, on %s", got)
+		}
+		at := n.since()
+		n.ev.Emit(port.NetEvent{Kind: port.NetworkChanged})
+		n.run(2 * time.Second)
+		if got := n.times(direct, at); len(got) == 0 || got[len(got)-1] > 1.5 {
+			t.Errorf("普通 dialled at %v", got)
+		}
+		n.wantJoin(fast, direct, control.AccelJoinJoining)
+		n.run(4 * time.Second)
+		n.wantTimes(fast, at, 5) // of the new quick phase
+		n.finish()
+	})
+}
+
+// TestJoinNetworkChangedDuringSwitch has the change after a route command
+// has dialled, and before it ends.
+func TestJoinNetworkChangedDuringSwitch(t *testing.T) {
+	for _, to := range []string{fast, direct} {
+		t.Run(to, func(t *testing.T) {
+			bubble(t, func(t *testing.T) {
+				n := newJoin(t, fast, direct)
+				if to == fast {
+					n.devices([]bundle.Endpoint{{Name: direct, Host: otherHost}, {Name: fast, Host: hubHost}}, direct)
+				}
+				n.begin()
+				n.until(10 * time.Second)
+				g := &gate{}
+				g.close()
+				l := n.last()
+				dialled := l.onHandshake
+				l.onHandshake = func() { dialled(); _ = g.pass(n.ctx) }
+				c := n.route(to)
+				n.wantTimes(to, 0, 10)
+				n.run(time.Second)
+				n.ev.Emit(port.NetEvent{Kind: port.NetworkChanged})
+				n.settle()
+				c.want("")
+				g.open()
+				c.want("ROUTE_CHANGED")
+				n.wantWrites(1)
+				n.run(time.Second)
+				if got := n.times(to, 11*time.Second); len(got) != 1 {
+					t.Errorf("dialled again at %v", got)
+				}
 				n.finish()
 			})
 		})
@@ -1259,7 +1386,8 @@ func TestJoinWithCommands(t *testing.T) {
 					case 4:
 						calls = append(calls, sent{n.route(direct), direct})
 					case 5:
-						n.ev.Emit(port.NetEvent{Kind: port.Wake})
+						kinds := []port.NetEventKind{port.Wake, port.NetworkChanged, port.RoutesChanged}
+						n.ev.Emit(port.NetEvent{Kind: kinds[r.IntN(len(kinds))]})
 					}
 				}
 				n.run(tick)

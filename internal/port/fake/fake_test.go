@@ -340,6 +340,29 @@ func TestNetConfigReset(t *testing.T) {
 	}
 }
 
+func TestNetConfigConflict(t *testing.T) {
+	a := netip.MustParseAddr("192.0.2.1")
+	n := &NetConfig{}
+	want := func(taken bool, wantErr error) {
+		t.Helper()
+		if got, err := n.Conflict("ours", a, a); got != taken || err != wantErr {
+			t.Errorf("%v, %v", got, err)
+		}
+	}
+	want(false, nil)
+	n.SetConflict(true, nil)
+	want(true, nil)
+	if err := n.Configure("ours", a, a, netip.PrefixFrom(a, 32), 1280); err != port.ErrRouteConflict || len(n.Interfaces) != 0 {
+		t.Errorf("%v, left %v", err, n.Interfaces)
+	}
+	no := errors.New("no")
+	n.SetConflict(true, no)
+	want(false, no)
+	if got := n.Checks(); len(got) != 3 || got[0] != (NetConfigCheck{"ours", a, a}) {
+		t.Errorf("checks %v", got)
+	}
+}
+
 func TestNetEvents(t *testing.T) {
 	var n NetEvents
 	ctx, cancel := context.WithCancel(context.Background())

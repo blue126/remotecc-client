@@ -45,6 +45,9 @@ const (
 	msgEndpointChanged      = "endpoint_changed"
 	msgRefreshFailed        = "endpoint_refresh_failed"
 	msgNetEvents            = "net_events_failed"
+	// msgRouteCheckFailed: whether another interface occupies the addresses
+	// of the tunnel could not be read. The tunnel stays.
+	msgRouteCheckFailed = "route_check_failed"
 	// Of joining 加速: the tunnel falls back to 普通, 加速 answers, probing it
 	// has failed for joinLimit, and an endpoint could not be changed.
 	msgRouteFallback       = "route_fallback"
@@ -73,7 +76,9 @@ const (
 	// Of msgTarget.
 	reasonConnect    = "connect"
 	reasonDisconnect = "disconnect"
-	// Of msgTunnelDown, along with reasonDisconnect.
+	// Of msgTunnelDown, along with reasonDisconnect. reasonConflict is also
+	// one of msgConnectFailed.
+	reasonConflict   = "route_conflict"
 	reasonDeviceLost = "device_lost"
 	reasonStopping   = "stopping"
 	// Of msgConnectFailed, along with those of fileReason and upReasons.
@@ -91,14 +96,16 @@ const (
 	reasonPersist = "persist"
 	reasonApply   = "apply"
 	// Of msgRouteHandshakeFailed: the tunnel was closed meanwhile, or the
-	// WireGuard device could not send the initiation.
+	// WireGuard device could not send the initiation. reasonClosed is also one
+	// of msgNetEvents: the events ended.
 	reasonClosed = "closed"
 	reasonSend   = "send"
 	// Of msgEndpointChanged. msgRefreshFailed has those of msgRouteFailed
 	// that can happen to it.
-	reasonStale = "stale_handshake"
-	reasonWake  = "wake"
-	reasonProbe = "probe"
+	reasonStale   = "stale_handshake"
+	reasonWake    = "wake"
+	reasonNetwork = "network_changed"
+	reasonProbe   = "probe"
 	// Of msgRouteFallback, along with reasonResolve, reasonNoAddress and
 	// reasonInside.
 	reasonNoHandshake = "no_handshake"
@@ -145,6 +152,7 @@ var sentinels = []struct {
 	{context.Canceled, "canceled"},
 	{context.DeadlineExceeded, "deadline_exceeded"},
 	{net.ErrClosed, "connection_closed"},
+	{port.ErrRouteConflict, "route_conflict"},
 }
 
 // causeOf returns the cause of an error. It takes nothing from the error but

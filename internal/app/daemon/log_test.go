@@ -99,7 +99,7 @@ var levels = map[string]string{
 	"connect_failed": "WARN", "cleanup_failed": "ERROR",
 	"control_peer_refused": "WARN", "control_accept_failed": "WARN", "control_failed": "ERROR", "command_failed": "ERROR",
 	"route_changed": "INFO", "route_change_failed": "WARN", "route_restore_failed": "ERROR", "route_handshake_failed": "WARN",
-	"endpoint_changed": "INFO", "endpoint_refresh_failed": "WARN", "net_events_failed": "WARN",
+	"endpoint_changed": "INFO", "endpoint_refresh_failed": "WARN", "net_events_failed": "WARN", "route_check_failed": "WARN",
 	"route_fallback": "WARN", "route_joined": "INFO", "route_join_failed": "WARN", "route_endpoint_failed": "WARN",
 	"auto_check_changed": "INFO", "auto_check_change_failed": "WARN",
 }
@@ -256,6 +256,7 @@ func TestCauseOf(t *testing.T) {
 		"canceled":           {context.Canceled, "canceled"},
 		"deadline":           {context.DeadlineExceeded, "deadline_exceeded"},
 		"connection closed":  {&net.OpError{Op: "accept", Err: net.ErrClosed}, "connection_closed"},
+		"route conflict":     {fmt.Errorf("%w: %w", secret, port.ErrRouteConflict), "route_conflict"},
 		"of core/state":      {state.ErrCorrupt, ""},
 		"DNS flags are lost": {&net.DNSError{Name: "x", IsNotFound: true}, ""},
 	} {

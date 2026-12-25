@@ -381,6 +381,14 @@
         "accel_join": {
           "description": "State of joining the route 加速: joining (dialled, neither joined nor failed yet), joined (a handshake over 加速 completed), failed (probing failed for 10 minutes; the daemon stays on 普通 and goes on probing), none (another route is selected, there is no tunnel, or the device does not have both routes). Absent from a daemon before Story 7.3. More values may be added.",
           "type": "string"
+        },
+        "problem": {
+          "description": "Result code for why there is no tunnel although one is wanted, when the employee can do something about it: ROUTE_CONFLICT (another network interface holds the workspace or device address; the daemon connects again by itself once it is free). null otherwise. Absent from a daemon before Story 2.2. More codes may be added.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$"
         }
       },
       "required": [
@@ -397,7 +405,8 @@
         "pending_update",
         "routes",
         "route_active",
-        "accel_join"
+        "accel_join",
+        "problem"
       ],
       "additionalProperties": true
     },
@@ -519,7 +528,8 @@
           "备用线路"
         ],
         "route_active": "主线路",
-        "accel_join": "none"
+        "accel_join": "none",
+        "problem": null
       },
       "next": null
     },

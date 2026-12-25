@@ -96,12 +96,17 @@ func (c *controller) switchRoute(inst *instance, g *generation, route string) co
 		}
 		return codes.RouteApplyFailed
 	}
+	c.update(func() { inst.rehandshake = false })
 	d, err := c.handshake(inst.link)
 	c.log.change(msgRouteChanged, "")
 	c.update(func() {
 		inst.route, inst.dest = e.Name, t.dest
-		if inst == c.inst {
-			c.joinBy(inst, t, d)
+		if inst != c.inst {
+			return
+		}
+		c.joinBy(inst, t, d)
+		if inst.rehandshake { // the network changed since; a join sees it by itself
+			c.queueRefresh(inst, reasonNetwork)
 		}
 	})
 	if err != nil {
@@ -140,10 +145,23 @@ func (c *controller) selectRoute(route string) codes.Code {
 }
 
 // refresh looks the host of the route of inst up again, and changes the
-// endpoint if its address has changed. why is the reason for the log.
+// endpoint if its address has changed. why is the reason for the log. After
+// a wake or a change of the network it first starts a handshake, for which
+// the lookup need not work yet, and another one with a new address. The
+// next such event ends the lookup, and has queued another refresh.
 func (c *controller) refresh(inst *instance, g *generation, why string) {
-	dest := inst.dest
-	addr, bad := c.address(g.ctx, dest.host, inst.gateway, inst.local, resolveTimeout)
+	dest, again := inst.dest, false
+	ctx, cancel := context.WithCancel(g.ctx)
+	defer cancel()
+	c.update(func() { again, inst.rehandshake, inst.endLookup = inst.rehandshake, false, cancel })
+	defer c.update(func() { inst.endLookup = nil })
+	if again {
+		_, _ = c.handshake(inst.link)
+	}
+	if literal(dest.host) {
+		return
+	}
+	addr, bad := c.address(ctx, dest.host, inst.gateway, inst.local, resolveTimeout)
 	if bad.code != "" {
 		if bad.reason != "" {
 			c.log.failed(slog.LevelWarn, msgRefreshFailed, bad.reason, bad.cause)
@@ -160,6 +178,9 @@ func (c *controller) refresh(inst *instance, g *generation, why string) {
 	}
 	c.update(func() { inst.dest.endpoint = next })
 	c.log.change(msgEndpointChanged, why)
+	if again || sudden(why) { // the event may have come just before this began
+		_, _ = c.handshake(inst.link)
+	}
 }
 
 // ---- called with mu held ----
@@ -200,44 +221,135 @@ func (c *controller) stale(inst *instance) bool {
 }
 
 // queueRefresh queues a refresh of the endpoint of inst, unless one is
-// queued already, or its host is an address.
+// queued already, or its host is an address and no handshake is due.
 func (c *controller) queueRefresh(inst *instance, why string) {
-	if inst.join != nil || inst.refresh || literal(inst.dest.host) {
+	if inst.join != nil || inst.refresh || literal(inst.dest.host) && !inst.rehandshake {
 		return
 	}
 	inst.refresh = true
 	c.changes = append(c.changes, &change{inst: inst, why: why})
 }
 
-// noticed handles an event of the network. Only a wake does something
-// here: the host of the route is looked up now.
+// noticed handles an event of the network.
 func (c *controller) noticed(e port.NetEvent) {
+	switch e.Kind {
+	case port.RoutesChanged:
+		c.checkRoutes()
+	case port.NetworkChanged:
+		c.moved(reasonNetwork)
+	case port.Wake:
+		c.moved(reasonWake)
+	}
+}
+
+// moved handles a wake or a change of the network, as why says: a handshake
+// starts now, and the host of the route is looked up.
+func (c *controller) moved(why string) {
+	inst := c.inst
+	if inst == nil {
+		return
+	}
+	inst.rehandshake = true
+	if inst.join != nil {
+		c.rejoin(inst, why)
+		return
+	}
+	if inst.endLookup != nil {
+		inst.endLookup() // the one queued now is not to wait for it
+	}
+	c.queueRefresh(inst, why)
+}
+
+// sudden reports whether why is the reason of a lookup by moved.
+func sudden(why string) bool { return why == reasonWake || why == reasonNetwork }
+
+// checkRoutes looks whether another interface occupies the addresses of the
+// tunnel by now, and gives them up then. If that cannot be read, the tunnel
+// stays, and it looks again later.
+func (c *controller) checkRoutes() {
 	inst := c.inst
 	switch {
-	case inst == nil || e.Kind != port.Wake:
-	case inst.join != nil:
-		c.woken(inst)
-	default:
-		c.queueRefresh(inst, reasonWake)
+	case inst == nil:
+		return
+	case inst.checkingRoutes:
+		inst.checkRoutesAgain = true
+		return
 	}
+	inst.recheck.stop()
+	inst.checkingRoutes, inst.checkRoutesAgain = true, false
+	c.tasks.Go(func() {
+		taken, err := c.deps.NetConfig.Conflict(inst.ifname, inst.local, inst.gateway)
+		if err != nil {
+			c.log.failed(slog.LevelWarn, msgRouteCheckFailed, "", causeOf(err))
+		}
+		c.update(func() {
+			inst.checkingRoutes = false
+			switch {
+			case inst != c.inst:
+			case err == nil && taken:
+				c.giveWay()
+			case inst.checkRoutesAgain:
+				c.checkRoutes()
+			case err != nil:
+				inst.recheck = c.after(retryDelay, c.checkRoutes)
+			}
+		})
+	})
+}
+
+// giveWay takes the tunnel down since another interface occupies its
+// addresses. The attempts that follow find out when that is over.
+func (c *controller) giveWay() {
+	c.retire(reasonConflict)
+	c.problem = codes.RouteConflict
+	for len(c.waiters) > 0 {
+		c.commit(c.waiters[0], codes.RouteConflict)
+	}
+	c.retryLater()
 }
 
 // ---- events ----
 
 // follow subscribes to the events of the network, if there are any, until
-// ctx is done. Without them the daemon goes on.
+// ctx is done. Without them the daemon goes on; it subscribes again every
+// resubscribeDelay then, and does itself what missed events would have done.
 func (c *controller) follow(ctx context.Context) {
 	if c.deps.NetEvents == nil {
 		return
 	}
-	events, err := c.deps.NetEvents.Subscribe(ctx)
-	if err != nil {
-		c.log.failed(slog.LevelWarn, msgNetEvents, "", causeOf(err))
-		return
+	subscribe := func() <-chan port.NetEvent {
+		events, err := c.deps.NetEvents.Subscribe(ctx)
+		if err != nil {
+			c.log.failed(slog.LevelWarn, msgNetEvents, "", causeOf(err))
+			return nil
+		}
+		return events
 	}
+	events := subscribe()
 	c.tasks.Go(func() {
-		for e := range events {
-			c.update(func() { c.noticed(e) })
+		for {
+			if events != nil {
+				for e := range events {
+					c.update(func() { c.noticed(e) })
+				}
+				if ctx.Err() == nil {
+					c.log.failed(slog.LevelWarn, msgNetEvents, reasonClosed, cause{})
+				}
+			}
+			timer := c.deps.Clock.NewTimer(resubscribeDelay)
+			select {
+			case <-timer.C():
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			}
+			events = subscribe()
+			c.update(func() {
+				if events != nil { // they begin with the network as it is now
+					c.moved(reasonNetwork)
+				}
+				c.checkRoutes()
+			})
 		}
 	})
 }

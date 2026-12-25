@@ -132,6 +132,9 @@ func (r *run) step(c Check) bool {
 		return r.daemon()
 	case CheckTunnel:
 		if r.status.Tunnel != control.TunnelStateUp {
+			if p := Problem(r.status); p != "" {
+				return r.fail(p, "the daemon cannot connect the tunnel")
+			}
 			// Only known states are named: the value comes from the daemon.
 			state := "not up"
 			switch r.status.Tunnel {
@@ -184,6 +187,18 @@ func OwnDevice(s control.StatusData) bool {
 	return s.DeviceID != nil && *s.DeviceID != "" && filepath.IsAbs(dir) &&
 		filepath.Base(filepath.Clean(dir)) == *s.DeviceID &&
 		s.VMHostname != nil && s.TLSCertificateSHA256 != nil && s.DesktopURL != nil
+}
+
+// Problem returns the result code for why there is no tunnel, or "" when the
+// daemon names none or one that this version does not know.
+func Problem(s control.StatusData) codes.Code {
+	if s.Tunnel == control.TunnelStateUp || s.Problem == nil {
+		return ""
+	}
+	if e, ok := codes.Lookup(*s.Problem); !ok || e.Code.Success() {
+		return ""
+	}
+	return *s.Problem
 }
 
 func (r *run) handshake() bool {

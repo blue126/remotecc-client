@@ -11,13 +11,13 @@ import (
 // for them.
 var causes = []error{
 	fs.ErrInvalid, fs.ErrPermission, fs.ErrExist, fs.ErrNotExist, fs.ErrClosed,
-	context.Canceled, context.DeadlineExceeded,
+	context.Canceled, context.DeadlineExceeded, ErrRouteConflict,
 }
 
 // Cause returns what is known about the cause of an error that came from a
 // port, without anything else that the error may hold: the first
-// syscall.Errno in its tree, or else the first sentinel of io/fs or context
-// that it matches, or else nil. The result is a value of its own or the
+// syscall.Errno in its tree, or else the first sentinel of io/fs, context
+// or this package that it matches, or else nil. The result is a value of its own or the
 // sentinel itself, and never leads back to err.
 func Cause(err error) error {
 	var errno syscall.Errno

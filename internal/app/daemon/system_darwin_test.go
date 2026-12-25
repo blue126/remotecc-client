@@ -25,6 +25,7 @@ func TestSystemPorts(t *testing.T) {
 		"Clock":     d.Clock == systemClock{},
 		"NetConfig": reflect.TypeOf(d.NetConfig) == reflect.TypeFor[*darwin.Net](),
 		"Resolver":  reflect.TypeOf(d.Resolver) == reflect.TypeFor[*darwin.Resolver](),
+		"NetEvents": reflect.TypeOf(d.NetEvents) == reflect.TypeFor[*darwin.NetEvents](),
 		"OpenTUN":   d.OpenTUN != nil,
 		// Filled in by runOn, or left to their defaults.
 		"Version": d.Version == "", "Roots": d.Roots == paths.Roots{}, "Bind": d.Bind == nil, "Log": d.Log == nil,

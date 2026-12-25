@@ -137,6 +137,11 @@ type StatusData struct {
 	// AccelJoin says how far the daemon is with joining 加速; empty from a
 	// daemon before Story 7.3, which does not send it.
 	AccelJoin AccelJoin `json:"accel_join"`
+	// Problem is the result code for why there is no tunnel although there
+	// is to be one, when the employee can do something about it:
+	// codes.RouteConflict; nil otherwise, and from a daemon before Story 2.2,
+	// which does not send it. The code of the response is OK all the same.
+	Problem *codes.Code `json:"problem"`
 }
 
 // object decodes line as exactly one JSON object. Keys are kept as they are

@@ -12,6 +12,7 @@ import (
 	"github.com/blue126/remotecc-client/internal/core/codes"
 	"github.com/blue126/remotecc-client/internal/core/state"
 	"github.com/blue126/remotecc-client/internal/core/tunnel"
+	"github.com/blue126/remotecc-client/internal/port"
 )
 
 // outcome is the result of an attempt: a tunnel, or a fault.
@@ -21,6 +22,7 @@ type outcome struct {
 	// endpoints are the routes of the device; gateway and local are the
 	// inner addresses of the tunnel.
 	endpoints      []bundle.Endpoint
+	ifname         string
 	gateway, local netip.Addr
 	// route is the selected route, target what was dialled, and first the
 	// handshake that the device started by itself.
@@ -44,6 +46,10 @@ type fault struct {
 
 // unwanted is the fault of an attempt whose generation has ended.
 var unwanted = fault{code: codes.TunnelDown}
+
+// occupied is the fault of an attempt that found the addresses of the tunnel
+// in use by another interface.
+var occupied = fault{code: codes.RouteConflict, reason: reasonConflict}
 
 // plan is what a tunnel is made from, as far as the files give it.
 type plan struct {
@@ -86,8 +92,8 @@ func infoOf(dev state.Device) deviceInfo {
 }
 
 // build makes a tunnel. It opens no interface while something is left to
-// clean up, nor after g has ended. The code of a failure depends on the step
-// that failed alone.
+// clean up or another interface occupies the addresses, nor after g has
+// ended. The code of a failure depends on the step that failed alone.
 func (c *controller) build(g *generation) outcome {
 	if !c.cleanUp(g.ctx, false) {
 		if g.ctx.Err() != nil {
@@ -99,18 +105,28 @@ func (c *controller) build(g *generation) outcome {
 	if bad.code != "" {
 		return outcome{fault: bad}
 	}
+	// Before the lookups, which may take long or fail for the same reason, and
+	// again after them.
+	if c.occupied(g, p.cfg) {
+		return outcome{fault: occupied}
+	}
 	t, bad := c.aimAt(g.ctx, p.endpoints, p.route, destination{}, p.cfg.Gateway, p.cfg.DeviceAddress)
 	if bad.code != "" {
 		return outcome{fault: bad}
 	}
 	p.cfg.Endpoint = t.dest.endpoint
-	if g.ctx.Err() != nil {
+	taken := c.occupied(g, p.cfg)
+	switch {
+	case g.ctx.Err() != nil:
 		return outcome{fault: unwanted}
+	case taken:
+		return outcome{fault: occupied}
 	}
 	dev, err := c.deps.OpenTUN(p.cfg.EffectiveMTU())
 	if err != nil {
 		return outcome{fault: fault{codes.TunnelDown, reasonOpen, causeOf(err)}}
 	}
+	ifname, _ := dev.Name() // Up reports the error
 	p.cfg.Event = c.log.wireGuard
 	if c.deps.Bind != nil {
 		p.cfg.Bind = c.deps.Bind()
@@ -120,8 +136,11 @@ func (c *controller) build(g *generation) outcome {
 	if err != nil {
 		stage, left := splitUp(err)
 		code := codes.TunnelDown
-		if errors.Is(err, tunnel.ErrConfig) {
+		switch {
+		case errors.Is(err, tunnel.ErrConfig):
 			code = codes.InternalError
+		case errors.Is(stage, tunnel.ErrConfigure) && errors.Is(stage, port.ErrRouteConflict):
+			code = codes.RouteConflict // since the check
 		}
 		return outcome{fault: fault{code, upReason(stage), causeOf(stage)}, left: left}
 	}
@@ -129,9 +148,26 @@ func (c *controller) build(g *generation) outcome {
 	// from here: to configure the interface may have taken long.
 	first := &dial{from: from, at: c.deps.Clock.Now(), sent: true}
 	return outcome{
-		link: l, device: p.device, endpoints: p.endpoints,
+		link: l, device: p.device, endpoints: p.endpoints, ifname: ifname,
 		gateway: p.cfg.Gateway, local: p.cfg.DeviceAddress, route: p.route.Name, target: t, first: first,
 	}
+}
+
+// occupied reports whether another interface has the addresses of cfg, or a
+// route to the gateway. When that cannot be read, the answer is that of the
+// last check: a conflict goes on, and otherwise to configure the interface
+// reads it again. If it is not so, the problem is over.
+func (c *controller) occupied(g *generation, cfg tunnel.Config) bool {
+	taken, err := c.deps.NetConfig.Conflict("", cfg.DeviceAddress, cfg.Gateway)
+	c.update(func() {
+		switch {
+		case err != nil:
+			taken = c.problem == codes.RouteConflict
+		case !taken && g == c.gen:
+			c.problem = ""
+		}
+	})
+	return taken
 }
 
 // plan reads the files. The fault has no code when there is none.
