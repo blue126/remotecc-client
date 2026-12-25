@@ -13,6 +13,7 @@ import (
 	"github.com/blue126/remotecc-client/internal/app/install"
 	"github.com/blue126/remotecc-client/internal/core/codes"
 	"github.com/blue126/remotecc-client/internal/core/control"
+	"github.com/blue126/remotecc-client/internal/core/paths"
 	"github.com/blue126/remotecc-client/internal/port"
 )
 
@@ -44,8 +45,8 @@ type Deps struct {
 	// Env, Stdin and LookupEnv are what entering the workspace (no
 	// arguments) needs besides Control and Procs: the terminal check and the
 	// lookup of mosh, the input on which it waits for Enter, and the parent
-	// environment that mosh may get parts of. A nil one means entering is not
-	// available.
+	// environment that mosh or ssh may get parts of. A nil one means entering
+	// is not available.
 	Env       port.Env
 	Stdin     io.Reader
 	LookupEnv func(key string) (string, bool)
@@ -60,6 +61,17 @@ type Deps struct {
 	// person reads it, and the result is written for people unless --json
 	// is given.
 	StdoutIsTerminal bool
+	// Exec, PrivFS, Roots and Executable are what HandOver needs; no
+	// subcommand uses them. Exec replaces this process with the program at
+	// path and returns only when it cannot; argv starts with the name of the
+	// program, and env is its whole environment. PrivFS only describes the
+	// install directory below Roots, which any account may. Executable
+	// returns the path of the running program without symbolic links. A nil
+	// one means that this program never hands over to the installed one.
+	Exec       func(path string, argv, env []string) error
+	PrivFS     port.PrivFS
+	Roots      paths.Roots
+	Executable func() (string, error)
 }
 
 // Result is what a subcommand hands back to Main, which alone writes it out.
@@ -169,8 +181,9 @@ var helpNames = []string{"help", "--help", "-h"}
 // arguments. The exit code is the registry's exit code for the result code.
 //
 // With no arguments it shows the status screen on stderr and, when the
-// employee enters the workspace there, runs mosh; the output follows once
-// the screen, or the mosh session, has ended.
+// employee enters the workspace there, runs mosh, or ssh when there is no
+// mosh and the employee agrees; the output follows once the screen, or the
+// session, has ended.
 func Main(args []string, stdout, stderr io.Writer, deps Deps) int {
 	return run(Commands(), args, stdout, stderr, deps)
 }
@@ -221,7 +234,8 @@ type prepared struct {
 }
 
 // prepare runs the subcommand and renders both output streams in memory;
-// only the status screen of entering the workspace goes to stderr at once.
+// only the status screen of entering the workspace, and its question when
+// there is no mosh, go to stderr at once.
 // A panic anywhere on the way, in the subcommand, in the JSON encoding of
 // its fields or in the rendering of the stderr text, becomes an
 // INTERNAL_ERROR result. Its value is dropped: it may hold anything.
@@ -318,7 +332,7 @@ func usage(cmds []Command) string {
 		width = max(width, len(c.Name))
 	}
 	var b strings.Builder
-	b.WriteString("usage: remotecc [<command>]\n\nWithout a command, remotecc shows the status screen (in a terminal): connect,\ndisconnect, switch the automatic update check, or press Enter to enter the\nworkspace (mosh).\n\ncommands:\n")
+	b.WriteString("usage: remotecc [<command>]\n\nWithout a command, remotecc shows the status screen (in a terminal): connect,\ndisconnect, switch the automatic update check, or press Enter to enter the\nworkspace (mosh, or ssh if mosh is not installed).\n\ncommands:\n")
 	for _, c := range cmds {
 		fmt.Fprintf(&b, "  %-*s  %s\n", width, c.Name, c.Summary)
 	}

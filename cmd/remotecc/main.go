@@ -4,11 +4,13 @@
 // the workspace. The daemon role, the install and uninstall roles, the CLI
 // subcommands (version, status, verify) and the status screen with its
 // connection controls, the desktop of the workspace (in the browser) and the
-// entry into the workspace (mosh in the foreground) exist so far.
+// entry into the workspace (mosh, or ssh without it, in the foreground) exist
+// so far.
 //
 // One more role is internal: the child of UserFS (userfschild.Role), which
 // root starts as the employee. It is handled before the CLI, so it is not a
-// command of it.
+// command of it. Every other role first hands over to the installed program
+// when this one is an older copy of it (cli.HandOver).
 package main
 
 import (
@@ -26,15 +28,19 @@ import (
 )
 
 func main() {
-	os.Exit(dispatch(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	os.Exit(dispatch(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, newDeps))
 }
 
-// dispatch runs the role that args select and returns the exit code.
-func dispatch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+// dispatch runs the role that args select, with what makeDeps makes for the
+// CLI, and returns the exit code. An older copy of the installed program does
+// not return from it (cli.HandOver).
+func dispatch(args []string, stdin io.Reader, stdout, stderr io.Writer, makeDeps func(io.Reader) cli.Deps) int {
 	if len(args) > 0 && args[0] == userfschild.Role {
 		return userfschild.Main(args[1:], stdin, stdout, stderr)
 	}
-	return cli.Main(args, stdout, stderr, newDeps(stdin))
+	deps := makeDeps(stdin)
+	cli.HandOver(args, deps) // returns only when this program is to go on
+	return cli.Main(args, stdout, stderr, deps)
 }
 
 // screenDeps returns what the status screen takes from deps. Times on it are

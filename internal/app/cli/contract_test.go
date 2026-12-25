@@ -45,6 +45,11 @@ var unsetFixtureDeps = map[string]string{
 	// The contract is the JSON line written when stdout is not a terminal;
 	// human_test.go covers the terminal.
 	"StdoutIsTerminal": "the contract covers the JSON line",
+	// HandOver runs before Main; handover_test.go covers it.
+	"Exec":       "no subcommand uses it",
+	"PrivFS":     "no subcommand uses it",
+	"Roots":      "no subcommand uses it",
+	"Executable": "no subcommand uses it",
 }
 
 // fixture describes how the contract test runs one subcommand.

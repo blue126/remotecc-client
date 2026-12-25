@@ -258,23 +258,94 @@ func TestEnterRefusesRoot(t *testing.T) {
 	}
 }
 
-// R12: without mosh nothing is started; the screen works without it.
-func TestEnterWithoutMosh(t *testing.T) {
-	schema := loadSchema(t)
-	e := newEnterCase(aliceStatus(), 0)
+// newNoMoshCase is newEnterCase without mosh. The employee presses Enter on
+// the status screen and then types input.
+func newNoMoshCase(input string, exitCode int) *enterCase {
+	e := newEnterCase(aliceStatus(), exitCode)
 	e.env.Tools = []string{"/usr/bin/mosh"}
-	stdout, stderr, exit := e.run()
-	assertContract(t, schema, stdout, stderr, exit, codes.UnsupportedEnvironment)
-	if len(e.c.procs.Calls) != 0 {
-		t.Errorf("runs %d", len(e.c.procs.Calls))
+	e.stdin = strings.NewReader("\n" + input)
+	return e
+}
+
+// R8: without mosh, the screen says how to install it, and Enter runs ssh
+// with the ssh_config of the device, in the foreground and with the
+// environment that mosh would get.
+func TestEnterWithoutMoshRunsSSH(t *testing.T) {
+	schema := loadSchema(t)
+	files, err := paths.EmployeeFiles(aliceStatus().EmployeeStateDir)
+	if err != nil {
+		t.Skip("the fixture state directory is not absolute here")
 	}
-	if !strings.Contains(stderr, "mosh is not installed") {
+	for name, tc := range map[string]struct {
+		input   string
+		prompts int
+	}{
+		"enter":               {"\n", 1},
+		"another word, enter": {"yes\n\n", 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newNoMoshCase(tc.input+"typed ahead", 255)
+			stdout, stderr, exit := e.run()
+			assertContract(t, schema, stdout, stderr, exit, codes.OK)
+			if want := `{"schema_version":1,"code":"OK","exit_code":255}` + "\n"; stdout != want {
+				t.Errorf("stdout = %q, want %q", stdout, want)
+			}
+			want := port.Cmd{Path: "/usr/bin/ssh", Args: []string{"-F", files.SSHConfig, "--", "alice-vm"}, Env: fxMoshEnv, Interactive: true}
+			if len(e.c.procs.Calls) != 1 || !reflect.DeepEqual(e.c.procs.Calls[0], want) {
+				t.Errorf("ssh runs\n got %#v\nwant %#v", e.c.procs.Calls, want)
+			}
+			// The question was on the screen before ssh started.
+			if want := screenText + textNoMosh + strings.Repeat(promptSSH, tc.prompts); e.stderrAtRun != want {
+				t.Errorf("stderr when ssh started = %q, want %q", e.stderrAtRun, want)
+			}
+			// What follows the answer is left for ssh.
+			if rest, _ := io.ReadAll(e.stdin); string(rest) != "typed ahead" {
+				t.Errorf("left on the input: %q", rest)
+			}
+		})
+	}
+	for _, s := range []string{"brew install mosh", "press Enter", "type q"} {
+		if !strings.Contains(strings.ToLower(textNoMosh+promptSSH), strings.ToLower(s)) {
+			t.Errorf("the question lacks %q", s)
+		}
+	}
+}
+
+// R8: q or the end of the input at the question quits like the status
+// screen: OK, and nothing is started.
+func TestEnterWithoutMoshQuits(t *testing.T) {
+	schema := loadSchema(t)
+	for name, input := range map[string]string{"q": "q\n\n", "Q": "Q\n", "end of input": "", "end after a letter": "y"} {
+		t.Run(name, func(t *testing.T) {
+			e := newNoMoshCase(input, 0)
+			stdout, stderr, exit := e.run()
+			assertContract(t, schema, stdout, stderr, exit, codes.OK)
+			if stdout != `{"schema_version":1,"code":"OK"}`+"\n" || len(e.c.procs.Calls) != 0 {
+				t.Errorf("stdout %q, runs %d", stdout, len(e.c.procs.Calls))
+			}
+			if !strings.Contains(stderr, textNoMosh+promptSSH) {
+				t.Errorf("stderr = %q", stderr)
+			}
+		})
+	}
+}
+
+func TestEnterSSHCannotRun(t *testing.T) {
+	e := newNoMoshCase("\n", 0)
+	e.c.procs.Handler = func(context.Context, port.Cmd) (port.Result, error) {
+		return port.Result{}, errors.New("exec: " + secretMarker)
+	}
+	stdout, stderr, exit := e.run()
+	if stdout != `{"schema_version":1,"code":"INTERNAL_ERROR"}`+"\n" || exit != 1 {
+		t.Errorf("stdout %q, exit %d", stdout, exit)
+	}
+	if !strings.Contains(stderr, "cannot run ssh") || strings.Contains(stderr, secretMarker) {
 		t.Errorf("stderr = %q", stderr)
 	}
 }
 
-// R12: with a status of a device that is not installed, nothing is
-// started.
+// R12, R8: with a status of a device that is not installed, nothing is
+// started, and without mosh the question about ssh is not asked.
 func TestEnterNotInstalled(t *testing.T) {
 	schema := loadSchema(t)
 	cases := map[string]func(*control.StatusData){
@@ -287,19 +358,24 @@ func TestEnterNotInstalled(t *testing.T) {
 		"bare prefix":              func(s *control.StatusData) { s.VMHostname = ptr("oci-hub-") },
 	}
 	for name, change := range cases {
-		t.Run(name, func(t *testing.T) {
-			s := aliceStatus()
-			change(&s)
-			e := &enterCase{c: newConnectDeps(s), env: &fake.Env{IsInteractive: true, Tools: []string{"/opt/homebrew/bin/mosh"}}, stdin: strings.NewReader("\n")}
-			stdout, stderr, exit := e.run()
-			assertContract(t, schema, stdout, stderr, exit, codes.DaemonNotRunning)
-			if len(e.c.procs.Calls) != 0 {
-				t.Errorf("runs %d", len(e.c.procs.Calls))
-			}
-			if !strings.Contains(stderr, "not installed") {
-				t.Errorf("stderr lacks the reason: %q", stderr)
-			}
-		})
+		for mosh, tools := range map[string][]string{"with mosh": {"/opt/homebrew/bin/mosh"}, "without mosh": nil} {
+			t.Run(name+" "+mosh, func(t *testing.T) {
+				s := aliceStatus()
+				change(&s)
+				e := &enterCase{c: newConnectDeps(s), env: &fake.Env{IsInteractive: true, Tools: tools}, stdin: strings.NewReader("\n\n")}
+				stdout, stderr, exit := e.run()
+				assertContract(t, schema, stdout, stderr, exit, codes.DaemonNotRunning)
+				if len(e.c.procs.Calls) != 0 {
+					t.Errorf("runs %d", len(e.c.procs.Calls))
+				}
+				if !strings.Contains(stderr, "remotecc is not installed") {
+					t.Errorf("stderr lacks the reason: %q", stderr)
+				}
+				if strings.Contains(stderr, textNoMosh) || strings.Contains(stderr, promptSSH) {
+					t.Errorf("stderr asks about ssh: %q", stderr)
+				}
+			})
+		}
 	}
 }
 

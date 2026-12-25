@@ -36,6 +36,8 @@ remotecc status --json   # tunnel state, latest handshake, remote desktop addres
 remotecc                 # status screen (connect, disconnect, turn acceleration on or off with s, open the workspace desktop in the browser with o, automatic update check); Enter enters the workspace (run it in the employee's own terminal window)
 ```
 
+Entering the workspace uses mosh, which keeps the session through network changes and sleep. Install does not install it: `brew install mosh`. Without mosh, `remotecc` says so and offers ssh instead: press Enter to use ssh, or type `q` and press Enter to quit.
+
 `mosh <employee ID>-vm` or `ssh <employee ID>-vm` also log in.
 
 Sign in to personal Claude only inside the VM: run `workspace-login` in the VM, or choose 打开工作区桌面 (the VM's remote desktop, key o) on the status screen, which checks the certificate first. Do not sign in to personal Claude on the employee's own computer, and do not open Claude's authorization links in a local browser.
@@ -84,4 +86,5 @@ The check line must print `OK`; if it does not, the command stops before anythin
 
 - Do not turn remotecc off under System Settings → General → Login Items & Extensions (background items); once it is off, the tunnel no longer starts by itself.
 - On a new computer, install again there with the same device bundle.
+- Going back to an older version is not supported: an older copy of the program, if it is newer than 0.4.2, hands over to the installed version, `sudo remotecc install` included. A copy of 0.4.2 or earlier does not hand over and can put the old version back, so do not install with it. If a new version has a problem, tell the administrator and wait for the version that fixes it.
 - If the device bundle is lost or replaced, ask the administrator to reissue it.

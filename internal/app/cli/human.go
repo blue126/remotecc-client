@@ -302,6 +302,12 @@ const (
 const (
 	lineDaemonByHand = "The daemon is run by the system service, not by hand. To install or repair it: sudo remotecc install"
 	lineNotRoot      = "Do not use sudo: run it as the registered employee."
-	lineNoMosh       = "mosh is not installed: install it with Homebrew (brew install mosh), then run remotecc."
 	lineNotInstalled = "remotecc is not installed on this computer yet: run sudo remotecc install first."
+)
+
+// What entering the workspace shows when there is no mosh. The prompt has no
+// line end: the answer follows it.
+const (
+	textNoMosh = "mosh is not installed. To install it with Homebrew: brew install mosh\n"
+	promptSSH  = "Press Enter to enter the workspace with ssh instead, or type q and press Enter to quit: "
 )

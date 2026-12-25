@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,12 +17,13 @@ import (
 	"github.com/blue126/remotecc-client/internal/app/cli"
 	"github.com/blue126/remotecc-client/internal/app/userfschild"
 	"github.com/blue126/remotecc-client/internal/buildinfo"
+	"github.com/blue126/remotecc-client/internal/core/paths"
 	"github.com/blue126/remotecc-client/internal/port/fake"
 )
 
 // run invokes the CLI exactly as main does, with captured output.
 func run(args []string, stdout, stderr *bytes.Buffer) int {
-	return cli.Main(args, stdout, stderr, newDeps(strings.NewReader("")))
+	return dispatch(args, strings.NewReader(""), stdout, stderr, newDeps)
 }
 
 // singleJSONLine asserts out is exactly one newline-terminated JSON object
@@ -128,6 +131,11 @@ func TestHelp(t *testing.T) {
 	}
 }
 
+// noInstalledVersion is higher than any version that will ever be installed.
+// The Mac of a developer may have the real client, and a release build with a
+// lower version would hand over to it: a test must never run that one.
+const noInstalledVersion = "999999.0.0"
+
 func TestVersionInjectedByLdflags(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds a binary")
@@ -143,7 +151,7 @@ func TestVersionInjectedByLdflags(t *testing.T) {
 	goTool := filepath.Join(goroot, "bin", "go"+exe)
 	bin := filepath.Join(t.TempDir(), "remotecc"+exe)
 	build := exec.Command(goTool, "build", "-trimpath",
-		"-ldflags", "-X github.com/blue126/remotecc-client/internal/buildinfo.Version=1.2.3",
+		"-ldflags", "-X github.com/blue126/remotecc-client/internal/buildinfo.Version="+noInstalledVersion,
 		"-o", bin, ".")
 	build.Env = append(build.Environ(), "CGO_ENABLED=0")
 	if out, err := build.CombinedOutput(); err != nil {
@@ -156,7 +164,7 @@ func TestVersionInjectedByLdflags(t *testing.T) {
 		t.Fatalf("run: %v\nstderr: %s", err, stderr.String())
 	}
 	m := singleJSONLine(t, stdout.String())
-	if m["version"] != "1.2.3" || m["code"] != "OK" {
+	if m["version"] != noInstalledVersion || m["code"] != "OK" {
 		t.Errorf("stdout = %q", stdout.String())
 	}
 
@@ -223,7 +231,7 @@ func TestVersionInjectedByLdflags(t *testing.T) {
 // handler: it never answers with the JSON of the CLI.
 func TestUserFSRoleBypassesCLI(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	code := dispatch([]string{userfschild.Role}, strings.NewReader(""), &stdout, &stderr)
+	code := dispatch([]string{userfschild.Role}, strings.NewReader(""), &stdout, &stderr, newDeps)
 	if code == 0 || code == 2 || stdout.Len() != 0 {
 		t.Fatalf("exit %d, stdout %q", code, stdout.String())
 	}
@@ -236,7 +244,7 @@ func TestUserFSRoleBypassesCLI(t *testing.T) {
 	// As an ordinary account the macOS child describes a directory without
 	// a link on its way, and refuses one through the link /tmp.
 	stdout.Reset()
-	if code := dispatch([]string{userfschild.Role, "lstat", "/Library"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+	if code := dispatch([]string{userfschild.Role, "lstat", "/Library"}, strings.NewReader(""), &stdout, &stderr, newDeps); code != 0 {
 		t.Fatalf("lstat /Library: exit %d, %s", code, stderr.String())
 	}
 	var e struct {
@@ -246,7 +254,7 @@ func TestUserFSRoleBypassesCLI(t *testing.T) {
 		t.Errorf("lstat /Library: %q, %v", stdout.String(), err)
 	}
 	stdout.Reset()
-	if code := dispatch([]string{userfschild.Role, "lstat", "/tmp/x"}, strings.NewReader(""), &stdout, &stderr); code != 70 {
+	if code := dispatch([]string{userfschild.Role, "lstat", "/tmp/x"}, strings.NewReader(""), &stdout, &stderr, newDeps); code != 70 {
 		t.Errorf("lstat through the link /tmp: exit %d, want 70", code)
 	}
 }
@@ -273,6 +281,76 @@ func TestInstallWithoutRoot(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), cmd) {
 		t.Errorf("stderr = %q", stderr.String())
+	}
+}
+
+// olderCopy returns the dependencies of a release build that is older than the
+// installed program, with fakes and an Exec that records the programs it is
+// given in execs and fails.
+func olderCopy(t *testing.T, execs *[]string) func(io.Reader) cli.Deps {
+	t.Helper()
+	fsys := fake.NewPrivFS()
+	roots := paths.Roots{Program: "/inst", Data: "/inst"}
+	for _, err := range []error{
+		fsys.MkdirAll("/inst/versions/2.0.0", 0o755),
+		fsys.WriteFileAtomic("/inst/versions/2.0.0/remotecc", nil, 0o755),
+		fsys.Symlink("versions/2.0.0", "/inst/current"),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return func(io.Reader) cli.Deps {
+		return cli.Deps{
+			Version: "1.0.0", PrivFS: fsys, Roots: roots,
+			Executable: func() (string, error) { return "/usr/local/bin/remotecc", nil },
+			Exec: func(path string, _, _ []string) error {
+				*execs = append(*execs, path)
+				return errors.New("exec failed")
+			},
+		}
+	}
+}
+
+// R6: an older copy hands over before the CLI runs, and runs the command
+// itself when that fails; the internal role never hands over.
+func TestDispatchHandsOver(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no current link")
+	}
+	var execs []string
+	deps := olderCopy(t, &execs)
+	var stdout, stderr bytes.Buffer
+	code := dispatch([]string{"version"}, strings.NewReader(""), &stdout, &stderr, deps)
+	if !slices.Equal(execs, []string{"/inst/versions/2.0.0/remotecc"}) {
+		t.Errorf("executed %q", execs)
+	}
+	if m := singleJSONLine(t, stdout.String()); code != 0 || m["version"] != "1.0.0" {
+		t.Errorf("exit %d, stdout %q", code, stdout.String())
+	}
+	execs = nil
+	dispatch([]string{userfschild.Role}, strings.NewReader(""), &stdout, &stderr, deps)
+	if len(execs) != 0 {
+		t.Errorf("the internal role executed %q", execs)
+	}
+}
+
+// The system gives HandOver what it needs, on macOS only.
+func TestNewDepsHandsOverOnMacOSOnly(t *testing.T) {
+	deps := newDeps(strings.NewReader(""))
+	if runtime.GOOS != "darwin" {
+		if deps.Exec != nil {
+			t.Errorf("hands over on %s", runtime.GOOS)
+		}
+		return
+	}
+	roots, _ := paths.DefaultRoots()
+	if deps.Exec == nil || deps.PrivFS == nil || deps.Executable == nil || deps.Roots != roots {
+		t.Fatalf("HandOver lacks something: %+v", deps)
+	}
+	exe, err := deps.Executable()
+	if real, rerr := filepath.EvalSymlinks(exe); err != nil || rerr != nil || !filepath.IsAbs(exe) || real != exe {
+		t.Errorf("executable %q, %v", exe, err)
 	}
 }
 
