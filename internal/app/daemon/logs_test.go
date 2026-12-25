@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"strings"
 	"testing"
 
@@ -200,6 +201,42 @@ func TestLogsRotatedMeanwhile(t *testing.T) {
 			}
 		})
 	})
+}
+
+// TestLogsChangedByHand has a log that someone removed, replaced or emptied
+// while the daemon runs: what is written after can be read, at once.
+func TestLogsChangedByHand(t *testing.T) {
+	remove := func(l *rotatingLog) error { return os.Remove(l.path(0)) }
+	for name, tc := range map[string]struct {
+		change func(l *rotatingLog) error
+		left   string
+	}{
+		"removed": {remove, ""},
+		"replaced": {func(l *rotatingLog) error {
+			return errors.Join(remove(l), os.WriteFile(l.path(0), []byte("other\n"), 0o600))
+		}, "other\n"},
+		"emptied": {func(l *rotatingLog) error { return os.Truncate(l.path(0), 0) }, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newTestLog(t, paths.LogMaxSize, "one\ntwo\n")
+			withLog(t, l, func(cl *client) {
+				if err := tc.change(l); err != nil {
+					t.Skip(err) // not while it is open, on Windows
+				}
+				for _, want := range []string{tc.left, tc.left + "new\n"} {
+					lines, last := cl.pages(nil)
+					if last.Code != "OK" {
+						t.Errorf("code %s", last.Code)
+					}
+					wantLogLines(t, lines, want)
+					if want == tc.left {
+						l.put(t, "new\n")
+					}
+				}
+				l.wantFiles(t, tc.left+"new\n")
+			})
+		})
+	}
 }
 
 // TestLogsLongLine has lines that do not fit in a page.

@@ -93,6 +93,7 @@ func (l *rotatingLog) path(i int) string { return paths.RotatedLog(l.file, i).Pa
 func (l *rotatingLog) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.recheck()
 	if l.size > 0 && l.size+int64(len(p)) > l.limit {
 		l.rotate()
 	}
@@ -102,6 +103,30 @@ func (l *rotatingLog) Write(p []byte) (int, error) {
 	}
 	l.size += int64(n)
 	return n, err
+}
+
+// recheck makes up for someone who removed, replaced or emptied the log: it
+// starts a new file when w is not the one at the path any more, and takes the
+// real length of w. When a step fails, all stays as it is. mu is held.
+func (l *rotatingLog) recheck() {
+	if l.numbers[0] == 0 {
+		return // w is not at the path: see rotate
+	}
+	held, err := l.w.Stat()
+	if err != nil {
+		return
+	}
+	there, err := os.Lstat(l.path(0))
+	switch {
+	case err == nil && os.SameFile(held, there):
+		l.size = held.Size()
+	case err == nil || errors.Is(err, fs.ErrNotExist):
+		if w, size, err := l.start(); err == nil {
+			_ = l.w.Close()
+			l.last++
+			l.w, l.size, l.numbers[0] = w, size, l.last
+		}
+	}
 }
 
 // rotate renames the files and starts a new one. When a step fails, it leaves
@@ -146,6 +171,7 @@ func (l *rotatingLog) Close() error {
 func (l *rotatingLog) End() (uint32, int64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.recheck()
 	return l.last, l.size
 }
 
