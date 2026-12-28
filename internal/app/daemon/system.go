@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"time"
@@ -25,6 +26,8 @@ type host struct {
 	openLog func(f paths.File) (logStore, error)
 	// run is Run.
 	run func(ctx context.Context, deps Deps) error
+	// restart is port.Service.RestartSelf.
+	restart func() error
 	// parent returns the process ID of the parent, and trial is Trial. Only
 	// the trial run of an update uses them.
 	parent func() int
@@ -33,7 +36,24 @@ type host struct {
 
 // runOn is System over h. Nothing in it depends on the environment: the
 // directories are the constants of paths.DefaultRoots.
+//
+// When the daemon is to be restarted, that comes last: the log is closed and
+// the lock released before.
 func runOn(ctx context.Context, version string, h host) error {
+	err := runOnce(ctx, version, h)
+	if errors.Is(err, ErrRestart) {
+		// It returns only when it failed. The service manager starts a daemon
+		// that has ended again in any case.
+		if err := h.restart(); err != nil {
+			return failed("cannot be restarted", codes.InternalError, err)
+		}
+		return nil
+	}
+	return err
+}
+
+// runOnce runs the daemon once.
+func runOnce(ctx context.Context, version string, h host) error {
 	if h.euid() != 0 {
 		return failed("the daemon needs root", codes.NeedsAdmin, nil)
 	}

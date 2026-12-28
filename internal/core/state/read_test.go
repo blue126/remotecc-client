@@ -26,7 +26,8 @@ func jsonFields(typ reflect.Type) []string {
 
 func TestFieldsAreTheClosedList(t *testing.T) {
 	want := map[reflect.Type][]string{
-		reflect.TypeFor[State]():           {"auto_check", "employee", "employee_state_dir", "route", "schema_version"},
+		reflect.TypeFor[State]():           {"auto_check", "employee", "employee_state_dir", "route", "schema_version", "update_switch,omitempty"},
+		reflect.TypeFor[Switch]():          {"from", "judged,omitempty", "phase", "starts", "to", "upset,omitempty"},
 		reflect.TypeFor[Employee]():        {"kind", "value"},
 		reflect.TypeFor[Device]():          {"client_public_key", "desktop_url", "device_address", "device_id", "endpoints", "gateway", "hub_public_key", "mtu", "schema_version", "tls_certificate_sha256", "vm_hostname"},
 		reflect.TypeFor[bundle.Endpoint](): {"host", "name"},

@@ -19,7 +19,8 @@ import (
 )
 
 // The Go types in this file are the definition of the state files. Every
-// field is required, and no field but schema_version is in two files. The
+// field without omitempty is required, and no field but schema_version is in
+// two files. The
 // SchemaVersion of a value that was read is the one of the file, at most the
 // largest int; on writing it is ignored.
 
@@ -35,6 +36,45 @@ type State struct {
 	Employee Employee `json:"employee"`
 	// EmployeeStateDir is the employee state directory.
 	EmployeeStateDir string `json:"employee_state_dir"`
+	// Switch is the last change of the running version by an update, as far
+	// as something is still to be done or shown about it; nil without one. A
+	// record that this version does not understand counts as none.
+	Switch *Switch `json:"update_switch,omitempty"`
+}
+
+// SwitchPhase is how far a Switch is.
+type SwitchPhase string
+
+const (
+	// SwitchTrying: current is about to point, or points, at the new version,
+	// which has not passed its self-check.
+	SwitchTrying SwitchPhase = "trying"
+	// SwitchReturned: current is about to point, or points, at the previous
+	// version again.
+	SwitchReturned SwitchPhase = "returned"
+)
+
+// Switch is the record of an update that replaces the running version. It is
+// written before current changes, each way, so that it and the version that
+// starts say together what comes next.
+type Switch struct {
+	Phase SwitchPhase `json:"phase"`
+	// From is the previous version and To the new one.
+	From string `json:"from"`
+	To   string `json:"to"`
+	// Starts is how often To has started without passing its self-check.
+	Starts int `json:"starts"`
+	// Upset: the network or the route changed during the self-check, so that
+	// it says nothing about To.
+	Upset bool `json:"upset,omitempty"`
+	// Judged: From, running again, has begun to find out whether To is to
+	// blame. It does so once.
+	Judged bool `json:"judged,omitempty"`
+}
+
+func (s Switch) valid() bool {
+	name := func(v string) bool { return v != "" && utf8.ValidString(v) }
+	return (s.Phase == SwitchTrying || s.Phase == SwitchReturned) && name(s.From) && name(s.To) && s.From != s.To && s.Starts >= 0
 }
 
 // Employee is a port.Identity in a file.
@@ -166,7 +206,36 @@ func decodeState(d document) (State, bool) {
 	if !okEmployee || !okKind || !okValue || !okRoute || !okCheck || !okDir || !s.valid() {
 		return State{}, false
 	}
+	s.Switch = decodeSwitch(d.fields)
 	return s, true
+}
+
+// decodeSwitch returns the record of an update in fields, those of
+// state.json; nil without one that this version understands.
+func decodeSwitch(fields object) *Switch {
+	o, ok := fields.object("update_switch")
+	if !ok {
+		return nil
+	}
+	phase, okPhase := o.text("phase")
+	s := Switch{Phase: SwitchPhase(phase)}
+	var okFrom, okTo, okStarts bool
+	s.From, okFrom = o.text("from")
+	s.To, okTo = o.text("to")
+	s.Starts, okStarts = o.integer("starts")
+	optional := func(name string) (value, ok bool) {
+		if _, there := o[name]; !there {
+			return false, true
+		}
+		return o.flag(name)
+	}
+	var okUpset, okJudged bool
+	s.Upset, okUpset = optional("upset")
+	s.Judged, okJudged = optional("judged")
+	if !okPhase || !okFrom || !okTo || !okStarts || !okUpset || !okJudged || !s.valid() {
+		return nil
+	}
+	return &s
 }
 
 // ---- device.json ----

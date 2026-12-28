@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -433,5 +434,122 @@ func TestConcurrentCommit(t *testing.T) {
 	want := map[string]string{"demo": "2026-12-01T00:00:00Z", "other": "2026-12-02T00:00:00Z", "third": "2026-12-03T00:00:00Z"}
 	if a, err := e.newStore().AntiRollback(); err != nil || !maps.Equal(a.IssuedAt, want) {
 		t.Errorf("%+v, %v", a.IssuedAt, err)
+	}
+}
+
+func TestSetSwitch(t *testing.T) {
+	e := installed(t)
+	e.refused(nil, func() error { return e.s.SetSwitch(nil) }) // there is none
+	trying := Switch{Phase: SwitchTrying, From: "1.2.3", To: "1.3.0"}
+	returned := Switch{Phase: SwitchReturned, From: "1.2.3", To: "1.3.0", Starts: 2, Upset: true, Judged: true}
+	for raw, sw := range map[string]Switch{
+		`{"phase":"trying","from":"1.2.3","to":"1.3.0","starts":0}`:                              trying,
+		`{"phase":"returned","from":"1.2.3","to":"1.3.0","starts":2,"upset":true,"judged":true}`: returned,
+	} {
+		if err := e.s.SetSwitch(&sw); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := e.raw(e.files.State), withField(t, baseState, "update_switch", raw); !sameJSON(t, got, want) {
+			t.Errorf("%s\nwant %s", got, want)
+		}
+		if st, err := e.newStore().State(); err != nil || st.Switch == nil || *st.Switch != sw || st.Route != "主线路" {
+			t.Errorf("%+v, %v", st, err)
+		}
+		e.refused(nil, func() error { return e.s.SetSwitch(&sw) })
+		// Other changes keep it.
+		if err := errors.Join(e.s.SetRoute("x"), e.s.SetRoute("主线路")); err != nil {
+			t.Fatal(err)
+		}
+		if st, _ := e.s.State(); st.Switch == nil || *st.Switch != sw {
+			t.Errorf("after a change of the route: %+v", st.Switch)
+		}
+	}
+	for _, bad := range []Switch{
+		{}, {Phase: "later", From: "a", To: "b"}, {Phase: SwitchTrying, From: "a", To: "a"}, {Phase: SwitchTrying, To: "b"},
+		{Phase: SwitchTrying, From: "a"}, {Phase: SwitchTrying, From: "a", To: "b", Starts: -1}, {Phase: SwitchTrying, From: "\xff", To: "b"},
+	} {
+		e.refused(ErrInvalid, func() error { return e.s.SetSwitch(&bad) })
+	}
+	if err := e.s.SetSwitch(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.raw(e.files.State); !sameJSON(t, got, baseState) {
+		t.Errorf("%s", got)
+	}
+}
+
+// A record that this version does not understand counts as none, and the rest
+// of the file as it is. It can be replaced and removed.
+func TestUnknownSwitch(t *testing.T) {
+	for _, raw := range []string{
+		`null`, `1`, `[]`, `{}`, `{"phase":"later","from":"1.2.3","to":"1.3.0","starts":0}`, `{"phase":"trying","from":"1.2.3","to":"1.3.0"}`,
+		`{"phase":"trying","from":"1.2.3","to":"1.3.0","starts":"0"}`, `{"phase":"trying","from":"1.2.3","to":"1.3.0","starts":-1}`,
+		`{"phase":"trying","from":1,"to":"1.3.0","starts":0}`, `{"phase":"trying","from":"1.3.0","to":"1.3.0","starts":0}`,
+		`{"phase":"trying","from":"1.2.3","to":"1.3.0","starts":0,"upset":1}`, `{"phase":"returned","from":"1.2.3","to":"1.3.0","starts":0,"judged":null}`,
+	} {
+		e := installed(t)
+		content := withField(t, baseState, "update_switch", raw)
+		e.put(e.files.State, content)
+		if st, err := e.s.State(); err != nil || st.Switch != nil || st.Route != "主线路" {
+			t.Errorf("%s: %+v, %v", raw, st, err)
+		}
+		if err := e.s.SetAutoCheck(false); err != nil {
+			t.Error(err)
+		}
+		if got, want := e.raw(e.files.State), withField(t, content, "auto_check", "false"); !sameJSON(t, got, want) {
+			t.Errorf("%s: %s", raw, got)
+		}
+		if err := e.s.SetSwitch(nil); err != nil {
+			t.Error(err)
+		}
+		if got, want := e.raw(e.files.State), withField(t, baseState, "auto_check", "false"); !sameJSON(t, got, want) {
+			t.Errorf("%s: %s", raw, got)
+		}
+	}
+	// More members do not matter.
+	e := installed(t)
+	e.put(e.files.State, withField(t, baseState, "update_switch", `{"phase":"trying","from":"1.2.3","to":"1.3.0","starts":1,"new":{}}`))
+	if st, err := e.s.State(); err != nil || st.Switch == nil || st.Switch.Starts != 1 {
+		t.Errorf("%+v, %v", st, err)
+	}
+}
+
+// Install writes the file anew: a record from before it is about another
+// installation.
+func TestInstallDropsSwitch(t *testing.T) {
+	e := installed(t)
+	if err := e.s.SetSwitch(&Switch{Phase: SwitchTrying, From: "1.2.3", To: "1.3.0"}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := e.s.PrepareInstall(testBundle(), testState())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.KeepChoices()
+	if err := p.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if raw := e.raw(e.files.State); strings.Contains(raw, "switch") {
+		t.Errorf("%s", raw)
+	}
+}
+
+// The record in the contract is the one that a switch begins with.
+func TestSwitchInContract(t *testing.T) {
+	doc, err := os.ReadFile("../../../docs/contracts/releases.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, ok := strings.Cut(strings.ReplaceAll(string(doc), "\r\n", "\n"), "<!-- sample:switch -->\n```json\n")
+	sample, _, ok2 := strings.Cut(rest, "\n```")
+	if !ok || !ok2 {
+		t.Fatal("no sample")
+	}
+	e := installed(t)
+	if err := e.s.SetSwitch(&Switch{Phase: SwitchTrying, From: "1.2.3", To: "1.3.0"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := field(t, e.raw(e.files.State), "update_switch"); got != sample {
+		t.Errorf("wrote %s, the contract has %s", got, sample)
 	}
 }

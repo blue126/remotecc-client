@@ -74,6 +74,24 @@ const (
 	msgTrialPassed  = "update_trial_passed"
 	msgTrialFailed  = "update_trial_failed"
 	msgApplyFailed  = "update_apply_failed"
+	// Of the switch: current points at the new version. Of the self-check of
+	// the new version: it passed, it did not, and the employee disconnected
+	// before. Then current points at the previous version again, or could not
+	// be changed, or there is none. The previous version has rejected the new
+	// one, or that could not be recorded.
+	msgUpdateSwitched  = "update_switched"
+	msgSelfCheckPassed = "update_self_check_passed"
+	msgSelfCheckFailed = "update_self_check_failed"
+	msgSelfCheckEnded  = "update_self_check_ended"
+	msgRolledBack      = "update_rolled_back"
+	msgRollbackFailed  = "update_rollback_failed"
+	msgUpdateRejected  = "update_rejected"
+	msgRejectFailed    = "update_reject_failed"
+	// msgSwitchRecordFailed: the record of the switch could not be written or
+	// removed, or an old version not be removed.
+	msgSwitchRecordFailed = "update_record_failed"
+	// msgTempsFailed: temporary files of an earlier run could not be removed.
+	msgTempsFailed = "temporary_files_failed"
 )
 
 // Reasons.
@@ -90,6 +108,7 @@ const (
 	reasonRequested = "requested"
 	reasonControl   = "control_failed"
 	reasonCleanup   = "cleanup_failed"
+	reasonRestart   = "restart"
 	// Of msgTarget.
 	reasonConnect    = "connect"
 	reasonDisconnect = "disconnect"
@@ -125,8 +144,10 @@ const (
 	reasonNetwork = "network_changed"
 	reasonProbe   = "probe"
 	// Of msgRouteFallback, along with reasonResolve, reasonNoAddress and
-	// reasonInside.
+	// reasonInside. Also of msgSelfCheckFailed, along with reasonStarts: the
+	// new version has started too often without passing.
 	reasonNoHandshake = "no_handshake"
+	reasonStarts      = "too_many_starts"
 	// Of msgAutoCheckChanged. msgAutoCheckFailed has those of fileReason.
 	reasonOn  = "on"
 	reasonOff = "off"

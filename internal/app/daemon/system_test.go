@@ -133,7 +133,7 @@ func TestSystem(t *testing.T) {
 
 				var read []string
 				for _, r := range e.fs.Reads() {
-					if !strings.HasPrefix(r.Path, roots.Data+"/") && !strings.HasPrefix(r.Path, roots.Program+"/") && !isInstallCheck(r, roots) {
+					if r.Path != roots.Data && r.Path != roots.Program && !strings.HasPrefix(r.Path, roots.Data+"/") && !strings.HasPrefix(r.Path, roots.Program+"/") && !isInstallCheck(r, roots) {
 						t.Errorf("%s of %s, outside the roots", r.Op, r.Path)
 					}
 					read = append(read, r.Op+" "+r.Path)

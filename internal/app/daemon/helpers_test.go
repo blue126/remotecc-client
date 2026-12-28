@@ -607,9 +607,14 @@ func (e *env) checkEnd() {
 	if n := len(e.fs.Writes()); n != e.own+1 { // and the directory
 		e.t.Errorf("%d writes, %d of the test", n, e.own+1)
 	}
+	program, _ := paths.VersionsDir(e.roots)
 	allowed := append([]string{e.files.State.Path, e.files.Device.Path, e.files.WGKey.Path}, e.updates...)
 	for _, r := range e.fs.Reads() {
 		if isInstallCheck(r, e.roots) || r.Op == "ReadDir" && slices.Contains(e.updates, r.Path) {
+			continue
+		}
+		// The search for temporary files.
+		if r.Op == "ReadDir" && (r.Path == e.roots.Program || r.Path == e.roots.Data || strings.HasPrefix(r.Path, program)) {
 			continue
 		}
 		if r.Op != "ReadFile" || !slices.Contains(allowed, r.Path) {
@@ -808,7 +813,7 @@ func statusText(tunnel, device, route, handshake string) string {
 		routes = `["` + firstRoute + `","` + otherRoute + `"]`
 	}
 	return fmt.Sprintf(`{"version":"1.2.3","device_id":%s,"auto_check":true,"tunnel":%s,"route":%s,"last_handshake":%s,`+
-		`"employee_state_dir":"`+testStateDir+`","vm_hostname":%s,"tls_certificate_sha256":%s,"desktop_url":%s,"pending_update":null,"routes":%s,"route_active":%s,"accel_join":"none","problem":null}`,
+		`"employee_state_dir":"`+testStateDir+`","vm_hostname":%s,"tls_certificate_sha256":%s,"desktop_url":%s,"pending_update":null,"routes":%s,"route_active":%s,"accel_join":"none","problem":null,"update_problem":null}`,
 		q(device), q(tunnel), q(route), q(handshake), q(vm), q(leaf), q(desktop), routes, q(route))
 }
 

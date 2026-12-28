@@ -213,6 +213,19 @@ func Problem(s control.StatusData) codes.Code {
 	return *s.Problem
 }
 
+// UpdateProblem returns the result code for what went wrong with the last
+// update, whatever the state of the tunnel, or "" when the daemon names none
+// or one that this version does not know.
+func UpdateProblem(s control.StatusData) codes.Code {
+	if s.UpdateProblem == nil {
+		return ""
+	}
+	if e, ok := codes.Lookup(*s.UpdateProblem); !ok || e.Code.Success() {
+		return ""
+	}
+	return *s.UpdateProblem
+}
+
 func (r *run) handshake() bool {
 	if r.status.LastHandshake == nil {
 		return r.fail(codes.NoRecentHandshake, "there was no handshake")

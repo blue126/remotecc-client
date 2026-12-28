@@ -796,6 +796,45 @@ func staging(t *testing.T, r fakerelease.Release) *bench {
 	return b
 }
 
+// current puts version into versions/ and points current at it, as install
+// does.
+func (b *bench) current(version string) {
+	b.t.Helper()
+	if runtime.GOOS == "windows" {
+		b.t.Skip("no current on Windows")
+	}
+	b.program(version)
+	link, target, err := paths.CurrentLink(b.roots, version)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	if err := b.fs.SymlinkAtomic(target, link); err != nil {
+		b.t.Fatal(err)
+	}
+}
+
+// program puts version into versions/.
+func (b *bench) program(version string) {
+	b.t.Helper()
+	dir, err := paths.VersionDir(b.roots, version)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	if err := b.fs.MkdirAll(dir, 0o755); err != nil {
+		b.t.Fatal(err)
+	}
+	b.put(b.binary(version), "program "+version)
+}
+
+func (b *bench) binary(version string) paths.File {
+	b.t.Helper()
+	bin, err := paths.VersionBinary(b.roots, version)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return paths.File{Path: bin, Mode: 0o755}
+}
+
 // R2.4 and R2.5: while something else runs, or nothing is pending, there is
 // no trial.
 func TestApplyBusy(t *testing.T) {
@@ -817,7 +856,8 @@ func TestApplyBusy(t *testing.T) {
 	b.web.OnFetch = nil
 	b.wantFetched(metaURLs...)
 
-	b.apply("", func(context.Context, string, string) error {
+	// The switch fails without current.
+	b.apply(codes.InternalError, func(context.Context, string, string) error {
 		b.check(codes.UpdateBusy)
 		b.apply(codes.UpdateBusy, never)
 		b.wantStaged(r)
@@ -879,7 +919,7 @@ func TestApplyResults(t *testing.T) {
 	}
 	b := staging(t, r)
 	writes := len(b.fs.Writes())
-	b.apply("", result(nil))
+	b.apply(codes.InternalError, result(nil)) // there is no current
 	kept := &Error{Code: codes.RouteConflict, Where: "x", Reason: "y"}
 	if err := b.apply(codes.RouteConflict, result(kept)); err != kept {
 		t.Errorf("%v", err)

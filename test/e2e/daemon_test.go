@@ -355,6 +355,10 @@ func TestDaemon(t *testing.T) {
 		if isInstallCheck(r) {
 			continue
 		}
+		// The search for temporary files.
+		if versions, _ := paths.VersionsDir(roots()); r.Op == "ReadDir" && slices.Contains([]string{roots().Program, roots().Data, versions}, r.Path) {
+			continue
+		}
 		if r.Op != "ReadFile" || !slices.Contains(allowed, r.Path) {
 			t.Errorf("%s of %s", r.Op, r.Path)
 		}

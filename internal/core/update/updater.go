@@ -72,8 +72,8 @@ type Config struct {
 
 // Updater looks for updates, downloads them and keeps the one that waits to
 // be installed in staged/, which nothing else changes meanwhile. It has that
-// one tried, but does not switch to it. Its methods may be called
-// concurrently.
+// one tried and switches to it, and back if it does not work. Its methods may
+// be called concurrently, but for Resume.
 type Updater struct {
 	cfg   Config
 	files paths.StagedSet
@@ -83,6 +83,19 @@ type Updater struct {
 	// set it is the only one to change staged/ and pending.
 	busy    bool
 	pending *pending // nil without an update that waits
+	// held: a duty of Resume has not ended, or current points at another
+	// version, so that the daemon is about to restart. Check and Apply are
+	// refused then.
+	held bool
+	// checking: the self-check, the duty of a new version, has not ended.
+	checking bool
+	// undone is the version of the last update if that was undone, until
+	// another version waits to be installed, or it was downloaded again.
+	undone string
+
+	// sw is the record of the switch, as Resume left it. It does not change
+	// afterwards.
+	sw state.Switch
 }
 
 // pending is the update in staged/, which has passed all checks.
@@ -116,17 +129,36 @@ func (u *Updater) staged() *pending {
 	return u.pending
 }
 
+// setPending sets the update that waits. Another version than the one that was
+// undone makes u forget that; the same one may be left from before the switch.
 func (u *Updater) setPending(p *pending) {
 	u.mu.Lock()
-	defer u.mu.Unlock()
 	u.pending = p
+	other := p != nil && p.release.Version != u.undone
+	u.mu.Unlock()
+	if other {
+		u.forget()
+	}
 }
 
-// begin makes u busy, or returns UPDATE_BUSY if it is.
+// forget forgets the update that was undone, and removes its record.
+func (u *Updater) forget() {
+	u.mu.Lock()
+	undone := u.undone
+	u.undone = ""
+	u.mu.Unlock()
+	if undone != "" {
+		// The record would only bring undone back. When it stays, the next
+		// start finds this update, or tells of the undone one once more.
+		_ = u.cfg.Store.SetSwitch(nil)
+	}
+}
+
+// begin makes u busy, or returns UPDATE_BUSY if it is, or is held.
 func (u *Updater) begin() *Error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if u.busy {
+	if u.busy || u.held {
 		return &Error{Code: codes.UpdateBusy, Where: whereUpdater, Reason: "busy"}
 	}
 	u.busy = true
@@ -239,8 +271,13 @@ func (u *Updater) Check(ctx context.Context) error {
 }
 
 // Apply checks the pending update again, by the same rules as a download, and
-// then has trial run the program at that path, which is of that version. nil
-// means that the trial passed; the update stays pending.
+// then has trial run the program at that path, which is of that version. When
+// the trial passes, it installs the update: see commit. nil means that current
+// points at the new version. The daemon has to restart then; until it does,
+// Check and Apply are refused.
+//
+// INTERNAL_ERROR after a trial that passed means that this version stays
+// current, and the update pending.
 //
 // While nothing is pending, or Load, Check or another Apply is running, it
 // does nothing and returns UPDATE_BUSY. An update that does not pass the
@@ -279,6 +316,14 @@ func (u *Updater) apply(ctx context.Context, trial func(ctx context.Context, pro
 	version := p.release.Version
 	err := trial(ctx, u.files.Program.Path, version)
 	switch {
+	case err == nil:
+		if err := u.commit(ctx, p); err != nil {
+			return err
+		}
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		u.held = true
+		return nil
 	case !errors.Is(err, ErrTrialFailed):
 		return asError(err)
 	case ctx.Err() != nil:
@@ -337,6 +382,7 @@ func (u *Updater) check(ctx context.Context) *Error {
 		return err
 	}
 	u.setPending(&pending{release: r, artifact: a, manifest: manifest, signature: signature})
+	u.forget()
 	return nil
 }
 

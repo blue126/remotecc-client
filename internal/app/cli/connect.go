@@ -21,7 +21,8 @@ const optLogs = "--logs"
 // runStatus asks the daemon for its status, over the control channel alone:
 // it never reaches the network. The result is OK whatever the state of the
 // tunnel, unless the daemon names a problem that keeps it from connecting:
-// then it is that code. With --logs it also asks for the recent log; when not
+// then it is that code. An update that was undone shows, and is no such
+// problem. With --logs it also asks for the recent log; when not
 // all of it arrives, the result has what did, and the code for that unless the
 // daemon names a problem.
 func runStatus(deps Deps, args []string) Result {
@@ -48,8 +49,8 @@ func runStatus(deps Deps, args []string) Result {
 	fields := statusFields(deps.Version, s)
 	fields["tunnel"] = s.Tunnel
 	fields["route"] = s.Route
-	// These two, and problem, are null with a daemon that does not report
-	// them.
+	// These two, problem and update_problem are null with a daemon that does
+	// not report them.
 	fields["route_active"] = s.RouteActive
 	fields["accel_join"] = nil
 	if s.AccelJoin != "" {
@@ -58,6 +59,7 @@ func runStatus(deps Deps, args []string) Result {
 	fields["last_handshake"] = s.LastHandshake
 	fields["auto_check"] = s.AutoCheck
 	fields["problem"] = s.Problem
+	fields["update_problem"] = s.UpdateProblem
 	res := Result{Code: codes.OK, Fields: fields, Plain: true, Lines: statusLines(deps.Version, s)}
 	if p := verify.Problem(s); p != "" {
 		res.Code, res.Plain = p, false

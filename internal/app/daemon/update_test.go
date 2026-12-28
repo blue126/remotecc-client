@@ -35,7 +35,13 @@ type updateEnv struct {
 // release is published.
 func updating(t *testing.T) *updateEnv {
 	t.Helper()
-	e := &updateEnv{env: newEnv(t), web: &fake.Fetcher{}, procs: &fake.ProcRunner{}, signer: fakerelease.NewSigner(1, 1)}
+	return newUpdating(t, newEnv(t))
+}
+
+// newUpdating gives base updates.
+func newUpdating(t *testing.T, base *env) *updateEnv {
+	t.Helper()
+	e := &updateEnv{env: base, web: &fake.Fetcher{}, procs: &fake.ProcRunner{}, signer: fakerelease.NewSigner(1, 1)}
 	key, err := trust.ParsePublicKey(e.signer.Public())
 	if err != nil {
 		t.Fatal(err)
@@ -350,14 +356,17 @@ func TestCheckUpdateBusy(t *testing.T) {
 	})
 }
 
-// heldFS is a PrivFS whose ReadDir waits at a gate.
+// heldFS is a PrivFS whose ReadDir of dir waits at a gate.
 type heldFS struct {
 	port.PrivFS
+	dir  string
 	gate gate
 }
 
 func (f *heldFS) ReadDir(path string) ([]fs.DirEntry, error) {
-	_ = f.gate.pass(context.Background())
+	if path == f.dir {
+		_ = f.gate.pass(context.Background())
+	}
 	return f.PrivFS.ReadDir(path)
 }
 
@@ -366,7 +375,7 @@ func (f *heldFS) ReadDir(path string) ([]fs.DirEntry, error) {
 func TestCheckUpdateWhileLoading(t *testing.T) {
 	bubble(t, func(t *testing.T) {
 		e := updating(t)
-		held := &heldFS{PrivFS: e.fs}
+		held := &heldFS{PrivFS: e.fs, dir: e.staged.Dir}
 		held.gate.close()
 		e.deps.FS = held
 		e.publish("1.3.0")

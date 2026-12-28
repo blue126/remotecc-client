@@ -57,4 +57,4 @@ The short label and next step the TUI shows for each result code. The TUI keeps 
 | `UPDATE_TOO_LARGE` | 更新文件过大 | 无需操作；反复出现时告知管理员。 |
 | `UPDATE_FETCH_FAILED` | 更新下载失败 | 检查网络后重新检查更新；反复出现时告知管理员。 |
 | `UPDATE_TRIAL_FAILED` | 更新试运行失败 | 无需操作，这个版本不会再被尝试；需要时把结果码告知管理员。 |
-| `UPDATE_ROLLED_BACK` | 更新已回退 | 无需操作，连接会自动恢复；这个版本不会再自动安装。 |
+| `UPDATE_ROLLED_BACK` | 更新已回退 | 无需操作，连接会自动恢复。 |

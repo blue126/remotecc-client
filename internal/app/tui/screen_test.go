@@ -873,6 +873,25 @@ func TestRenderProblem(t *testing.T) {
 	}
 }
 
+// R6.14: an update that was undone shows on a line of its own, whatever the
+// state of the tunnel; a code that this version does not know does not.
+func TestRenderUpdateProblem(t *testing.T) {
+	const want = "更新已回退（UPDATE_ROLLED_BACK）"
+	for _, s := range []control.StatusData{upStatus(), noTunnel(control.TunnelStateDown), noTunnel(control.TunnelStateConnecting)} {
+		if got := plain(render(fxView(&s))); strings.Contains(got, "更新已回退") {
+			t.Errorf("screen\n%s", got)
+		}
+		s.UpdateProblem = ptr(codes.UpdateRolledBack)
+		if got := plain(render(fxView(&s))); !strings.Contains(got, "\n"+want+"\n") {
+			t.Errorf("screen\n%s", got)
+		}
+		s.UpdateProblem = ptr(codes.Code("NEW_PROBLEM"))
+		if got := plain(render(fxView(&s))); strings.Contains(got, "NEW_PROBLEM") || strings.Contains(got, "INTERNAL_ERROR") {
+			t.Errorf("screen\n%s", got)
+		}
+	}
+}
+
 // The golden screens, without their colours: the look of each state, as
 // the owner chose it (option A). go test -update writes them.
 func TestRenderGolden(t *testing.T) {
@@ -884,6 +903,8 @@ func TestRenderGolden(t *testing.T) {
 	pending := upStatus()
 	pending.PendingUpdate, pending.Version = ptr("1.3.0"), "1.2.4"
 	up := upStatus()
+	undone := upStatus()
+	undone.UpdateProblem = ptr(codes.UpdateRolledBack)
 
 	unreachable := fxView(nil)
 	unreachable.failure = codes.DaemonNotRunning
@@ -917,7 +938,7 @@ func TestRenderGolden(t *testing.T) {
 		"connected": fxView(&up), "stale": fxView(&stale), "disconnected": fxView(&down), "connecting": fxView(&connecting),
 		"route-conflict":     fxView(&conflict),
 		"daemon-unreachable": unreachable, "no-answer": noAnswerView, "loading": fxView(nil), "route-list": listing,
-		"route-prompt": promptView, "outcome-failure": failed, "pending-update": fxView(&pending), "no-color": colorless,
+		"route-prompt": promptView, "outcome-failure": failed, "pending-update": fxView(&pending), "update-rolled-back": fxView(&undone), "no-color": colorless,
 		"narrow": narrow, "accel-on": fxView(ptr(joinStatus(control.AccelJoinJoined, "加速"))),
 		"accel-fallen-back": fxView(ptr(joinStatus(control.AccelJoinJoining, "普通"))), "accel-off": fxView(&accelOff),
 		"desktop-checking":    desktop(func(v *view) { v.waiting = waitingPin }),

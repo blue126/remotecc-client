@@ -49,6 +49,9 @@ func TestSystemHost(t *testing.T) {
 	if reflect.ValueOf(h.trial).Pointer() != reflect.ValueOf(Trial).Pointer() {
 		t.Error("trial is not Trial")
 	}
+	if reflect.ValueOf(h.restart).Pointer() != reflect.ValueOf(restartSelf).Pointer() {
+		t.Error("restart is not restartSelf")
+	}
 }
 
 func TestOpenLog(t *testing.T) {

@@ -199,6 +199,10 @@ func (c *controller) snapshot() control.StatusData {
 		if v := c.updater.Pending(); v != "" {
 			data.PendingUpdate = &v
 		}
+		if c.updater.RolledBack() {
+			problem := codes.UpdateRolledBack
+			data.UpdateProblem = &problem
+		}
 	}
 	if c.problem != "" {
 		problem := c.problem

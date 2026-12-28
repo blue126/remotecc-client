@@ -215,7 +215,10 @@ func readIssued(s *Store) error { _, _, err := s.IssuedAt("demo"); return err }
 
 func setRoute(s *Store) error { return s.SetRoute("备用线路") }
 func setCheck(s *Store) error { return s.SetAutoCheck(false) }
-func raise(s *Store) error    { return s.RaiseIssuedAt("demo", date("2026-12-01T00:00:00Z")) }
+func setSwitch(s *Store) error {
+	return s.SetSwitch(&Switch{Phase: SwitchTrying, From: "1.2.3", To: "1.3.0"})
+}
+func raise(s *Store) error { return s.RaiseIssuedAt("demo", date("2026-12-01T00:00:00Z")) }
 func raiseHighest(s *Store) error {
 	return s.RaiseHighestRelease("1.2.4", func(string, string) (bool, error) { return true, nil })
 }
@@ -232,7 +235,7 @@ type target struct {
 
 func targets() []target {
 	return []target{
-		{"state", baseState, func(f paths.StateFileSet) paths.File { return f.State }, []func(*Store) error{readState}, []func(*Store) error{setRoute, setCheck}},
+		{"state", baseState, func(f paths.StateFileSet) paths.File { return f.State }, []func(*Store) error{readState}, []func(*Store) error{setRoute, setCheck, setSwitch}},
 		{"device", baseDevice, func(f paths.StateFileSet) paths.File { return f.Device }, []func(*Store) error{readDevice}, nil},
 		{"record", baseRecord, func(f paths.StateFileSet) paths.File { return f.AntiRollback }, []func(*Store) error{readRecord, readIssued}, []func(*Store) error{raise, raiseHighest, reject}},
 	}

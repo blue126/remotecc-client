@@ -97,6 +97,58 @@ func staged(t *testing.T, edit ...func(*trialEnv)) *trialEnv {
 	return e
 }
 
+// current puts version into versions/ and points current at it, as install
+// does.
+func (e *updateEnv) current(version string) {
+	e.t.Helper()
+	if runtime.GOOS == "windows" {
+		e.t.Skip("no current on Windows")
+	}
+	e.program(version)
+	link, target, err := paths.CurrentLink(e.roots, version)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := e.fs.SymlinkAtomic(target, link); err != nil {
+		e.t.Fatal(err)
+	}
+	e.own++
+}
+
+// program puts version into versions/.
+func (e *updateEnv) program(version string) {
+	e.t.Helper()
+	dir, err := paths.VersionDir(e.roots, version)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	bin, err := paths.VersionBinary(e.roots, version)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := e.fs.MkdirAll(dir, 0o755); err != nil {
+		e.t.Fatal(err)
+	}
+	e.own++
+	e.put(paths.File{Path: bin, Mode: 0o755}, "program "+version)
+	e.env.updates = append(e.env.updates, bin) // tree reads it
+}
+
+// The writes of a switch: the directory, the program, the record, current,
+// and the three files of staged/.
+const switchingWrites = 7
+
+// wantRestart checks that the daemon has ended to be restarted.
+func (e *env) wantRestart() {
+	e.t.Helper()
+	if err := e.returned(); err != ErrRestart {
+		e.t.Errorf("Run: %v", err)
+	}
+	if len(e.nc.Interfaces) != 0 {
+		e.t.Errorf("left: %v", e.nc.Interfaces)
+	}
+}
+
 // apply sends apply-update, whose trial run has to begin.
 func (e *trialEnv) apply() *call {
 	e.t.Helper()
@@ -109,7 +161,7 @@ func (e *trialEnv) apply() *call {
 	return c
 }
 
-func (e *trialEnv) rejected() []string {
+func (e *updateEnv) rejected() []string {
 	e.t.Helper()
 	store, err := state.New(e.fs, e.roots)
 	if err != nil {
@@ -153,10 +205,10 @@ func (e *trialEnv) wantLogged(line string) {
 	}
 }
 
-// R5.1, R5.4, R5.6 and R2.5.
+// R5.1, R5.4, R5.6 to R5.8, R5.10 and R2.5.
 func TestTrialPasses(t *testing.T) {
 	bubble(t, func(t *testing.T) {
-		e := staged(t)
+		e := staged(t, func(e *trialEnv) { e.current("1.2.3") })
 		c := e.apply()
 		cmd := e.procs.Calls[0]
 		if cmd.Path != e.staged.Program.Path || !slices.Equal(cmd.Args, []string{"__trial"}) || cmd.InheritEnv || len(cmd.Env) != 0 || cmd.Detached || cmd.Interactive || cmd.Cred != nil {
@@ -173,13 +225,23 @@ func TestTrialPasses(t *testing.T) {
 		e.g.open()
 		c.want("OK")
 		e.wantTunnel("up")
-		e.wantLog("tunnel_down update_trial", "update_trial_started", "update_trial_passed", "tunnel_up",
-			"first_handshake handshake_at="+e.last().handshake.Format(time.RFC3339))
-		e.wantKept()
-		// And again.
-		e.do("apply-update", "OK")
-		e.wantKept()
-		e.finish()
+		for _, line := range []string{"tunnel_down update_trial", "update_trial_started", "update_trial_passed", "tunnel_up", "update_switched"} {
+			e.wantLogged(line)
+		}
+		e.wantWrites(switchingWrites)
+		e.wantPending("")
+		if got, want := e.tree(), (map[string]string{"current": "versions/1.3.0", "1.2.3": "program 1.2.3", "1.3.0": "program 1.3.0"}); !maps.Equal(got, want) {
+			t.Errorf("versions/ and current: %q", got)
+		}
+		e.wantRecord(&state.Switch{Phase: state.SwitchTrying, From: "1.2.3", To: "1.3.0"})
+		// It restarts a moment later, and does nothing about updates before.
+		e.do("check-update", "UPDATE_BUSY")
+		e.do("apply-update", "UPDATE_BUSY")
+		e.pass(restartDelay - pollInterval/2)
+		e.wantTunnel("up")
+		e.pass(pollInterval / 2)
+		e.wantLogged("daemon_stopped restart")
+		e.wantRestart()
 	})
 }
 
@@ -255,21 +317,22 @@ func TestApplyUpdateVerifiesAgain(t *testing.T) {
 // R5.2: the employee need not be connected, and what they chose stays.
 func TestTrialWithoutConnection(t *testing.T) {
 	bubble(t, func(t *testing.T) {
-		e := staged(t)
+		e := staged(t, func(e *trialEnv) { e.current("1.2.3") })
 		e.do("down", "OK")
 		c := e.apply()
 		e.wantTunnel("down")
 		e.g.open()
 		c.want("OK")
-		e.pass(time.Minute)
 		e.wantTunnel("down")
 		if len(e.tuns) != 1 {
 			t.Errorf("%d interfaces", len(e.tuns))
 		}
-		e.wantKept()
-		e.finish()
+		e.wantWrites(switchingWrites)
+		e.pass(restartDelay)
+		e.wantRestart()
 	})
 	bubble(t, func(t *testing.T) {
+		// The switch fails, so that this version goes on.
 		e := staged(t, func(e *trialEnv) { e.openErr = errInjected })
 		e.wantTunnel("connecting")
 		c := e.apply()
@@ -279,7 +342,7 @@ func TestTrialWithoutConnection(t *testing.T) {
 			t.Errorf("%d attempts during the trial run", n-lookups)
 		}
 		e.g.open()
-		c.want("OK")
+		c.want("INTERNAL_ERROR")
 		e.wantKept()
 		e.openErr = nil
 		e.pass(retryDelay)
@@ -289,7 +352,7 @@ func TestTrialWithoutConnection(t *testing.T) {
 }
 
 // tree returns what is in versions/, and the target of current.
-func (e *trialEnv) tree() map[string]string {
+func (e *updateEnv) tree() map[string]string {
 	e.t.Helper()
 	link, _, err := paths.CurrentLink(e.roots, "1.2.3")
 	if err != nil {
@@ -306,6 +369,7 @@ func (e *trialEnv) tree() map[string]string {
 	}
 	for _, v := range entries {
 		bin, _ := paths.VersionBinary(e.roots, v.Name())
+		e.env.updates = append(e.env.updates, bin)
 		data, err := e.fs.ReadFile(bin)
 		if err != nil {
 			e.t.Fatal(err)
@@ -341,17 +405,7 @@ func TestTrialFails(t *testing.T) {
 		result func() (port.Result, error)
 		reason string
 	}) {
-		e := staged(t, func(e *trialEnv) {
-			link, target, _ := paths.CurrentLink(e.roots, "1.2.3")
-			dir, _ := paths.VersionDir(e.roots, "1.2.3")
-			bin, _ := paths.VersionBinary(e.roots, "1.2.3")
-			if err := errors.Join(e.fs.MkdirAll(dir, 0o755), e.fs.SymlinkAtomic(target, link)); err != nil {
-				t.Fatal(err)
-			}
-			e.own += 2
-			e.put(paths.File{Path: bin, Mode: 0o755}, "program 1.2.3")
-			e.env.updates = append(e.env.updates, bin, dir[:strings.LastIndex(dir, "/")])
-		})
+		e := staged(t, func(e *trialEnv) { e.current("1.2.3") })
 		before := e.tree()
 		c := e.apply()
 		if tc.result == nil {
@@ -726,7 +780,7 @@ func TestTrialCannotReject(t *testing.T) {
 // comparison.
 func TestDownDuringTrial(t *testing.T) {
 	bubble(t, func(t *testing.T) {
-		e := staged(t)
+		e := staged(t, func(e *trialEnv) { e.current("1.2.3") })
 		var held gate // the program takes a while to end
 		held.close()
 		run := e.procs.Handler
@@ -753,7 +807,9 @@ func TestDownDuringTrial(t *testing.T) {
 		c = e.apply()
 		e.g.open()
 		c.want("OK")
-		e.finish()
+		e.wantWrites(switchingWrites)
+		e.pass(restartDelay)
+		e.wantRestart()
 	})
 	bubble(t, func(t *testing.T) { // before it begins
 		e := staged(t)

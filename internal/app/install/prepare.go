@@ -63,8 +63,8 @@ func layoutOf(roots paths.Roots, version string) (layout, error) {
 //     confirmed legacy tunnel may hold the workspace or the device address
 //     (ROUTE_CONFLICT). The daemon is started again then, and nothing in
 //     the install directory has changed but the data root and install.log.
-//  4. The binary goes to versions/<version>/remotecc and current is switched
-//     to it; wg.key is created, kept or replaced; Commit writes
+//  4. The binary goes to versions/<version>/remotecc, the record of an
+//     update goes from state.json, and current is switched to the binary; wg.key is created, kept or replaced; Commit writes
 //     antirollback.json, device.json and state.json. state.json keeps the
 //     choices of the employee from the one it replaces, read then, with the
 //     daemon stopped: auto_check, and the route when the new bundle has it
@@ -183,6 +183,13 @@ func prepare(deps Deps, p *plan, then func(prior port.ServiceStatus) Result) Res
 	if err := deps.PrivFS.WriteFileAtomic(l.binary, program, paths.ProgramMode); err != nil {
 		return restore(codes.InternalError, "cannot write "+l.binary+": "+err.Error())
 	}
+	// A record of an update is about what current was until now. If this run
+	// is interrupted before Commit, the next start must not act on it. A
+	// state.json that is missing or corrupt has none that a daemon would act
+	// on, and Commit replaces it.
+	if err := p.store.SetSwitch(nil); err != nil && !errors.Is(err, state.ErrNotInstalled) && !errors.Is(err, state.ErrCorrupt) {
+		return restore(codes.InternalError, "cannot remove the record of the last update: "+err.Error())
+	}
 	if err := deps.PrivFS.SymlinkAtomic(l.currentTarget, l.current); err != nil {
 		return restore(codes.InternalError, "cannot switch current to "+l.currentTarget+": "+err.Error())
 	}
@@ -223,7 +230,9 @@ func prepare(deps Deps, p *plan, then func(prior port.ServiceStatus) Result) Res
 		}
 	}
 	keep := previousToKeep(deps.PrivFS, l.versions, deps.Version, previous)
-	p.technical = append(p.technical, trimVersions(deps.PrivFS, l.versions, deps.Version, keep)...)
+	for _, err := range update.TrimVersions(deps.PrivFS, l.versions, deps.Version, keep) {
+		p.technical = append(p.technical, err.Error())
+	}
 	if running {
 		if err := deps.Service.Start(); err != nil {
 			if p.legacyStopped {
@@ -317,47 +326,4 @@ func writeKey(privFS port.PrivFS, f paths.File, key []byte) error {
 		}
 	}
 	return privFS.WriteFileAtomic(f.Path, key, f.Mode)
-}
-
-// trimVersions removes every version directory in versions/ but keep and
-// previous. It removes only what a version directory holds, the binary and
-// files beside it; anything else stays and is reported. It returns warnings
-// for what it could not remove: the installation stands without that.
-func trimVersions(privFS port.PrivFS, versions, keep, previous string) []string {
-	entries, err := privFS.ReadDir(versions)
-	if err != nil {
-		return []string{"cannot list " + versions + " to remove old versions: " + err.Error()}
-	}
-	var warnings []string
-	for _, e := range entries {
-		name := e.Name()
-		if name == keep || name == previous {
-			continue
-		}
-		dir := path.Join(versions, name)
-		if err := removeVersion(privFS, dir, e); err != nil {
-			warnings = append(warnings, "cannot remove the old version "+dir+": "+err.Error())
-		}
-	}
-	return warnings
-}
-
-// removeVersion removes the files in dir and then dir. A link or a file in
-// versions/ itself is removed as it is.
-func removeVersion(privFS port.PrivFS, dir string, e fs.DirEntry) error {
-	if e.IsDir() {
-		inner, err := privFS.ReadDir(dir)
-		if err != nil {
-			return err
-		}
-		for _, f := range inner {
-			if f.IsDir() {
-				return fmt.Errorf("holds the directory %s", f.Name())
-			}
-			if err := privFS.Remove(path.Join(dir, f.Name())); err != nil {
-				return err
-			}
-		}
-	}
-	return privFS.Remove(dir)
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/blue126/remotecc-client/internal/buildinfo"
 	"github.com/blue126/remotecc-client/internal/core/codes"
 	"github.com/blue126/remotecc-client/internal/core/paths"
+	"github.com/blue126/remotecc-client/internal/core/state"
 	"github.com/blue126/remotecc-client/internal/port"
 	"github.com/blue126/remotecc-client/internal/port/fake"
 )
@@ -243,6 +244,55 @@ func TestReinstall(t *testing.T) {
 	if got := e.versions(); !slices.Equal(got, []string{"1.2.5", "1.3.0"}) {
 		t.Errorf("same version: versions %q", got)
 	}
+}
+
+// An old version that cannot be removed does not fail the install, and the
+// detail names it.
+func TestReinstallCannotTrim(t *testing.T) {
+	e := newTestEnv(t)
+	must(t, e.priv.MkdirAll(root+"/versions/0.7.0/nested", 0o755))
+	must(t, e.priv.MkdirAll(root+"/versions/0.9.0", 0o755)) // the one to keep
+	res := Run(e.deps, Request{})
+	wantCode(t, res, codes.Installed)
+	if !strings.Contains(res.Detail, "cannot remove the old version "+root+"/versions/0.7.0: ") {
+		t.Errorf("detail %q", res.Detail)
+	}
+}
+
+// A version whose update was undone is installed by hand. The record of that
+// goes before current is switched, so that the daemon does not undo the
+// install when it is interrupted before state.json is written.
+func TestReinstallRemovesSwitchRecord(t *testing.T) {
+	setUp := func() *testEnv {
+		e := newTestEnv(t)
+		e.deps.Version = "1.0.0"
+		wantCode(t, Run(e.deps, Request{}), codes.Installed)
+		must(t, e.store().SetSwitch(&state.Switch{Phase: state.SwitchReturned, From: "1.0.0", To: "1.1.0", Starts: 1, Judged: true}))
+		e.svc = fake.NewInstalledService(true)
+		e.deps.Service, e.deps.Version = e.svc, "1.1.0"
+		return e
+	}
+	check := func(e *testEnv, current string, record bool) {
+		t.Helper()
+		if target, err := e.priv.Readlink(root + "/current"); err != nil || target != "versions/"+current {
+			t.Errorf("current -> %q, %v", target, err)
+		}
+		if st, err := e.store().State(); err != nil || (st.Switch != nil) != record {
+			t.Errorf("state %+v, %v", st, err)
+		}
+	}
+
+	e := setUp()
+	e.priv.FailWrite(root+"/device.json", errors.New("disk full"), false)
+	wantCode(t, Run(e.deps, Request{}), codes.InternalError)
+	check(e, "1.1.0", false)
+
+	// The other way round: current is not switched while the record is there.
+	e = setUp()
+	e.priv.FailWrite(root+"/state.json", errors.New("disk full"), false)
+	wantCode(t, Run(e.deps, Request{}), codes.InternalError)
+	wantCalls(t, e.svc, "Status", "Status", "Stop", "Start")
+	check(e, "1.0.0", true)
 }
 
 // install changes nothing while the daemon runs, which ends the trial run of
@@ -492,26 +542,6 @@ func TestPrepareRechecksVersionAfterStop(t *testing.T) {
 				t.Errorf("versions %q", got)
 			}
 		})
-	}
-}
-
-func TestTrimVersions(t *testing.T) {
-	e := newTestEnv(t)
-	for _, v := range []string{"0.8.0", "0.9.0", "1.0.0"} {
-		must(t, e.priv.MkdirAll(root+"/versions/"+v, 0o755))
-		must(t, e.priv.WriteFileAtomic(root+"/versions/"+v+"/remotecc", []byte("x"), 0o755))
-	}
-	must(t, e.priv.MkdirAll(root+"/versions/0.7.0/nested", 0o755))
-	must(t, e.priv.WriteFileAtomic(root+"/versions/stray", []byte("x"), 0o600))
-	warnings := trimVersions(e.priv, root+"/versions", "1.0.0", "0.9.0")
-	if got := e.versions(); !slices.Equal(got, []string{"0.7.0", "0.9.0", "1.0.0"}) {
-		t.Errorf("versions %q", got)
-	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "0.7.0") {
-		t.Errorf("warnings %q", warnings)
-	}
-	if w := trimVersions(e.priv, root+"/missing", "1.0.0", ""); len(w) != 1 {
-		t.Errorf("missing versions/: %q", w)
 	}
 }
 

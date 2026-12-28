@@ -124,6 +124,16 @@ type controller struct {
 	// nextCheck is the timer of the next automatic check; not running while
 	// they are off.
 	nextCheck *timer
+
+	// duty is what the record of an update asks of this version; set before
+	// anything runs.
+	duty update.Duty
+	// end ends ctx, and with it the daemon; set before anything runs.
+	// restarting says that it is to be restarted then, and leaving is the
+	// timer until end.
+	end        context.CancelFunc
+	restarting bool
+	leaving    *timer
 }
 
 // generation is the time between two changes by down, or the end.
@@ -184,7 +194,7 @@ type change struct {
 	code codes.Code    // empty when the daemon stopped first
 }
 
-// waiter is an up that waits, or a trial run or its aftermath.
+// waiter is an up that waits, a trial run or its aftermath, or a duty.
 type waiter struct {
 	deadline time.Time
 	// patient: a failed attempt does not end the wait, as the next one may
@@ -278,6 +288,7 @@ func (c *controller) halt() {
 	}
 	c.stopped = true
 	c.nextCheck.stop()
+	c.leaving.stop()
 	c.renew(reasonStopping)
 	c.gen.cancel()
 	for _, ch := range c.changes {

@@ -117,7 +117,27 @@ func staged(goos string, roots Roots) (StagedSet, error) {
 
 // Entry returns the path of the entry of staged/ called name, one of those
 // that reading the directory gave.
-func (s StagedSet) Entry(name string) string { return join(runtime.GOOS, s.Dir, name) }
+func (s StagedSet) Entry(name string) string { return EntryOf(s.Dir, name) }
+
+// EntryOf returns the path of the entry of dir called name, one of those that
+// reading the directory gave.
+func EntryOf(dir, name string) string { return join(runtime.GOOS, dir, name) }
+
+// The names of the temporary files that port.PrivFS writes before it renames
+// them, in the directory of the file: .<name>.tmp-<16 lower-case hex digits>.
+// A crash leaves them behind.
+const (
+	tempInfix  = ".tmp-"
+	tempDigits = 16
+)
+
+// IsTemp reports whether name is that of such a temporary file.
+func IsTemp(name string) bool {
+	rest, hidden := strings.CutPrefix(name, ".")
+	i := len(rest) - tempDigits - len(tempInfix)
+	return hidden && i > 0 && strings.HasPrefix(rest[i:], tempInfix) &&
+		strings.Trim(rest[i+len(tempInfix):], "0123456789abcdef") == ""
+}
 
 // CurrentLink returns the current symbolic link of the program root and the
 // target it gets for version: relative to the program root, so that the link

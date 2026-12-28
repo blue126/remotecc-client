@@ -562,12 +562,16 @@ func cardLines(v view) []line {
 	}
 	sep := muted.Render(" · ")
 	row := func(label, value string) line { return line{head: muted.Render(padded(label)), text: value} }
-	return append(lines,
+	lines = append(lines,
 		line{},
 		row(groupRoute, routeRow(s, v.colorless, v.toDirect)),
 		row(groupEmployee, employeeID(s)),
 		row(groupUpdate, muted.Render(labelPending)+" "+orNone(s.PendingUpdate)+sep+muted.Render(labelAuto)+" "+auto),
 	)
+	if p := verify.UpdateProblem(*s); p != "" {
+		lines = append(lines, line{head: padded(""), text: yellow.Render(copyOf(p))})
+	}
+	return lines
 }
 
 // routeRow is the value of the row of the routes. With the switch of 加速,

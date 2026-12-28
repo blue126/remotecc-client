@@ -30,8 +30,31 @@ func TrialSystem(version string, out io.Writer) int { return trialOn(version, ou
 func systemHost() host {
 	return host{
 		euid: os.Geteuid, ports: systemPorts, openLog: openLogFile, run: Run,
-		parent: os.Getppid, trial: Trial,
+		restart: restartSelf,
+		parent:  os.Getppid, trial: Trial,
 	}
+}
+
+// restartSelf ends this process for launchd to start the daemon again. It
+// returns only when it cannot.
+func restartSelf() error {
+	roots, ok := paths.DefaultRoots()
+	if !ok {
+		return paths.ErrRoots
+	}
+	executable, err := paths.ServiceExecutable(roots)
+	if err != nil {
+		return err
+	}
+	log, err := paths.DaemonLog(roots)
+	if err != nil {
+		return err
+	}
+	svc, err := darwin.NewService(paths.ServiceLabel, executable, filepath.Dir(log.Path), darwin.NewProcRunner())
+	if err != nil {
+		return err
+	}
+	return svc.RestartSelf()
 }
 
 // systemPorts returns the adapters of macOS. Making them touches no file.

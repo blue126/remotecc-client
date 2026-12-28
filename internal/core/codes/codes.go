@@ -224,7 +224,8 @@ const (
 	// again.
 	UpdateTrialFailed Code = "UPDATE_TRIAL_FAILED"
 	// UpdateRolledBack means the new version failed its self-check after
-	// the switch and the previous version was restored. [ASSUMPTION]
+	// the switch and the previous version was restored. No command ends with
+	// it: status shows it beside its own result.
 	UpdateRolledBack Code = "UPDATE_ROLLED_BACK"
 )
 
@@ -319,7 +320,7 @@ var registry = []Entry{
 	{UpdateTooLarge, "更新文件过大", "更新文件超过大小上限，下载已中止，当前版本不受影响。", "无需操作；反复出现时告知管理员。", ExitUpdate, Text{"Update too large", "The update file exceeds the size limit; the download stopped, and the current version is not affected.", "Nothing to do; tell your administrator if it keeps happening."}},
 	{UpdateFetchFailed, "更新下载失败", "无法从发布源下载更新，当前版本不受影响。", "检查网络后重新检查更新；反复出现时告知管理员。", ExitUpdate, Text{"Update download failed", "The update could not be downloaded from the release source; the current version is not affected.", "Check the network and check for updates again; tell your administrator if it keeps happening."}},
 	{UpdateTrialFailed, "更新试运行失败", "新版本试运行没有通过，没有切换，仍在使用当前版本。", "无需操作，这个版本不会再被尝试；需要时把结果码告知管理员。", ExitUpdate, Text{"Update trial failed", "The new version failed its trial run and was not switched to; the current version stays in use.", "Nothing to do; this version will not be tried again. Give the result code to your administrator if needed."}},
-	{UpdateRolledBack, "更新已回退", "新版本启动后自检没有通过，已自动换回上一版本。", "无需操作，连接会自动恢复；这个版本不会再自动安装。", ExitUpdate, Text{"Update rolled back", "The new version failed its self-check after starting and the previous version was restored.", "Nothing to do; the connection recovers by itself, and this version will not be installed automatically again."}},
+	{UpdateRolledBack, "更新已回退", "新版本启动后自检没有通过，已自动换回上一版本。", "无需操作，连接会自动恢复。", ExitUpdate, Text{"Update rolled back", "The new version failed its self-check after starting and the previous version was restored.", "Nothing to do; the connection recovers by itself."}},
 }
 
 // index maps a code to its position in registry.

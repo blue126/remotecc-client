@@ -91,6 +91,27 @@ func (s *Store) SetAutoCheck(on bool) error {
 	})
 }
 
+// SetSwitch replaces the record of an update in state.json, or removes it
+// when sw is nil. An unchanged record is not written.
+func (s *Store) SetSwitch(sw *Switch) error {
+	return s.changeState(func(st State, fields object) (changed bool, err error) {
+		if sw == nil {
+			_, there := fields["update_switch"]
+			delete(fields, "update_switch")
+			return there, nil
+		}
+		if !sw.valid() {
+			return false, ErrInvalid
+		}
+		data, err := marshal(sw)
+		if err != nil {
+			return false, ErrInvalid
+		}
+		fields["update_switch"] = data
+		return st.Switch == nil || *st.Switch != *sw, nil
+	})
+}
+
 // changeState applies change to state.json; unknown fields stay.
 func (s *Store) changeState(change func(st State, fields object) (changed bool, err error)) error {
 	s.mu.Lock()

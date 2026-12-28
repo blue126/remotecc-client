@@ -243,3 +243,20 @@ func TestLegacyPaths(t *testing.T) {
 		t.Errorf("LegacyManifest: %q, %v", got, err)
 	}
 }
+
+func TestIsTemp(t *testing.T) {
+	const hex = "0123456789abcdef"
+	for name, want := range map[string]bool{
+		".state.json.tmp-" + hex: true, ".current.tmp-" + hex: true, ".x.tmp-" + hex: true, "..x.tmp-" + hex: true,
+		".a.tmp-" + hex + ".tmp-" + hex: true,
+
+		"": false, ".": false, "state.json": false, "state.json.tmp-" + hex: false, ".tmp-" + hex: false,
+		".state.json.tmp-": false, ".state.json.tmp-" + hex[1:]: false, ".state.json.tmp-0" + hex: false,
+		".state.json.tmp-0123456789ABCDEF": false, ".state.json.tmp-0123456789abcdeg": false,
+		".state.json.tmp." + hex: false, ".state.json.tmp-" + hex + "~": false,
+	} {
+		if got := IsTemp(name); got != want {
+			t.Errorf("%q: %v", name, got)
+		}
+	}
+}

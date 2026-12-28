@@ -10,6 +10,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/blue126/remotecc-client/internal/core/paths"
 )
 
 // withUmask sets the umask of the process for the rest of the test. Tests
@@ -105,6 +107,23 @@ func TestPrivFSWriteFileAtomic(t *testing.T) {
 	}
 	wantFile(t, path, []byte("three"), 0o600)
 	wantOnly(t, dir, "state.json")
+}
+
+// What a crash leaves behind has a name that the daemon removes at its start.
+func TestPrivFSTemporaryNames(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"state.json", "remotecc", ".hidden"} {
+		f, err := createTemp(dir, name, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = f.Close()
+	}
+	for _, name := range names(t, dir) {
+		if !paths.IsTemp(name) {
+			t.Errorf("%s does not count as temporary", name)
+		}
+	}
 }
 
 func TestPrivFSWriteFileAtomicReplacesSymlink(t *testing.T) {

@@ -84,7 +84,7 @@ The bytes that were verified in step 1 are the bytes that are parsed in step 2.
 
 Before a version replaces the running one, the daemon has it connect once. The two are different versions, so every later version must keep to this section, on both sides.
 
-**What the daemon does.** It checks the downloaded files again as in the table above, takes its own tunnel down, and starts the new program from `staged/` as root, with the single argument `__trial` and an empty environment. After 120 seconds it kills the program. Once the program has ended, it connects again as the employee has chosen.
+**What the daemon does.** It checks the downloaded files again as in the table above, takes its own tunnel down, and starts the new program from `staged/` as root, with the single argument `__trial` and an empty environment. After 120 seconds it kills the program. Once the program has ended, it connects again as the employee has chosen. If the trial run passed, it then [switches](#switch-and-return) to the new version.
 
 **What the new version does.** With `__trial` as its first argument, the program:
 
@@ -108,7 +108,7 @@ Before a version replaces the running one, the daemon has it connect once. The t
 
 Unknown fields are ignored. The exit code is that of the result code, 0 for `OK` alone. A new version may report only codes that the older one knows; any other counts as no report.
 
-**The verdict.** The trial run passed when the report says `OK`, its `version` is that of the manifest, and the exit code is 0. The result is then `OK`, and the update still waits to be installed. Otherwise:
+**The verdict.** The trial run passed when the report says `OK`, its `version` is that of the manifest, and the exit code is 0. The daemon then switches to the new version, and the result is `OK` once `current` points at it. When the switch fails, the result is `INTERNAL_ERROR`, the running version stays and the update is kept. Otherwise:
 
 | What happened | Result code | The update |
 | --- | --- | --- |
@@ -119,6 +119,51 @@ Unknown fields are ignored. The exit code is that of the result code, 0 for `OK`
 | The new version reports `ROUTE_CONFLICT` or `INSTALL_PATH_UNSAFE` | The code that it reports | Kept |
 | The program could not be started, or the running version could not take its tunnel down | `INTERNAL_ERROR` | Kept |
 | The version could not be recorded as rejected | `INTERNAL_ERROR` | Removed; it may be downloaded again |
+
+## Switch and return
+
+After a trial run that passed, the new version takes the place of the running one, and gives it back when it cannot connect. Both versions take part again, so this section binds later versions too. Between them is one record, the optional member `update_switch` of `state.json` (see [state-v1.schema.json](state-v1.schema.json)):
+
+<!-- sample:switch -->
+```json
+{"phase":"trying","from":"1.2.3","to":"1.3.0","starts":0}
+```
+
+`from` is the previous version and `to` the new one. `phase` is `trying` until the new version has passed its self-check, and `returned` once it has given way. The record is always written before `current` changes, so that it and the version that starts say what comes next. A version treats a record that it does not understand as none. Install removes the record before it changes `current`.
+
+**The switch.** The running version, in this order:
+
+1. checks that `current` points at itself, and the program in `staged/` once more against the manifest;
+2. writes the program to `versions/<version>/`;
+3. writes the record with `trying`;
+4. points `current` at the new version, by one rename;
+5. clears `staged/`;
+6. answers `OK`, and about 1 second later takes its tunnel down, releases the instance lock and has the service manager start it again.
+
+When one of the steps 1 to 4 fails, it removes the record and goes on. When the rename reports an error but `current` points at the new version, it has not failed.
+
+**At its start,** a version checks the install directory, opens the log, takes the instance lock and reads the state file. A new version that fails there has not counted its start, and is not returned from. Then it looks at the record, before anything else, and does what the table says. Unless it returns, it also removes the temporary files that an interrupted write has left: `.<name>.tmp-<16 hex digits>` in the program root, the data root and `versions/<version>/`.
+
+| Running version | Record | What it does |
+| --- | --- | --- |
+| `to` | `trying`, 1st to 3rd start | Adds 1 to `starts`, connects, and checks itself |
+| `to` | `trying`, 4th start | Returns at once, before it connects |
+| `to` | `returned` | Goes on with the return, which was interrupted |
+| `from` | `trying` | `current` did not change, or `returned` could not be recorded: removes the record |
+| `from` | `returned` | Connects. Judges the new version, unless `upset` or `judged` is true |
+| another | any | Removes the record |
+
+**The self-check** passes with a handshake within 120 seconds of the start, over any route. Then the record goes, and `versions/` keeps the running version and `from` alone. When the employee disconnects before, the new version stays too, and the record goes. When the daemon ends, the next start begins anew. If it was asked to end, as by a reboot, it takes the 1 that it added to `starts` back before it releases the lock; a crash or a kill counts.
+
+**The return.** Without a handshake in time, whatever the reason, the new version waits 6 seconds more for a change of the network that is reported late. If there is a handshake by then, the self-check has passed after all. Otherwise it writes `returned` to the record, with `"upset":true` if from its start the network changed, the computer woke or the employee selected a route, or if the self-check ended with `ROUTE_CONFLICT`: another interface that holds the addresses is not the fault of the new version; points `current` at `from`; and restarts. When the record cannot be written, it returns all the same. When `current` cannot be changed, or the program of `from` is not there, it removes the record, stays and goes on connecting.
+
+**The judgement.** The previous version, running again, writes `"judged":true` to the record before it waits, so that it judges once. It rejects the new version on this computer for good when it completes a handshake within 120 seconds of its start and nothing has changed, as above, until 6 seconds after that. In every other case, an end of the daemon included, the new version is not rejected, and may be downloaded again.
+
+From the switch to the restart, during the self-check and during the judgement, `check-update` and `apply-update` return `UPDATE_BUSY`, and automatic checks are left out.
+
+After a return, `status` has `UPDATE_ROLLED_BACK` in `update_problem`, whatever the state of the tunnel, until another update waits to be installed, or the same version was downloaded again; the record goes then. The result code of `status` does not change.
+
+A version does not raise the `schema_version` of a state file before it has passed its self-check: the previous one has to be able to write the file.
 
 ## Publishing
 

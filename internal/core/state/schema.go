@@ -101,10 +101,10 @@ func fileDescription(what, unknown string) string {
 
 // StateConstraints returns the constraint table of state.json.
 func StateConstraints() Table {
-	const state, employee = "State", "Employee"
+	const state, employee, record = "State", "Employee", "Switch"
 	return Table{
 		Description: fileDescription("What the daemon and install remember about the installation. While the daemon runs, only the daemon writes it.",
-			"Changes of the route or of auto_check keep unknown members; install replaces the whole file with the members this version knows."),
+			"Changes of the route, of auto_check or of update_switch keep unknown members; install replaces the whole file with the members this version knows."),
 		Fields: []bundle.Constraint{
 			versionEntry(state),
 			{Object: state, Field: "route", Pattern: routePattern, MaxLength: maxRouteRunes,
@@ -115,6 +115,21 @@ func StateConstraints() Table {
 				Description: "Account of the registered employee."},
 			{Object: state, Field: "employee_state_dir",
 				Description: fmt.Sprintf("Absolute path of the employee state directory, computed and recorded by install; no NUL, at most %d bytes of UTF-8 (not expressed by the schema; the client checks it). Its shape depends on employee.kind, see allOf.", maxStateDirLen)},
+			{Object: state, Field: "update_switch",
+				Description: "Record of an update that has replaced the running version, or was undone; absent when there is nothing left to do or to show about it. Written before the link current changes, each way. One that a version does not understand (another phase, a member of another type) counts as absent for it, and does not make the file corrupt. See releases.md."},
+
+			{Object: record, Field: "phase",
+				Description: "trying: current points at the new version, or is about to, and that version has not passed its self-check; returned: current points at the previous version again, or is about to. Later versions may add others."},
+			{Object: record, Field: "from",
+				Description: "The previous version, SemVer; the one to return to."},
+			{Object: record, Field: "to",
+				Description: "The new version, SemVer; not equal to from (checked by the client)."},
+			{Object: record, Field: "starts",
+				Description: "How often the new version has started without passing its self-check, at least 0. The 4th start returns to the previous version."},
+			{Object: record, Field: "upset",
+				Description: "true when the network or the route changed during the self-check, which then says nothing about the new version. Absent means false."},
+			{Object: record, Field: "judged",
+				Description: "true once the previous version, running again, has begun to find out whether the new one is to blame; it does so once. Absent means false."},
 
 			{Object: employee, Field: "kind", Enum: []string{string(port.IdentityUID), string(port.IdentitySID)},
 				Description: "Form of the account ID: uid is a numeric Unix user ID, sid a Windows security identifier."},

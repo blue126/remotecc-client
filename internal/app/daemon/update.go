@@ -113,6 +113,9 @@ func (c *controller) checkUpdate(ctx context.Context, _ control.NoArgs) (control
 
 // applyUpdate handles control.CmdApplyUpdate: it checks the pending update
 // again, has it try to connect in place of this version, and connects again.
+// If the new version could connect, it takes the place of this one: the answer
+// is OK, and soon after it the daemon restarts.
+//
 // It waits for the result, for which the employee need not be connected. When
 // the request ends before that, it goes on, and the log and status show what
 // comes of it.
@@ -123,11 +126,13 @@ func (c *controller) applyUpdate(ctx context.Context, _ control.NoArgs) (control
 	try := func(_ context.Context, program, version string) error { return c.tryUpdate(g, program, version) }
 	result := make(chan codes.Code, 1)
 	c.tasks.Go(func() {
-		code := codes.OK
 		if err := c.updater.Apply(c.updates, try); err != nil {
-			code = c.updateFailed(msgApplyFailed, err)
+			result <- c.updateFailed(msgApplyFailed, err)
+			return
 		}
-		result <- code
+		c.log.change(msgUpdateSwitched, "")
+		result <- codes.OK
+		c.restartIn(restartDelay)
 	})
 	return c.answer(ctx, result), nil
 }

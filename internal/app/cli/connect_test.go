@@ -113,7 +113,7 @@ func TestStatusOutput(t *testing.T) {
 	stdout, stderr, exit := runCLI(Commands(), c.deps(), "status")
 	assertContract(t, schema, stdout, stderr, exit, codes.OK)
 	const want = `{"schema_version":1,"code":"OK","accel_join":null,"auto_check":true,"daemon_version":"1.2.3","desktop_url":"https://192.0.2.10:8443/",` +
-		`"device_id":"demo","last_handshake":"2026-12-07T07:59:30Z","problem":null,"route":"主线路","route_active":null,"tunnel":"up","version":"1.2.3-fixture","vm_hostname":"oci-hub-vm1"}` + "\n"
+		`"device_id":"demo","last_handshake":"2026-12-07T07:59:30Z","problem":null,"route":"主线路","route_active":null,"tunnel":"up","update_problem":null,"version":"1.2.3-fixture","vm_hostname":"oci-hub-vm1"}` + "\n"
 	if stdout != want {
 		t.Errorf("stdout %s\nwant   %s", stdout, want)
 	}
@@ -158,7 +158,7 @@ func TestStatusWithoutDevice(t *testing.T) {
 	s.Tunnel, s.Route, s.LastHandshake = control.TunnelStateConnecting, nil, nil
 	stdout, _, exit := runCLI(Commands(), newConnectDeps(s).deps(), "status")
 	const want = `{"schema_version":1,"code":"OK","accel_join":null,"auto_check":true,"daemon_version":"1.2.3","desktop_url":null,` +
-		`"device_id":null,"last_handshake":null,"problem":null,"route":null,"route_active":null,"tunnel":"connecting","version":"1.2.3-fixture","vm_hostname":null}` + "\n"
+		`"device_id":null,"last_handshake":null,"problem":null,"route":null,"route_active":null,"tunnel":"connecting","update_problem":null,"version":"1.2.3-fixture","vm_hostname":null}` + "\n"
 	if stdout != want || exit != 0 {
 		t.Errorf("stdout %s, exit %d", stdout, exit)
 	}
@@ -175,7 +175,7 @@ func TestStatusProblem(t *testing.T) {
 	stdout, stderr, exit := runCLI(Commands(), newConnectDeps(s).deps(), "status")
 	assertContract(t, schema, stdout, stderr, exit, codes.RouteConflict)
 	const want = `{"schema_version":1,"code":"ROUTE_CONFLICT","accel_join":null,"auto_check":true,"daemon_version":"1.2.3","desktop_url":"https://192.0.2.10:8443/",` +
-		`"device_id":"demo","last_handshake":null,"problem":"ROUTE_CONFLICT","route":null,"route_active":null,"tunnel":"connecting","version":"1.2.3-fixture","vm_hostname":"oci-hub-vm1"}` + "\n"
+		`"device_id":"demo","last_handshake":null,"problem":"ROUTE_CONFLICT","route":null,"route_active":null,"tunnel":"connecting","update_problem":null,"version":"1.2.3-fixture","vm_hostname":"oci-hub-vm1"}` + "\n"
 	if stdout != want {
 		t.Errorf("stdout %s\nwant   %s", stdout, want)
 	}
@@ -185,6 +185,44 @@ func TestStatusProblem(t *testing.T) {
 		t.Errorf("exit %d", exit)
 	}
 	wantLines(t, stdout, "✗ "+e.CLI.Label+": "+e.CLI.Meaning, "Tunnel: connecting", "Next step: "+e.CLI.NextStep, "(result code ROUTE_CONFLICT)")
+}
+
+// TestStatusUpdateProblem has a daemon that has undone an update: that shows
+// on a line and in a field of its own, whatever the state of the tunnel, and
+// the result stays that of the connection.
+func TestStatusUpdateProblem(t *testing.T) {
+	schema := loadSchema(t)
+	undone, conflict, later := codes.UpdateRolledBack, codes.RouteConflict, codes.Code("NEW_PROBLEM")
+	const line = "\nLast update: Update rolled back (UPDATE_ROLLED_BACK)\n"
+	for name, tc := range map[string]struct {
+		tunnel  control.TunnelState
+		problem *codes.Code
+		update  *codes.Code
+		want    codes.Code
+		shown   bool
+	}{
+		"up":         {control.TunnelStateUp, nil, &undone, codes.OK, true},
+		"connecting": {control.TunnelStateConnecting, nil, &undone, codes.OK, true},
+		"conflict":   {control.TunnelStateConnecting, &conflict, &undone, codes.RouteConflict, true},
+		"none":       {control.TunnelStateUp, nil, nil, codes.OK, false},
+		"not known":  {control.TunnelStateUp, nil, &later, codes.OK, false},
+	} {
+		s := fixtureStatus()
+		s.Tunnel, s.Problem, s.UpdateProblem = tc.tunnel, tc.problem, tc.update
+		stdout, stderr, exit := runCLI(Commands(), newConnectDeps(s).deps(), "status")
+		assertContract(t, schema, stdout, stderr, exit, tc.want)
+		field := `"update_problem":null`
+		if tc.update != nil {
+			field = `"update_problem":"` + string(*tc.update) + `"`
+		}
+		if !strings.Contains(stdout, field) {
+			t.Errorf("%s: %s", name, stdout)
+		}
+		stdout, _, exit = runCLI(Commands(), terminal(newConnectDeps(s).deps()), "status")
+		if strings.Contains(stdout, line) != tc.shown || strings.Contains(stdout, "Last update") != tc.shown || exit != tc.want.ExitCode() {
+			t.Errorf("%s: exit %d, %s", name, exit, stdout)
+		}
+	}
 }
 
 // logsDaemon is scriptedDaemon(s) that answers logs with the answers in

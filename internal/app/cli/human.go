@@ -265,16 +265,22 @@ func statusLines(version string, s control.StatusData) []string {
 	if s.AutoCheck {
 		auto = "on"
 	}
-	return []string{
+	lines := []string{
 		"Tunnel: " + tunnel,
 		"Last handshake: " + orNone(s.LastHandshake),
 		"Route: " + routeText(s),
 		"Auto check: " + auto,
-		"Workspace: " + orNone(s.VMHostname),
-		"Remote desktop: " + orNone(s.DesktopURL),
-		"Device: " + orNone(s.DeviceID),
-		fmt.Sprintf("Version: client %s, daemon %s", version, s.Version),
 	}
+	if p := verify.UpdateProblem(s); p != "" {
+		e, _ := codes.Lookup(p)
+		lines = append(lines, fmt.Sprintf("Last update: %s (%s)", e.CLI.Label, p))
+	}
+	return append(lines,
+		"Workspace: "+orNone(s.VMHostname),
+		"Remote desktop: "+orNone(s.DesktopURL),
+		"Device: "+orNone(s.DeviceID),
+		fmt.Sprintf("Version: client %s, daemon %s", version, s.Version),
+	)
 }
 
 // logLines are the lines of the log as they are shown, never nil. What was

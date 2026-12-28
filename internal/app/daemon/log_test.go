@@ -121,6 +121,9 @@ var levels = map[string]string{
 	"auto_check_changed": "INFO", "auto_check_change_failed": "WARN",
 	"update_checked": "INFO", "update_staged": "INFO", "update_check_failed": "WARN", "update_discarded": "WARN",
 	"update_trial_started": "INFO", "update_trial_passed": "INFO", "update_trial_failed": "WARN", "update_apply_failed": "WARN",
+	"update_switched": "INFO", "update_self_check_passed": "INFO", "update_self_check_failed": "WARN", "update_self_check_ended": "INFO",
+	"update_rolled_back": "WARN", "update_rollback_failed": "ERROR", "update_rejected": "INFO", "update_reject_failed": "WARN",
+	"update_record_failed": "WARN", "temporary_files_failed": "WARN",
 }
 
 // check checks what holds for every line.

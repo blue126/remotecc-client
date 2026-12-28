@@ -33,7 +33,9 @@ From the result code registry in `internal/core/codes`:
   report them), `last_handshake`, `auto_check`, `vm_hostname`,
   `desktop_url` and `problem`, the result code for why there is no tunnel
   although one is wanted (`ROUTE_CONFLICT`, else null); that is then also the
-  `code` and the exit code of `status`, and of `verify`. `status --logs` also
+  `code` and the exit code of `status`, and of `verify`. `update_problem` is
+  the result code for what went wrong with the last update
+  (`UPDATE_ROLLED_BACK`, else null) and changes neither. `status --logs` also
   adds `logs`, the lines of the daemon's recent log, oldest first. When the
   log cannot be fetched in full, `logs` has the lines until then and `code`
   says why (for example `COMMAND_REJECTED` from an older daemon); a `problem`
@@ -71,7 +73,10 @@ From the message types, the command table and the constraint table in
   `accel_join` talks to an older daemon, which never falls back. Since Story
   2.2 it carries `problem`, a result code for why there is no tunnel although
   one is wanted: `ROUTE_CONFLICT` while another network interface holds the
-  workspace or device address, else null. The `code` of the response stays
+  workspace or device address, else null. Since Story 4.4 it carries
+  `update_problem`, a result code for what went wrong with the last update:
+  `UPDATE_ROLLED_BACK` after the previous version was restored, until another
+  update waits to be installed, else null. The `code` of the response stays
   `OK`.
 
 From the state file types and their constraint tables in
@@ -83,10 +88,10 @@ From the state file types and their constraint tables in
   registered employee, the device parameters taken from the device bundle,
   and the anti-rollback record. Every object is open: unknown members are
   ignored. `antirollback.json` keeps them when it changes; `state.json` keeps
-  them when the route or `auto_check` changes, but install replaces the whole
-  file; install replaces `device.json` as a whole. A file of a higher
-  `schema_version` is read by the fields this version knows but never
-  written. Integers are plain decimal digits; the client treats `1.0` or
+  them when the route, `auto_check` or `update_switch` changes, but install
+  replaces the whole file; install replaces `device.json` as a whole. A file
+  of a higher `schema_version` is read by the fields this version knows but
+  never written. Integers are plain decimal digits; the client treats `1.0` or
   `1e0` as corrupt. The rules of the device fields and of `issued_at` are those of the
   manifest. Rules a schema cannot express (byte and numeric limits, the file
   size, conditions between fields) are in the descriptions.

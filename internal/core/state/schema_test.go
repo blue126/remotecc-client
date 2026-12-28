@@ -428,13 +428,14 @@ func TestTablesCoverTheTypes(t *testing.T) {
 		table Table
 		types []reflect.Type
 	}{
-		{StateConstraints(), []reflect.Type{reflect.TypeFor[State](), reflect.TypeFor[Employee]()}},
+		{StateConstraints(), []reflect.Type{reflect.TypeFor[State](), reflect.TypeFor[Employee](), reflect.TypeFor[Switch]()}},
 		{DeviceConstraints(), []reflect.Type{reflect.TypeFor[Device](), reflect.TypeFor[bundle.Endpoint]()}},
 		{AntiRollbackConstraints(), []reflect.Type{reflect.TypeFor[AntiRollback]()}},
 	} {
 		var want, got []string
 		for _, typ := range tc.types {
 			for _, name := range jsonFields(typ) {
+				name, _, _ = strings.Cut(name, ",")
 				want = append(want, typ.Name()+"."+name)
 			}
 		}

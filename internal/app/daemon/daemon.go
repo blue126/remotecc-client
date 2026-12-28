@@ -69,6 +69,11 @@ type Deps struct {
 // there.
 var ErrCleanup = errors.New("daemon: the configuration of an interface could not be undone")
 
+// ErrRestart reports that the daemon has ended, with nothing left, for another
+// version to take its place: current points at that one, and the service
+// manager has to start the daemon again.
+var ErrRestart = errors.New("daemon: to be restarted")
+
 // runError is an error of Run: a fixed text, and the code for it.
 type runError struct {
 	text string
@@ -104,8 +109,9 @@ func Code(err error) codes.Code {
 // ctx is cancelled Run returns nil, even when the lock is taken or a step
 // fails. Otherwise it returns an error: when the lock is taken (errors.Is port.ErrInstanceHeld,
 // before any other port is used), when it cannot start, when accepting
-// control connections keeps failing, and, whatever made it stop, ErrCleanup
-// when something of an interface may be left. The texts are fixed; errors.Is
+// control connections keeps failing, ErrRestart after a switch to another
+// version, and, whatever made it stop, ErrCleanup when something of an
+// interface may be left. The texts are fixed; errors.Is
 // reaches the cause.
 //
 // When Run returns, the interface is closed, everything it started has
@@ -138,7 +144,11 @@ func startFailed(log *logger, reason, text string, cause error) error {
 }
 
 // locked is Run below the lock.
-func locked(ctx context.Context, deps Deps, up upFunc, log *logger) error {
+func locked(asked context.Context, deps Deps, up upFunc, log *logger) error {
+	began := deps.Clock.Now()
+	// The daemon also ends by itself, to be restarted.
+	ctx, end := context.WithCancel(asked)
+	defer end()
 	cancelled := func() error {
 		log.info(msgStopped, reasonRequested)
 		return nil
@@ -170,7 +180,7 @@ func locked(ctx context.Context, deps Deps, up upFunc, log *logger) error {
 	}
 	employee := st.Employee.Identity()
 	c := newController(ctx, deps, log, up, store, files.WGKey.Path, st.AutoCheck)
-	c.stateDir = st.EmployeeStateDir // nothing runs yet
+	c.stateDir, c.end = st.EmployeeStateDir, end // nothing runs yet
 	defer c.stop()
 	handlers := map[string]control.Handler{
 		control.CmdStatus:       control.Handle(c.status),
@@ -187,10 +197,26 @@ func locked(ctx context.Context, deps Deps, up upFunc, log *logger) error {
 		if err != nil {
 			return startFailed(log, reasonRoots, "invalid directories", err)
 		}
+		if c.resume(st.Switch) {
+			log.info(msgStopped, reasonRestart)
+			return ErrRestart
+		}
+		// Below the lock, and once all tasks have ended.
+		defer func() {
+			if asked.Err() == nil {
+				return
+			}
+			if err := c.updater.Interrupted(); err != nil {
+				log.failed(slog.LevelWarn, msgSwitchRecordFailed, "", causeOf(err))
+			}
+		}()
 		handlers[control.CmdCheckUpdate] = control.Handle(c.checkUpdate)
 		if deps.Procs != nil {
 			handlers[control.CmdApplyUpdate] = control.Handle(c.applyUpdate)
 		}
+	}
+	if err := update.RemoveTemps(deps.FS, deps.Roots); err != nil {
+		log.failed(slog.LevelWarn, msgTempsFailed, "", causeOf(err))
 	}
 	if deps.Logs != nil {
 		handlers[control.CmdLogs] = control.Handle(newLogPager(deps.Logs).logs)
@@ -234,6 +260,7 @@ func locked(ctx context.Context, deps Deps, up upFunc, log *logger) error {
 	events, unfollow := context.WithCancel(ctx)
 	defer unfollow()
 	c.follow(events)
+	c.beginDuty(began)
 	c.start()
 	c.startUpdates(events)
 	err = srv.Serve(ctx, ln) // closes ln, also when ctx was cancelled meanwhile
@@ -251,6 +278,10 @@ func locked(ctx context.Context, deps Deps, up upFunc, log *logger) error {
 	if !c.close() {
 		log.info(msgStopped, reasonCleanup)
 		return failed("cannot undo the configuration of an interface", codes.InternalError, errors.Join(ErrCleanup, err))
+	}
+	if err == nil && c.restarts() && asked.Err() == nil {
+		log.info(msgStopped, reasonRestart)
+		return ErrRestart
 	}
 	log.info(msgStopped, reason)
 	return err

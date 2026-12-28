@@ -142,6 +142,11 @@ type StatusData struct {
 	// codes.RouteConflict; nil otherwise, and from a daemon before Story 2.2,
 	// which does not send it. The code of the response is OK all the same.
 	Problem *codes.Code `json:"problem"`
+	// UpdateProblem is codes.UpdateRolledBack when the last update was undone
+	// and none has waited to be installed since, whatever the state of the
+	// tunnel; nil otherwise, and from a daemon before Story 4.4, which does
+	// not send it. The code of the response is OK all the same.
+	UpdateProblem *codes.Code `json:"update_problem"`
 }
 
 // LogsData is the data of a response to CmdLogs: one page of the log. Every

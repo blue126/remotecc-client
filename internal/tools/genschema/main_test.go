@@ -630,7 +630,7 @@ func TestControlExamplesAreValid(t *testing.T) {
 
 func TestControlSchemaAccepts(t *testing.T) {
 	schema := mustRender(t, renderControl)
-	status := `{"version":"0.0.0-dev","device_id":null,"auto_check":false,"tunnel":"connecting","route":null,"last_handshake":null,"employee_state_dir":"/Users/e/EmployeeWorkspace/remotecc/demo","vm_hostname":null,"tls_certificate_sha256":null,"desktop_url":null,"pending_update":null,"routes":null,"route_active":null,"accel_join":"none","problem":null}`
+	status := `{"version":"0.0.0-dev","device_id":null,"auto_check":false,"tunnel":"connecting","route":null,"last_handshake":null,"employee_state_dir":"/Users/e/EmployeeWorkspace/remotecc/demo","vm_hostname":null,"tls_certificate_sha256":null,"desktop_url":null,"pending_update":null,"routes":null,"route_active":null,"accel_join":"none","problem":null,"update_problem":null}`
 	valid := map[string]string{
 		"hello":                 `{"v":"1.0"}`,
 		"newer minor version":   `{"v":"1.12"}`,
@@ -679,6 +679,10 @@ func TestControlSchemaAccepts(t *testing.T) {
 	if err := schemacheck.ValidateDef(schema, statusDef, []byte(conflict)); err != nil {
 		t.Errorf("status data with a problem: %v", err)
 	}
+	undone := strings.Replace(status, `"update_problem":null`, `"update_problem":"UPDATE_ROLLED_BACK"`, 1)
+	if err := schemacheck.ValidateDef(schema, statusDef, []byte(undone)); err != nil {
+		t.Errorf("status data with an undone update: %v", err)
+	}
 	for _, join := range []control.AccelJoin{control.AccelJoinJoining, control.AccelJoinJoined, control.AccelJoinFailed} {
 		data := strings.Replace(status, `"route_active":null,"accel_join":"none"`, `"route_active":"普通","accel_join":"`+string(join)+`"`, 1)
 		if err := schemacheck.ValidateDef(schema, statusDef, []byte(data)); err != nil {
@@ -690,7 +694,7 @@ func TestControlSchemaAccepts(t *testing.T) {
 func TestControlSchemaRejects(t *testing.T) {
 	schema := mustRender(t, renderControl)
 	type want struct{ def, line, path, keyword string }
-	status := `{"version":"1.0.0","device_id":"demo","auto_check":"yes","tunnel":"up","route":null,"last_handshake":null,"employee_state_dir":"/Users/e/EmployeeWorkspace/remotecc/demo","vm_hostname":null,"tls_certificate_sha256":null,"desktop_url":null,"pending_update":null,"routes":null,"route_active":null,"accel_join":"none","problem":null}`
+	status := `{"version":"1.0.0","device_id":"demo","auto_check":"yes","tunnel":"up","route":null,"last_handshake":null,"employee_state_dir":"/Users/e/EmployeeWorkspace/remotecc/demo","vm_hostname":null,"tls_certificate_sha256":null,"desktop_url":null,"pending_update":null,"routes":null,"route_active":null,"accel_join":"none","problem":null,"update_problem":null}`
 	valid := strings.Replace(status, `"auto_check":"yes"`, `"auto_check":true`, 1)
 	for name, tc := range map[string]want{
 		"up with a path":         {requestDef, `{"id":"1","cmd":"up","args":{"path":"/x"}}`, "$/args/path", "additionalProperties"},
@@ -764,6 +768,7 @@ func stateFiles() []stateFile {
 		{statePath, renderState, s, map[string]func(map[string]any) map[string]any{
 			"State":    self,
 			"Employee": func(doc map[string]any) map[string]any { return props(doc, "employee") },
+			"Switch":   func(doc map[string]any) map[string]any { return props(doc, "update_switch") },
 		}},
 		{devicePath, renderDevice, d, map[string]func(map[string]any) map[string]any{
 			"Device":   self,
@@ -785,10 +790,12 @@ func decodeSchema(t *testing.T, data []byte) map[string]any {
 }
 
 // TestStateSchemaShape checks that every object of a state file is open,
-// even the endpoint the manifest closes, and that every field is required.
+// even the endpoint the manifest closes, and that every field is required but
+// for those with omitempty.
 func TestStateSchemaShape(t *testing.T) {
 	types := map[string]reflect.Type{
 		"State": reflect.TypeFor[state.State](), "Employee": reflect.TypeFor[state.Employee](),
+		"Switch": reflect.TypeFor[state.Switch](),
 		"Device": reflect.TypeFor[state.Device](), "Endpoint": reflect.TypeFor[bundle.Endpoint](),
 		"AntiRollback": reflect.TypeFor[state.AntiRollback](),
 	}
@@ -801,7 +808,9 @@ func TestStateSchemaShape(t *testing.T) {
 			}
 			var want []string
 			for i := range types[name].NumField() {
-				want = append(want, strings.Split(types[name].Field(i).Tag.Get("json"), ",")[0])
+				if field, opts, _ := strings.Cut(types[name].Field(i).Tag.Get("json"), ","); opts != "omitempty" {
+					want = append(want, field)
+				}
 			}
 			var required []string
 			for _, r := range o["required"].([]any) {
@@ -860,18 +869,24 @@ func TestStateSchemasAccept(t *testing.T) {
 		path string
 		edit func(m map[string]any)
 	}{
-		"state example":              {statePath, func(map[string]any) {}},
-		"state unknown field":        {statePath, func(m map[string]any) { m["later"] = map[string]any{"a": []any{1}} }},
-		"state version 2":            {statePath, func(m map[string]any) { m["schema_version"] = 2 }},
-		"employee unknown field":     {statePath, func(m map[string]any) { employee(m)["name"] = "e" }},
-		"route with space and tab":   {statePath, func(m map[string]any) { m["route"] = "a b\u3000c" }},
-		"route 32 code points":       {statePath, func(m map[string]any) { m["route"] = strings.Repeat("线", 32) }},
-		"uid 0":                      {statePath, func(m map[string]any) { employee(m)["value"] = "0" }},
-		"uid 4294967294":             {statePath, func(m map[string]any) { employee(m)["value"] = "4294967294" }},
-		"dir 1024 bytes":             {statePath, func(m map[string]any) { m["employee_state_dir"] = "/" + strings.Repeat("a", 1023) }},
-		"sid with drive":             {statePath, sid(`C:\Users\e`)},
-		"sid with slash drive":       {statePath, sid(`c:/e`)},
-		"sid with UNC path":          {statePath, sid(`\\srv\home\e`)},
+		"state example":            {statePath, func(map[string]any) {}},
+		"state unknown field":      {statePath, func(m map[string]any) { m["later"] = map[string]any{"a": []any{1}} }},
+		"state version 2":          {statePath, func(m map[string]any) { m["schema_version"] = 2 }},
+		"employee unknown field":   {statePath, func(m map[string]any) { employee(m)["name"] = "e" }},
+		"route with space and tab": {statePath, func(m map[string]any) { m["route"] = "a b\u3000c" }},
+		"route 32 code points":     {statePath, func(m map[string]any) { m["route"] = strings.Repeat("线", 32) }},
+		"uid 0":                    {statePath, func(m map[string]any) { employee(m)["value"] = "0" }},
+		"uid 4294967294":           {statePath, func(m map[string]any) { employee(m)["value"] = "4294967294" }},
+		"dir 1024 bytes":           {statePath, func(m map[string]any) { m["employee_state_dir"] = "/" + strings.Repeat("a", 1023) }},
+		"sid with drive":           {statePath, sid(`C:\Users\e`)},
+		"sid with slash drive":     {statePath, sid(`c:/e`)},
+		"sid with UNC path":        {statePath, sid(`\\srv\home\e`)},
+		"state with a switch": {statePath, func(m map[string]any) {
+			m["update_switch"] = map[string]any{"phase": "trying", "from": "1.2.3", "to": "1.3.0", "starts": 0}
+		}},
+		"state with a later switch": {statePath, func(m map[string]any) {
+			m["update_switch"] = map[string]any{"phase": "later", "from": "1.2.3", "to": "1.3.0", "starts": 2, "upset": true, "judged": true, "new": 1}
+		}},
 		"device example":             {devicePath, func(map[string]any) {}},
 		"device unknown field":       {devicePath, func(m map[string]any) { m["later"] = true }},
 		"device version 2":           {devicePath, func(m map[string]any) { m["schema_version"] = 2 }},
@@ -925,6 +940,9 @@ func TestStateSchemasReject(t *testing.T) {
 			m["employee"] = map[string]any{"kind": "sid", "value": "501"}
 			m["employee_state_dir"] = `C:\x`
 		}, "$/employee/value", "pattern"},
+		"switch without a version": {statePath, func(m map[string]any) {
+			m["update_switch"] = map[string]any{"phase": "trying", "to": "1.3.0", "starts": 0}
+		}, "$/update_switch", "required"},
 		"uid leading zero":      {statePath, func(m map[string]any) { employee(m)["value"] = "0501" }, "$/employee/value", "pattern"},
 		"route 33 code points":  {statePath, func(m map[string]any) { m["route"] = strings.Repeat("线", 33) }, "$/route", "maxLength"},
 		"route with a tab":      {statePath, func(m map[string]any) { m["route"] = "a\tb" }, "$/route", "pattern"},
