@@ -82,17 +82,23 @@ func ReleaseConstraints() []bundle.Constraint {
 	}
 }
 
-// Error is why a release was not accepted. All of its text is fixed or a
-// name from the contract; nothing in it comes from the manifest.
+// Error is why a release was not accepted, or could not be fetched or
+// staged. All of its text is fixed or a name from the contract; nothing in it
+// comes from the manifest or from the cause.
 type Error struct {
 	Code codes.Code
 	// Where is the contract name of the offending file, field or input.
 	Where string
 	// Reason is a fixed explanation.
 	Reason string
+	// Err is the cause, if there is one. It can hold anything.
+	Err error
 }
 
-func (e *Error) Error() string { return "release manifest: " + e.Where + ": " + e.Reason }
+func (e *Error) Error() string { return "update: " + e.Where + ": " + e.Reason }
+
+// Unwrap returns the cause.
+func (e *Error) Unwrap() error { return e.Err }
 
 func invalid(where, reason string) *Error {
 	return &Error{Code: codes.UpdateManifestInvalid, Where: where, Reason: reason}

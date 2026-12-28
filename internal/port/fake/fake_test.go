@@ -148,6 +148,28 @@ func TestClockBlockUntil(t *testing.T) {
 	}
 }
 
+func TestClockSleep(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	c := NewClock(start)
+	timer := c.NewTimer(time.Minute)
+	c.Sleep(time.Hour)
+	if got := c.Now(); !got.Equal(start.Add(time.Hour)) {
+		t.Errorf("now %v", got)
+	}
+	c.Advance(time.Minute - 1)
+	select {
+	case <-timer.C():
+		t.Error("the timer ran during the sleep")
+	default:
+	}
+	c.Advance(1)
+	select {
+	case <-timer.C():
+	default:
+		t.Error("the timer does not fire")
+	}
+}
+
 func TestCancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -171,11 +193,46 @@ func TestFetcherRequiresLimit(t *testing.T) {
 	if _, err := f.Fetch(ctx, port.Request{URL: "u"}); !errors.Is(err, ErrNoLimit) {
 		t.Errorf("MaxBytes 0: %v", err)
 	}
-	if _, err := f.Fetch(ctx, port.Request{URL: "u", MaxBytes: 2}); !errors.Is(err, ErrTooLarge) {
+	if _, err := f.Fetch(ctx, port.Request{URL: "u", MaxBytes: 2}); !errors.Is(err, port.ErrTooLarge) {
 		t.Errorf("MaxBytes 2: %v", err)
 	}
 	if b, err := f.Fetch(ctx, port.Request{URL: "u", MaxBytes: 3}); err != nil || string(b) != "abc" {
 		t.Errorf("MaxBytes 3: %q, %v", b, err)
+	}
+}
+
+func TestFetcherHook(t *testing.T) {
+	held := make(chan struct{})
+	f := &Fetcher{OnFetch: func(ctx context.Context, req port.Request) error {
+		if req.URL != "held" {
+			return nil
+		}
+		close(held)
+		<-ctx.Done()
+		return ctx.Err()
+	}}
+	f.Serve(map[string][]byte{"held": []byte("x"), "u": []byte("abc")})
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	go func() {
+		_, err := f.Fetch(ctx, port.Request{URL: "held", MaxBytes: 1})
+		result <- err
+	}()
+	<-held
+	// Another request passes meanwhile.
+	if b, err := f.Fetch(ctx, port.Request{URL: "u", MaxBytes: 3}); err != nil || string(b) != "abc" {
+		t.Errorf("%q, %v", b, err)
+	}
+	cancel()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Errorf("held: %v", err)
+	}
+	f.Serve(map[string][]byte{"u": nil})
+	if _, err := f.Fetch(context.Background(), port.Request{URL: "u", MaxBytes: 3}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("removed: %v", err)
+	}
+	if n := len(f.Fetched()); n != 3 {
+		t.Errorf("%d requests", n)
 	}
 }
 

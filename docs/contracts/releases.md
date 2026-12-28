@@ -11,7 +11,17 @@ A release `X.Y.Z` is the GitHub release with the tag `vX.Y.Z` of the public repo
 - `https://github.com/blue126/remotecc-client/releases/download/vX.Y.Z/<asset>` for one version, or
 - `https://github.com/blue126/remotecc-client/releases/latest/download/<asset>` for the newest.
 
-GitHub answers both with a redirect to another host. Whether the client follows it is decided with the download (Story 4.2), not here.
+GitHub answers both with redirects, the last one to another host. The client follows a redirect only over HTTPS, to port 443, without a user name, and to `github.com` or a subdomain of `githubusercontent.com`; it follows five at most. Any other redirect ends the download, and the client does not connect to where it leads. What the redirects lead to is trusted no more than any other source: the signature and the digest decide.
+
+The client takes the manifest and its signature from `latest`, and the program from the version that the manifest names. How much it reads is limited:
+
+| Asset | Limit | Beyond it |
+| --- | --- | --- |
+| `remotecc-release.json` | 64 KiB (65536 bytes) | `UPDATE_FETCH_FAILED` |
+| `remotecc-release.json.minisig` | 4 KiB (4096 bytes) | `UPDATE_FETCH_FAILED` |
+| The program | `size` in the signed manifest; there is no other limit | `UPDATE_TOO_LARGE` |
+
+A program that has another size or digest than the manifest says is `UPDATE_HASH_MISMATCH`. Every other failure of a download, including a status other than 200, is `UPDATE_FETCH_FAILED`.
 
 | Asset | Content |
 | --- | --- |
@@ -64,7 +74,9 @@ The first check that fails decides the result code; later ones do not run.
 | 3 | Expiry: the current time is not later than `expires_at` (that very moment still passes) | `UPDATE_MANIFEST_EXPIRED` |
 | 4 | Downgrade: `version` is not lower than the running version, nor than the highest version recorded on this computer, if there is one | `UPDATE_DOWNGRADE_REJECTED` |
 
-The same version is not a downgrade. When the running version or the recorded highest one cannot be read as a version, step 4 cannot be decided and the update is refused with `INTERNAL_ERROR`.
+A manifest that passes steps 1 to 3 raises the highest version recorded on this computer to its `version`, if that is higher, even when step 4 refuses it. An update that was downloaded and is lower than the new highest version is removed.
+
+The same version is not a downgrade. Nothing is downloaded for it, nor for a version that has no program for this platform or that failed on this computer before; the result is `OK`. When the running version or the recorded highest one cannot be read as a version, step 4 cannot be decided and the update is refused with `INTERNAL_ERROR`.
 
 The bytes that were verified in step 1 are the bytes that are parsed in step 2.
 
@@ -83,6 +95,7 @@ When no new version appears within the 180 days, the owner makes the manifest of
 
 - `version` and every item of `artifacts` (platform, digest and size) stay the same; only `issued_at` and `expires_at` change.
 - `remotecc-release.json` and `remotecc-release.json.minisig` are replaced together.
+- A client that has downloaded this version already takes over the two new files and does not download the program again.
 
 While they are being replaced, a client may get one old and one new file. That is `UPDATE_SIGNATURE_INVALID`, and its next check succeeds.
 

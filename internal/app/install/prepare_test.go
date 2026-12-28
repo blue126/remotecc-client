@@ -411,6 +411,66 @@ func TestPrepareRechecksVersionUnderLock(t *testing.T) {
 	wantCalls(t, e.svc, "Status")
 }
 
+// stoppingService runs onStop once the daemon has stopped.
+type stoppingService struct {
+	*fake.Service
+	onStop func()
+}
+
+func (s stoppingService) Stop() error {
+	err := s.Service.Stop()
+	s.onStop()
+	return err
+}
+
+// The daemon may verify a higher release until it has stopped. The version
+// is checked again then; a refusal starts the daemon again and changes
+// nothing.
+func TestPrepareRechecksVersionAfterStop(t *testing.T) {
+	for name, tc := range map[string]struct {
+		highest string
+		corrupt bool
+		want    codes.Code
+	}{
+		"higher":   {"5.0.0", false, codes.InstallDowngradeRejected},
+		"the same": {"2.0.0", false, codes.Installed},
+		"corrupt":  {"", true, codes.InternalError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newTestEnv(t)
+			wantCode(t, Run(e.deps, Request{}), codes.Installed)
+			e.svc = fake.NewInstalledService(true)
+			e.deps.Service = stoppingService{e.svc, func() {
+				if tc.corrupt {
+					must(t, e.priv.WriteFileAtomic(root+"/antirollback.json", []byte("{"), 0o600))
+					return
+				}
+				store := e.store()
+				must(t, store.RaiseHighestRelease(tc.highest, func(string, string) (bool, error) { return true, nil }))
+			}}
+			e.deps.Version = "2.0.0"
+			res := Run(e.deps, Request{})
+			wantCode(t, res, tc.want)
+			if tc.want == codes.Installed {
+				if a, err := e.store().AntiRollback(); err != nil || a.HighestRelease != tc.highest {
+					t.Errorf("record %+v, %v", a, err)
+				}
+				return
+			}
+			wantCalls(t, e.svc, "Status", "Status", "Stop", "Start")
+			if !strings.Contains(res.Detail, "started again") {
+				t.Errorf("detail %q", res.Detail)
+			}
+			if target, _ := e.priv.Readlink(root + "/current"); target != "versions/1.2.3" {
+				t.Errorf("current -> %q", target)
+			}
+			if got := e.versions(); !slices.Equal(got, []string{"1.2.3"}) {
+				t.Errorf("versions %q", got)
+			}
+		})
+	}
+}
+
 func TestTrimVersions(t *testing.T) {
 	e := newTestEnv(t)
 	for _, v := range []string{"0.8.0", "0.9.0", "1.0.0"} {

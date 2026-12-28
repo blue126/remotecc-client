@@ -92,6 +92,18 @@ func (c *Clock) Advance(d time.Duration) {
 	}
 }
 
+// Sleep moves the clock by d, forward or back, while the timers stand still,
+// as when the computer sleeps or the clock is set: each pending timer still
+// has as long to go as before.
+func (c *Clock) Sleep(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+	for _, t := range c.timers {
+		t.when = t.when.Add(d)
+	}
+}
+
 // Timer is the timer type returned by Clock.NewTimer.
 type Timer struct {
 	clock *Clock

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/blue126/remotecc-client/internal/core/bundle"
 	"github.com/blue126/remotecc-client/internal/core/paths"
@@ -152,6 +153,37 @@ func (s *Store) raised(deviceID string, at time.Time) ([]byte, error) {
 	d.fields["issued_at"] = times.encode()
 	data := d.fields.encode()
 	return data, checkSize(data)
+}
+
+// RaiseHighestRelease records version as the highest verified release in
+// antirollback.json when it is above the recorded one, or none is recorded.
+// Otherwise nothing is written. above compares two versions, which this
+// package cannot; its error is returned as it is.
+func (s *Store) RaiseHighestRelease(version string, above func(version, recorded string) (bool, error)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.loadAntiRollback()
+	if err != nil {
+		return err
+	}
+	record, err := changeable(d, decodeAntiRollback)
+	if err != nil {
+		return err
+	}
+	if version == "" || !utf8.ValidString(version) {
+		return ErrInvalid
+	}
+	if record.HighestRelease != "" {
+		if higher, err := above(version, record.HighestRelease); err != nil || !higher {
+			return err
+		}
+	}
+	d.fields["highest_release"] = quote(version)
+	data := d.fields.encode()
+	if err := checkSize(data); err != nil {
+		return err
+	}
+	return s.write(s.files.AntiRollback, data)
 }
 
 // Prepared is a checked install that has not written anything yet.

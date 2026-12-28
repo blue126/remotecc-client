@@ -198,6 +198,55 @@ func TestSizeOfChanges(t *testing.T) {
 	}
 }
 
+func TestRaiseHighestRelease(t *testing.T) {
+	type call struct{ version, recorded string }
+	var calls []call
+	above := func(answer bool, err error) func(string, string) (bool, error) {
+		return func(version, recorded string) (bool, error) {
+			calls = append(calls, call{version, recorded})
+			return answer, err
+		}
+	}
+	never := func(string, string) (bool, error) {
+		t.Error("compared")
+		return true, nil
+	}
+
+	e := installed(t)
+	e.refused(nil, func() error { return e.s.RaiseHighestRelease("1.2.3", above(false, nil)) })
+	marker := errors.New("marker")
+	e.refused(marker, func() error { return e.s.RaiseHighestRelease("1.2.4", above(true, marker)) })
+	for _, bad := range []string{"", "\xff"} {
+		e.refused(ErrInvalid, func() error { return e.s.RaiseHighestRelease(bad, never) })
+	}
+
+	// Only the one field changes.
+	record := replace(t, baseRecord, `"issued_at":`, `"later":{"x":[1.0]},"issued_at":`)
+	e.put(e.files.AntiRollback, record)
+	if w := e.written(func() {
+		if err := e.s.RaiseHighestRelease("1.10.0", above(true, nil)); err != nil {
+			t.Error(err)
+		}
+	}); !slices.Equal(w, []string{e.files.AntiRollback.Path}) {
+		t.Errorf("wrote %v", w)
+	}
+	if got, want := e.raw(e.files.AntiRollback), replace(t, record, `"1.2.3"`, `"1.10.0"`); !sameJSON(t, got, want) {
+		t.Errorf("%s\nwant %s", got, want)
+	}
+	if want := []call{{"1.2.3", "1.2.3"}, {"1.2.4", "1.2.3"}, {"1.10.0", "1.2.3"}}; !slices.Equal(calls, want) {
+		t.Errorf("compared %v, want %v", calls, want)
+	}
+
+	// Without a recorded release there is nothing to compare with.
+	e.put(e.files.AntiRollback, withField(t, baseRecord, "highest_release", `""`))
+	if err := e.s.RaiseHighestRelease("0.1.0", never); err != nil {
+		t.Error(err)
+	}
+	if a, err := e.s.AntiRollback(); err != nil || a.HighestRelease != "0.1.0" || len(a.IssuedAt) != 2 || len(a.RejectedReleases) != 2 {
+		t.Errorf("%+v, %v", a, err)
+	}
+}
+
 func TestRaiseIssuedAt(t *testing.T) {
 	const first = "0001-01-01T00:00:00Z"
 	e := newEnv(t)

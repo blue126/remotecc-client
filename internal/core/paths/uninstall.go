@@ -68,7 +68,7 @@ func uninstallEntries(goos string, roots Roots) ([]UninstallEntry, error) {
 		{Path: prog(versionsDirName), Kind: KindDir, Contents: []UninstallContent{
 			{Kind: KindDir, Contents: []UninstallContent{{Name: "remotecc", Kind: KindFile}}},
 		}},
-		{Path: prog("staged"), Kind: KindDir, Contents: anyFile},
+		{Path: prog(stagedDirName), Kind: KindDir, Contents: anyFile},
 		{Path: path.Dir(logs.Path), Kind: KindDir, Contents: anyFile},
 	}
 	if endpoint := controlEndpoint(goos); endpoint != "" {

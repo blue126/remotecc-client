@@ -2,8 +2,6 @@ package update
 
 import (
 	"bytes"
-	"crypto/ed25519"
-	"encoding/base64"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,11 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/crypto/blake2b"
-
 	"github.com/blue126/remotecc-client/internal/core/codes"
 	"github.com/blue126/remotecc-client/internal/core/trust"
 	"github.com/blue126/remotecc-client/internal/port/fake"
+	"github.com/blue126/remotecc-client/test/e2e/fakerelease"
 )
 
 const contracts = "../../../docs/contracts"
@@ -30,21 +27,14 @@ func readFile(t *testing.T, name string) []byte {
 	return data
 }
 
-// signer signs in tests, in minisign's format, with a key from a fixed seed.
-type signer struct {
-	id   [8]byte
-	priv ed25519.PrivateKey
-}
+// signer is a fakerelease.Signer with the key sets that trust it.
+type signer struct{ fakerelease.Signer }
 
-func newSigner(id, seed byte) signer {
-	return signer{[8]byte{id, 2, 3, 4, 5, 6, 7, 8}, ed25519.NewKeyFromSeed(bytes.Repeat([]byte{seed}, ed25519.SeedSize))}
-}
-
-func b64(parts ...[]byte) string { return base64.StdEncoding.EncodeToString(bytes.Join(parts, nil)) }
+func newSigner(id, seed byte) signer { return signer{fakerelease.NewSigner(id, seed)} }
 
 func (s signer) public(t *testing.T) trust.PublicKey {
 	t.Helper()
-	k, err := trust.ParsePublicKey([]byte("untrusted comment: x\n" + b64([]byte("Ed"), s.id[:], s.priv.Public().(ed25519.PublicKey)) + "\n"))
+	k, err := trust.ParsePublicKey(s.Public())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,12 +50,7 @@ func (s signer) keys(t *testing.T) trust.ReleaseKeys {
 	return set
 }
 
-func (s signer) sign(message []byte) []byte {
-	sum := blake2b.Sum512(message)
-	sig := ed25519.Sign(s.priv, sum[:])
-	global := ed25519.Sign(s.priv, append(bytes.Clone(sig), 'c'))
-	return []byte("untrusted comment: y\n" + b64([]byte("ED"), s.id[:], sig) + "\ntrusted comment: c\n" + b64(global) + "\n")
-}
+func (s signer) sign(message []byte) []byte { return s.Sign(message) }
 
 const (
 	hashA = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"

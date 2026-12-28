@@ -371,21 +371,24 @@ func (p *plan) checkRecord(deps Deps) *Result {
 		return p.fail(codes.BundleSuperseded, fmt.Sprintf("the bundle of %s was issued at %s, before the one already seen, issued at %s",
 			p.bundle.DeviceID, p.bundle.IssuedAt.UTC().Format("2006-01-02T15:04:05Z"), at.UTC().Format("2006-01-02T15:04:05Z")))
 	}
-	return p.checkVersion(deps.Version, record.HighestRelease)
+	if code, d := versionProblem(deps.Version, record.HighestRelease); code != "" {
+		return p.fail(code, d)
+	}
+	return nil
 }
 
-// checkVersion is step 7.
-func (p *plan) checkVersion(version, highest string) *Result {
+// versionProblem is step 7. The code is empty when version may be installed.
+func versionProblem(version, highest string) (codes.Code, string) {
 	down, err := update.IsDowngrade(version, highest)
 	switch {
 	case errors.Is(err, update.ErrVersion):
-		return p.fail(codes.InternalError, fmt.Sprintf("cannot compare the version %q with the highest verified release %q", version, highest))
+		return codes.InternalError, fmt.Sprintf("cannot compare the version %q with the highest verified release %q", version, highest)
 	case err != nil:
-		return p.fail(codes.InternalError, err.Error())
+		return codes.InternalError, err.Error()
 	case down:
-		return p.fail(codes.InstallDowngradeRejected, fmt.Sprintf("this is version %s; this machine has already verified %s", version, highest))
+		return codes.InstallDowngradeRejected, fmt.Sprintf("this is version %s; this machine has already verified %s", version, highest)
 	}
-	return nil
+	return "", ""
 }
 
 // recordError is the result for antirollback.json that cannot be used. It
