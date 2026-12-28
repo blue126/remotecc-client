@@ -323,21 +323,42 @@ func sshCommand(stateDir, vmHostname, command string) port.Cmd {
 	}
 }
 
-// ErrDesktopNotStarted is returned by StartDesktop when ssh ran to its end
-// and failed, or the workspace could not start the desktop.
-var ErrDesktopNotStarted = errors.New("verify: the desktop of the workspace did not start")
+// Start is the outcome of StartDesktop.
+type Start int
 
-// StartDesktop starts the desktop of the workspace unless it runs, and returns
-// nil once it is ready. The desktop does not start with the workspace. The
-// error never holds what the workspace printed. The caller bounds ctx, with
-// StartDesktopTimeout.
-func StartDesktop(ctx context.Context, procs port.ProcRunner, stateDir, vmHostname string) error {
+// Outcomes of StartDesktop. The zero value is not a desktop that runs.
+const (
+	// DesktopNotStarted: the workspace could not start the desktop, or did
+	// not answer in time.
+	DesktopNotStarted Start = iota
+	// DesktopNoSSH: ssh did not run, or did not reach the workspace.
+	DesktopNoSSH
+	// DesktopHostKey: ssh refused the host key of the workspace.
+	DesktopHostKey
+	// DesktopRuns: the desktop is ready.
+	DesktopRuns
+)
+
+// sshFailed is the exit code of ssh when it fails itself; else it exits with
+// that of the command.
+const sshFailed = 255
+
+// StartDesktop starts the desktop of the workspace unless it runs, and waits
+// until it is ready. The desktop does not start with the workspace. The caller
+// bounds ctx, with StartDesktopTimeout.
+func StartDesktop(ctx context.Context, procs port.ProcRunner, stateDir, vmHostname string) Start {
 	res, err := procs.Run(ctx, sshCommand(stateDir, vmHostname, desktopCommand))
 	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return DesktopNotStarted // ssh gives up on a connection long before
 	case err != nil:
-		return err
-	case res.ExitCode != 0:
-		return ErrDesktopNotStarted
+		return DesktopNoSSH
+	case res.ExitCode == 0:
+		return DesktopRuns
+	case res.ExitCode != sshFailed:
+		return DesktopNotStarted
+	case strings.Contains(string(res.Stderr), hostKeyFailed):
+		return DesktopHostKey
 	}
-	return nil
+	return DesktopNoSSH
 }

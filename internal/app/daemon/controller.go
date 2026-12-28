@@ -144,7 +144,8 @@ type instance struct {
 	// rehandshake: the computer woke or changed the network, or the address
 	// of the Hub changed with that, and no handshake was started since.
 	rehandshake bool
-	// endLookup ends the lookup of the refresh that runs; nil without one.
+	// endLookup ends the lookup of the refresh or switch that runs; nil
+	// without one.
 	endLookup context.CancelFunc
 	// Of the check whether another interface occupies the addresses: it
 	// runs, it has to run again, and the timer for another try.
@@ -315,6 +316,7 @@ func (c *controller) retire(reason string) {
 	c.log.change(msgTunnelDown, reason)
 	close(c.inst.retired)
 	c.inst.recheck.stop()
+	c.inst.stopLookup() // the cleanup waits for the operation that runs it
 	c.leave(c.inst)
 	c.debris = append(c.debris, &leftover{link: c.inst.link, fresh: true})
 	c.inst = nil

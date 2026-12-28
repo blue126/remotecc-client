@@ -462,6 +462,50 @@ func TestInstalledVerifyFailed(t *testing.T) {
 	wantFields(t, res, map[string]any{"verify": codes.InternalError})
 }
 
+// Another interface takes the address after the check of install: the result
+// names the conflict that the daemon reports. One that goes away in time does
+// not count.
+func TestConflictWhileWaiting(t *testing.T) {
+	for name, tc := range map[string]struct {
+		first bool // the first install, not another
+		until int  // the query that finds the tunnel up, 0 for none
+		want  codes.Code
+	}{
+		"stays":                    {false, 0, codes.InstalledVerifyFailed},
+		"goes away":                {false, 5, codes.Installed},
+		"stays, first install":     {true, 0, codes.InstallRolledBack},
+		"goes away, first install": {true, 5, codes.Installed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newTestEnv(t)
+			if !tc.first {
+				e.reinstall()
+			}
+			begin := e.daemon.count()
+			e.daemon.problem = codes.RouteConflict
+			e.daemon.tunnel = func(n int) control.TunnelState {
+				if tc.until > 0 && n >= begin+tc.until {
+					return control.TunnelStateUp
+				}
+				return control.TunnelStateConnecting
+			}
+			stop := e.advanceWhileWaiting()
+			res := Run(e.deps, Request{})
+			stop()
+			wantCode(t, res, tc.want)
+			if tc.until > 0 {
+				return
+			}
+			if got := res.Fields["verify"]; !tc.first && got != codes.RouteConflict {
+				t.Errorf("verify %v", got)
+			}
+			if !strings.Contains(res.Detail, "ROUTE_CONFLICT") {
+				t.Errorf("detail %q", res.Detail)
+			}
+		})
+	}
+}
+
 // R13: the install directory is checked again at the end.
 func TestInstallPathCheckedAtEnd(t *testing.T) {
 	e := newTestEnv(t)

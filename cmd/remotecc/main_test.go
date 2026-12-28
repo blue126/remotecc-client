@@ -367,8 +367,12 @@ func TestNewDepsWiresTheScreen(t *testing.T) {
 	// Fakes, as other systems have no adapters yet.
 	deps.Control, deps.Clock = &fake.ControlDialer{}, fake.NewClock(time.Now())
 	deps.Fetcher, deps.Procs, deps.Browser = &fake.Fetcher{}, &fake.ProcRunner{}, &fake.Browser{}
+	deps.Version = "9.9.9"
 	s := screenDeps(deps)
 	if s.Control != deps.Control || s.Clock != deps.Clock || s.Fetcher != deps.Fetcher || s.Procs != deps.Procs || s.Browser != deps.Browser {
 		t.Errorf("the screen lacks a port: %+v", s)
+	}
+	if s.Version != "9.9.9" || s.Location != time.Local {
+		t.Errorf("version %q, location %v", s.Version, s.Location)
 	}
 }

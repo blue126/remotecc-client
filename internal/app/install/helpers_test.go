@@ -234,6 +234,8 @@ type daemonStub struct {
 	queries int
 	tunnel  func(n int) control.TunnelState
 	device  string // the device_id it reports, deviceID when empty
+	// problem is what it names as the reason that there is no tunnel.
+	problem codes.Code
 	// handshake gives the last handshake it reports for the n-th query:
 	// nil means none. Unset, it is the clock's now (a fresh handshake).
 	handshake func(n int) *time.Time
@@ -280,7 +282,11 @@ func (d *daemonStub) handle(conn net.Conn) {
 	if dev == "" {
 		dev = deviceID
 	}
-	data, _ := json.Marshal(control.StatusData{Version: "1.2.3", Tunnel: st, DeviceID: &dev, EmployeeStateDir: stateDir, LastHandshake: last})
+	status := control.StatusData{Version: "1.2.3", Tunnel: st, DeviceID: &dev, EmployeeStateDir: stateDir, LastHandshake: last}
+	if st != control.TunnelStateUp && d.problem != "" {
+		status.Problem = &d.problem
+	}
+	data, _ := json.Marshal(status)
 	resp, _ := json.Marshal(control.Response{ID: &req.ID, Code: codes.OK, Data: data})
 	_, _ = conn.Write(append(resp, '\n'))
 }
