@@ -80,6 +80,46 @@ The same version is not a downgrade. Nothing is downloaded for it, nor for a ver
 
 The bytes that were verified in step 1 are the bytes that are parsed in step 2.
 
+## Trial run
+
+Before a version replaces the running one, the daemon has it connect once. The two are different versions, so every later version must keep to this section, on both sides.
+
+**What the daemon does.** It checks the downloaded files again as in the table above, takes its own tunnel down, and starts the new program from `staged/` as root, with the single argument `__trial` and an empty environment. After 120 seconds it kills the program. Once the program has ended, it connects again as the employee has chosen.
+
+**What the new version does.** With `__trial` as its first argument, the program:
+
+- uses the state files of the running version, and connects by the same code as its daemon. It only reads the install directory, takes no instance lock, opens no control endpoint and writes no log;
+- waits at most 90 seconds for a handshake, and goes on after failed attempts;
+- takes its tunnel down before it reports;
+- looks every second whether its parent has become process 1. If so, the daemon is gone: it takes the tunnel down and exits.
+
+**The report** is one line of JSON on the standard output, which holds nothing else:
+
+<!-- sample:trial -->
+```json
+{"trial":1,"version":"1.3.0","code":"OK"}
+```
+
+| Field | Type | Rule |
+| --- | --- | --- |
+| `trial` | integer | Version of this format, fixed at 1 |
+| `version` | string | Version of the program that reports |
+| `code` | string | A [result code](result-codes.md): `OK` after a handshake, once the tunnel is down again; otherwise why not, such as `NO_RECENT_HANDSHAKE`, `TUNNEL_DOWN`, `ROUTE_CONFLICT` or `INSTALL_PATH_UNSAFE` |
+
+Unknown fields are ignored. The exit code is that of the result code, 0 for `OK` alone. A new version may report only codes that the older one knows; any other counts as no report.
+
+**The verdict.** The trial run passed when the report says `OK`, its `version` is that of the manifest, and the exit code is 0. The result is then `OK`, and the update still waits to be installed. Otherwise:
+
+| What happened | Result code | The update |
+| --- | --- | --- |
+| The trial run failed (a crash, no valid report, another version, no handshake, 120 seconds are over), and then the running version completes a handshake within 120 seconds; none of the rows below applies | `UPDATE_TRIAL_FAILED` | Removed, and rejected on this computer for good |
+| It failed, and the running version does not complete a handshake either | `NO_RECENT_HANDSHAKE`, `TUNNEL_DOWN` or `ROUTE_CONFLICT` | Kept |
+| The employee is disconnected when it has failed, or disconnects before the verdict | `TUNNEL_DOWN` | Kept |
+| It failed, and from the start of the trial run until 6 seconds after the handshake of the running version the network changed, the computer woke, or the employee selected a route, even the same one | `NO_RECENT_HANDSHAKE` | Kept |
+| The new version reports `ROUTE_CONFLICT` or `INSTALL_PATH_UNSAFE` | The code that it reports | Kept |
+| The program could not be started, or the running version could not take its tunnel down | `INTERNAL_ERROR` | Kept |
+| The version could not be recorded as rejected | `INTERNAL_ERROR` | Removed; it may be downloaded again |
+
 ## Publishing
 
 In two stages, so that the signing key is never where the build runs:

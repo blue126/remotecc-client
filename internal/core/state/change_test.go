@@ -247,6 +247,37 @@ func TestRaiseHighestRelease(t *testing.T) {
 	}
 }
 
+func TestRejectRelease(t *testing.T) {
+	e := installed(t)
+	e.refused(nil, func() error { return e.s.RejectRelease("1.2.4") }) // there already
+	for _, bad := range []string{"", "\xff"} {
+		e.refused(ErrInvalid, func() error { return e.s.RejectRelease(bad) })
+	}
+
+	// Only the one field changes.
+	record := replace(t, baseRecord, `"issued_at":`, `"later":{"x":[1.0]},"issued_at":`)
+	e.put(e.files.AntiRollback, record)
+	if w := e.written(func() {
+		if err := e.s.RejectRelease("1.3.0"); err != nil {
+			t.Error(err)
+		}
+	}); !slices.Equal(w, []string{e.files.AntiRollback.Path}) {
+		t.Errorf("wrote %v", w)
+	}
+	if got, want := e.raw(e.files.AntiRollback), replace(t, record, `"1.3.0-rc.1"`, `"1.3.0-rc.1","1.3.0"`); !sameJSON(t, got, want) {
+		t.Errorf("%s\nwant %s", got, want)
+	}
+
+	// The first one.
+	e.put(e.files.AntiRollback, withField(t, baseRecord, "rejected_releases", `[]`))
+	if err := e.s.RejectRelease("1.3.0"); err != nil {
+		t.Error(err)
+	}
+	if a, err := e.s.AntiRollback(); err != nil || !slices.Equal(a.RejectedReleases, []string{"1.3.0"}) {
+		t.Errorf("%+v, %v", a, err)
+	}
+}
+
 func TestRaiseIssuedAt(t *testing.T) {
 	const first = "0001-01-01T00:00:00Z"
 	e := newEnv(t)

@@ -219,8 +219,9 @@ const (
 	// UpdateFetchFailed means the update could not be downloaded from the
 	// release source, or its manifest or signature exceeds the size limit.
 	UpdateFetchFailed Code = "UPDATE_FETCH_FAILED"
-	// UpdateTrialFailed means the new version failed its trial run and was
-	// not switched to. [ASSUMPTION]
+	// UpdateTrialFailed means the new version failed its trial run while the
+	// running one could connect. It was not switched to, and is not tried
+	// again.
 	UpdateTrialFailed Code = "UPDATE_TRIAL_FAILED"
 	// UpdateRolledBack means the new version failed its self-check after
 	// the switch and the previous version was restored. [ASSUMPTION]

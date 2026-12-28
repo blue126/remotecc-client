@@ -186,6 +186,37 @@ func (s *Store) RaiseHighestRelease(version string, above func(version, recorded
 	return s.write(s.files.AntiRollback, data)
 }
 
+// RejectRelease adds version to the rejected releases in antirollback.json.
+// One that is there already is not written again.
+func (s *Store) RejectRelease(version string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.loadAntiRollback()
+	if err != nil {
+		return err
+	}
+	record, err := changeable(d, decodeAntiRollback)
+	if err != nil {
+		return err
+	}
+	if version == "" || !utf8.ValidString(version) {
+		return ErrInvalid
+	}
+	if slices.Contains(record.RejectedReleases, version) {
+		return nil
+	}
+	list, err := marshal(append(record.RejectedReleases, version))
+	if err != nil {
+		return ErrInvalid
+	}
+	d.fields["rejected_releases"] = list
+	data := d.fields.encode()
+	if err := checkSize(data); err != nil {
+		return err
+	}
+	return s.write(s.files.AntiRollback, data)
+}
+
 // Prepared is a checked install that has not written anything yet.
 type Prepared struct {
 	store    *Store

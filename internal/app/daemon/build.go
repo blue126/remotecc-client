@@ -271,11 +271,9 @@ func (c *controller) address(ctx context.Context, host string, gateway, local ne
 	return netip.Addr{}, fault{code: codes.TunnelDown, reason: reasonNoAddress}
 }
 
-// resolve resolves host, until ctx is done or limit is over. A result that
-// comes later does not count.
-func (c *controller) resolve(ctx context.Context, host string, limit time.Duration) ([]netip.Addr, fault) {
+// within returns a context that ends with ctx, or once limit has passed.
+func (c *controller) within(ctx context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
 	limited, cancel := context.WithCancel(ctx)
-	defer cancel()
 	timer := c.deps.Clock.NewTimer(limit)
 	c.tasks.Go(func() {
 		select {
@@ -285,6 +283,14 @@ func (c *controller) resolve(ctx context.Context, host string, limit time.Durati
 			timer.Stop()
 		}
 	})
+	return limited, cancel
+}
+
+// resolve resolves host, until ctx is done or limit is over. A result that
+// comes later does not count.
+func (c *controller) resolve(ctx context.Context, host string, limit time.Duration) ([]netip.Addr, fault) {
+	limited, cancel := c.within(ctx, limit)
+	defer cancel()
 	list, err := c.deps.Resolver.LookupIP(limited, host)
 	switch {
 	case ctx.Err() != nil:

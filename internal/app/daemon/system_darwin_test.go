@@ -28,6 +28,7 @@ func TestSystemPorts(t *testing.T) {
 		"Resolver":  reflect.TypeOf(d.Resolver) == reflect.TypeFor[*darwin.Resolver](),
 		"NetEvents": reflect.TypeOf(d.NetEvents) == reflect.TypeFor[*darwin.NetEvents](),
 		"OpenTUN":   d.OpenTUN != nil,
+		"Procs":     reflect.TypeOf(d.Procs) == reflect.TypeFor[*darwin.ProcRunner](),
 		"Fetcher":   reflect.TypeOf(d.Fetcher) == reflect.TypeFor[*darwin.Fetcher](),
 		"UpdateKeys": reflect.DeepEqual(d.UpdateKeys, trust.EmbeddedReleaseKeys()) &&
 			!reflect.DeepEqual(d.UpdateKeys, trust.ReleaseKeys{}),
@@ -37,6 +38,16 @@ func TestSystemPorts(t *testing.T) {
 		if !ok {
 			t.Errorf("%s: %#v", name, reflect.ValueOf(d).FieldByName(name).Interface())
 		}
+	}
+}
+
+func TestSystemHost(t *testing.T) {
+	h := systemHost()
+	if got := h.parent(); got != os.Getppid() {
+		t.Errorf("parent %d, want %d", got, os.Getppid())
+	}
+	if reflect.ValueOf(h.trial).Pointer() != reflect.ValueOf(Trial).Pointer() {
+		t.Error("trial is not Trial")
 	}
 }
 

@@ -120,6 +120,7 @@ var levels = map[string]string{
 	"route_fallback": "WARN", "route_joined": "INFO", "route_join_failed": "WARN", "route_endpoint_failed": "WARN",
 	"auto_check_changed": "INFO", "auto_check_change_failed": "WARN",
 	"update_checked": "INFO", "update_staged": "INFO", "update_check_failed": "WARN", "update_discarded": "WARN",
+	"update_trial_started": "INFO", "update_trial_passed": "INFO", "update_trial_failed": "WARN", "update_apply_failed": "WARN",
 }
 
 // check checks what holds for every line.

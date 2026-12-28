@@ -7,10 +7,12 @@
 // entry into the workspace (mosh, or ssh without it, in the foreground) exist
 // so far.
 //
-// One more role is internal: the child of UserFS (userfschild.Role), which
-// root starts as the employee. It is handled before the CLI, so it is not a
-// command of it. Every other role first hands over to the installed program
-// when this one is an older copy of it (cli.HandOver).
+// Two more roles are internal: the child of UserFS (userfschild.Role), which
+// root starts as the employee, and the trial run of an update
+// (daemon.TrialRole), which the daemon of the version before starts. They are
+// handled before the CLI, so they are not commands of it. Every other role
+// first hands over to the installed program when this one is an older copy of
+// it (cli.HandOver).
 package main
 
 import (
@@ -37,6 +39,9 @@ func main() {
 func dispatch(args []string, stdin io.Reader, stdout, stderr io.Writer, makeDeps func(io.Reader) cli.Deps) int {
 	if len(args) > 0 && args[0] == userfschild.Role {
 		return userfschild.Main(args[1:], stdin, stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == daemon.TrialRole {
+		return daemon.TrialSystem(buildinfo.Version, stdout)
 	}
 	deps := makeDeps(stdin)
 	cli.HandOver(args, deps) // returns only when this program is to go on

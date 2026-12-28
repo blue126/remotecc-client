@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/netip"
+	"slices"
 
 	"github.com/blue126/remotecc-client/internal/core/bundle"
 	"github.com/blue126/remotecc-client/internal/core/codes"
@@ -307,6 +308,7 @@ func (c *controller) noticed(e port.NetEvent) {
 // moved handles a wake or a change of the network, as why says: a handshake
 // starts now, and the host of the route is looked up.
 func (c *controller) moved(why string) {
+	c.upsets++
 	inst := c.inst
 	if inst == nil {
 		return
@@ -362,8 +364,10 @@ func (c *controller) checkRoutes() {
 func (c *controller) giveWay() {
 	c.retire(reasonConflict)
 	c.problem = codes.RouteConflict
-	for len(c.waiters) > 0 {
-		c.commit(c.waiters[0], codes.RouteConflict)
+	for _, w := range slices.Clone(c.waiters) {
+		if !w.patient {
+			c.commit(w, codes.RouteConflict)
+		}
 	}
 	c.retryLater()
 }

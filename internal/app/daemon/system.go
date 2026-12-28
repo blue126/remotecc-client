@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"time"
 
@@ -24,6 +25,10 @@ type host struct {
 	openLog func(f paths.File) (logStore, error)
 	// run is Run.
 	run func(ctx context.Context, deps Deps) error
+	// parent returns the process ID of the parent, and trial is Trial. Only
+	// the trial run of an update uses them.
+	parent func() int
+	trial  func(ctx context.Context, deps Deps, parent func() int, out io.Writer) int
 }
 
 // runOn is System over h. Nothing in it depends on the environment: the
@@ -62,6 +67,25 @@ func runOn(ctx context.Context, version string, h host) error {
 	defer w.Close()
 	deps.Log, deps.Logs = slog.New(slog.NewJSONHandler(w, nil)), w
 	return h.run(ctx, deps)
+}
+
+// trialOn is TrialSystem over h. It opens no log, and touches no file unless
+// it runs as root.
+func trialOn(version string, out io.Writer, h host) int {
+	if h.euid() != 0 {
+		return report(out, version, codes.NeedsAdmin)
+	}
+	roots, ok := paths.DefaultRoots()
+	if !ok {
+		return report(out, version, codes.UnsupportedEnvironment)
+	}
+	lock, err := paths.LockFile(roots)
+	if err != nil {
+		return report(out, version, codes.InternalError)
+	}
+	deps := h.ports(roots, lock) // nobody takes the lock
+	deps.Version, deps.Roots = version, roots
+	return h.trial(context.Background(), deps, h.parent, out)
 }
 
 // unsupported is what System returns where the daemon has no adapters.

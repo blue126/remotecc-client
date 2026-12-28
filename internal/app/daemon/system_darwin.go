@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -18,7 +19,19 @@ import (
 // returns: NEEDS_ADMIN when the effective user is not root, before any file
 // is touched, and otherwise those of Run.
 func System(ctx context.Context, version string) error {
-	return runOn(ctx, version, host{euid: os.Geteuid, ports: systemPorts, openLog: openLogFile, run: Run})
+	return runOn(ctx, version, systemHost())
+}
+
+// TrialSystem is the role TrialRole: it runs Trial with the adapters of macOS
+// and returns the exit code. Without root it reports NEEDS_ADMIN, before any
+// file is touched.
+func TrialSystem(version string, out io.Writer) int { return trialOn(version, out, systemHost()) }
+
+func systemHost() host {
+	return host{
+		euid: os.Geteuid, ports: systemPorts, openLog: openLogFile, run: Run,
+		parent: os.Getppid, trial: Trial,
+	}
 }
 
 // systemPorts returns the adapters of macOS. Making them touches no file.
@@ -38,6 +51,7 @@ func systemPorts(_ paths.Roots, lock paths.File) Deps {
 		Fetcher:   darwin.NewFetcher(),
 
 		UpdateKeys: trust.EmbeddedReleaseKeys(),
+		Procs:      run,
 	}
 }
 

@@ -245,6 +245,30 @@ func TestReinstall(t *testing.T) {
 	}
 }
 
+// install changes nothing while the daemon runs, which ends the trial run of
+// an update before it stops, and needs no way of its own to end one (AD-5).
+func TestReinstallWritesAfterTheDaemonHasStopped(t *testing.T) {
+	e := newTestEnv(t)
+	e.deps.Version = "1.0.0"
+	wantCode(t, Run(e.deps, Request{}), codes.Installed)
+
+	// A daemon that does not stop: nothing is written but the data root,
+	// which is there already, and the log.
+	e.svc = fake.NewInstalledService(true)
+	e.svc.Errs = map[string]error{"Stop": errors.New("injected")}
+	e.deps.Service, e.deps.Version = e.svc, "1.1.0"
+	before := len(e.priv.Writes())
+	wantCode(t, Run(e.deps, Request{}), codes.InternalError)
+	for _, w := range e.priv.Writes()[before:] {
+		if w.Path != root && w.Path != installLogPath && !(w.Op == "MkdirAll" && strings.HasPrefix(installLogPath, w.Path+"/")) {
+			t.Errorf("%s of %s", w.Op, w.Path)
+		}
+	}
+	if got := e.versions(); !slices.Equal(got, []string{"1.0.0"}) {
+		t.Errorf("versions %q", got)
+	}
+}
+
 // A reinstall keeps the choices of the employee from state.json: auto_check,
 // and the route while the bundle has it; otherwise, or without a valid
 // state.json, auto_check is on and the route the first of the bundle.

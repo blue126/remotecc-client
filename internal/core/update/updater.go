@@ -44,11 +44,16 @@ const (
 	whereStaged  = "staged/"
 	whereRecord  = "record of versions"
 	whereUpdater = "updater"
+	whereTrial   = "trial run"
 )
 
 // ErrNotNeeded is the cause of an Error of Load for an update that is good
 // but not to be installed: it is the running version, or was rejected.
 var ErrNotNeeded = errors.New("update: not needed")
+
+// ErrTrialFailed is what the trial of Apply returns for a version that must
+// not be tried again: it does not work, although this one does.
+var ErrTrialFailed = errors.New("update: the trial run failed")
 
 // Config is what an Updater works with. All of it is required.
 type Config struct {
@@ -66,15 +71,16 @@ type Config struct {
 }
 
 // Updater looks for updates, downloads them and keeps the one that waits to
-// be installed in staged/, which nothing else changes meanwhile. It installs
-// nothing. Its methods may be called concurrently.
+// be installed in staged/, which nothing else changes meanwhile. It has that
+// one tried, but does not switch to it. Its methods may be called
+// concurrently.
 type Updater struct {
 	cfg   Config
 	files paths.StagedSet
 
 	mu sync.Mutex
-	// busy: Load has not returned, or a check is running. Whoever set it is
-	// the only one to change staged/ and pending.
+	// busy: Load has not returned, or a Check or Apply is running. Whoever
+	// set it is the only one to change staged/ and pending.
 	busy    bool
 	pending *pending // nil without an update that waits
 }
@@ -87,7 +93,7 @@ type pending struct {
 }
 
 // NewUpdater returns an Updater, or paths.ErrRoots. It touches nothing. Load
-// has to be called once; until it has returned, Check is refused.
+// has to be called once; until it has returned, Check and Apply are refused.
 func NewUpdater(cfg Config) (*Updater, error) {
 	files, err := paths.Staged(cfg.Roots)
 	if err != nil {
@@ -114,6 +120,17 @@ func (u *Updater) setPending(p *pending) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.pending = p
+}
+
+// begin makes u busy, or returns UPDATE_BUSY if it is.
+func (u *Updater) begin() *Error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.busy {
+		return &Error{Code: codes.UpdateBusy, Where: whereUpdater, Reason: "busy"}
+	}
+	u.busy = true
+	return nil
 }
 
 // idle ends what was busy.
@@ -206,23 +223,77 @@ func (u *Updater) readStaged(f paths.File, limit int64) ([]byte, *Error) {
 // not: see Pending. Otherwise it returns an *Error with the first thing that
 // was wrong, of these steps in this order: the signature of the manifest, its
 // content, its expiry, the record of the highest version, a downgrade, the
-// download, its size and digest, and staged/. While Load or another check is
-// running, it does nothing and returns UPDATE_BUSY.
+// download, its size and digest, and staged/. While Load, Apply or another
+// check is running, it does nothing and returns UPDATE_BUSY.
 //
 // When ctx is done, a download ends at once, and Check returns soon after.
 func (u *Updater) Check(ctx context.Context) error {
-	u.mu.Lock()
-	if u.busy {
-		u.mu.Unlock()
-		return &Error{Code: codes.UpdateBusy, Where: whereUpdater, Reason: "busy"}
+	if err := u.begin(); err != nil {
+		return err
 	}
-	u.busy = true
-	u.mu.Unlock()
 	defer u.idle()
 	if err := u.check(ctx); err != nil {
 		return err
 	}
 	return nil // not a nil *Error
+}
+
+// Apply checks the pending update again, by the same rules as a download, and
+// then has trial run the program at that path, which is of that version. nil
+// means that the trial passed; the update stays pending.
+//
+// While nothing is pending, or Load, Check or another Apply is running, it
+// does nothing and returns UPDATE_BUSY. An update that does not pass the
+// checks is removed. So is one whose trial returns ErrTrialFailed, which is
+// also rejected for good: that is UPDATE_TRIAL_FAILED, or INTERNAL_ERROR when
+// it could not be recorded. After any other error of trial, which it returns,
+// the update stays pending.
+//
+// Once ctx is done, Apply begins no write any more.
+func (u *Updater) Apply(ctx context.Context, trial func(ctx context.Context, program, version string) error) error {
+	if err := u.begin(); err != nil {
+		return err
+	}
+	defer u.idle()
+	if err := u.apply(ctx, trial); err != nil {
+		return err
+	}
+	return nil // not a nil *Error
+}
+
+func (u *Updater) apply(ctx context.Context, trial func(ctx context.Context, program, version string) error) *Error {
+	if u.staged() == nil {
+		return &Error{Code: codes.UpdateBusy, Where: whereStaged, Reason: "nothing waits to be installed"}
+	}
+	p, bad := u.verifyStaged()
+	if ctx.Err() != nil {
+		return internal(whereUpdater, "stopped", ctx.Err())
+	}
+	if bad != nil {
+		if err := u.clear(); err != nil {
+			bad.Err = errors.Join(bad.Err, err.Err)
+		}
+		return bad
+	}
+	u.setPending(p)
+	version := p.release.Version
+	err := trial(ctx, u.files.Program.Path, version)
+	switch {
+	case !errors.Is(err, ErrTrialFailed):
+		return asError(err)
+	case ctx.Err() != nil:
+		return internal(whereUpdater, "stopped", ctx.Err())
+	}
+	rejected := u.cfg.Store.RejectRelease(version)
+	cleared := u.clear() // also when it may be downloaded again
+	if rejected != nil {
+		return internal(whereRecord, "cannot be changed", rejected)
+	}
+	failed := &Error{Code: codes.UpdateTrialFailed, Where: whereTrial, Reason: "failed"}
+	if cleared != nil {
+		failed.Err = cleared.Err
+	}
+	return failed
 }
 
 func (u *Updater) check(ctx context.Context) *Error {

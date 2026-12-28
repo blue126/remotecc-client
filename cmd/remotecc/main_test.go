@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/blue126/remotecc-client/internal/app/cli"
+	"github.com/blue126/remotecc-client/internal/app/daemon"
 	"github.com/blue126/remotecc-client/internal/app/userfschild"
 	"github.com/blue126/remotecc-client/internal/buildinfo"
 	"github.com/blue126/remotecc-client/internal/core/paths"
@@ -256,6 +257,27 @@ func TestUserFSRoleBypassesCLI(t *testing.T) {
 	stdout.Reset()
 	if code := dispatch([]string{userfschild.Role, "lstat", "/tmp/x"}, strings.NewReader(""), &stdout, &stderr, newDeps); code != 70 {
 		t.Errorf("lstat through the link /tmp: exit %d, want 70", code)
+	}
+}
+
+// TestTrialRoleBypassesCLI checks that the internal role of the trial run
+// answers with its report alone, and without root touches nothing.
+func TestTrialRoleBypassesCLI(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("would connect as root")
+	}
+	want := "UNSUPPORTED_ENVIRONMENT"
+	if runtime.GOOS == "darwin" {
+		want = "NEEDS_ADMIN"
+	}
+	var execs []string
+	var stdout, stderr bytes.Buffer
+	code := dispatch([]string{daemon.TrialRole}, strings.NewReader(""), &stdout, &stderr, olderCopy(t, &execs))
+	if line := `{"trial":1,"version":"0.0.0-dev","code":"` + want + `"}` + "\n"; code != 3 || stdout.String() != line || stderr.Len() != 0 {
+		t.Errorf("exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+	}
+	if len(execs) != 0 {
+		t.Errorf("executed %q", execs)
 	}
 }
 

@@ -67,6 +67,13 @@ const (
 	msgUpdateStaged    = "update_staged"
 	msgUpdateFailed    = "update_check_failed"
 	msgUpdateDiscarded = "update_discarded"
+	// Of apply-update: the new version was started for its trial run, that
+	// passed, it did not, and the command has failed, whether there was a
+	// trial run or not.
+	msgTrialStarted = "update_trial_started"
+	msgTrialPassed  = "update_trial_passed"
+	msgTrialFailed  = "update_trial_failed"
+	msgApplyFailed  = "update_apply_failed"
 )
 
 // Reasons.
@@ -91,6 +98,7 @@ const (
 	reasonConflict   = "route_conflict"
 	reasonDeviceLost = "device_lost"
 	reasonStopping   = "stopping"
+	reasonTrial      = "update_trial"
 	// Of msgConnectFailed, along with those of fileReason and upReasons.
 	reasonResolve     = "resolve"
 	reasonNoAddress   = "no_usable_address"
@@ -122,9 +130,19 @@ const (
 	// Of msgAutoCheckChanged. msgAutoCheckFailed has those of fileReason.
 	reasonOn  = "on"
 	reasonOff = "off"
+	// Of msgTrialFailed, along with the result code that the new version
+	// reported, in lower case: it could not be started, did not end in time,
+	// wrote too much or its output did not end, gave no report, is of another
+	// version, or reported success but did not exit with 0.
+	reasonStart    = "start"
+	reasonTimeout  = "timeout"
+	reasonOutput   = "output"
+	reasonNoReport = "no_report"
+	reasonVersion  = "version_mismatch"
+	reasonExit     = "exit_status"
 	// Of msgUpdateDiscarded, along with those of updateReason, which are also
-	// those of msgUpdateFailed: the version is running already, or was
-	// rejected.
+	// those of msgUpdateFailed and msgApplyFailed: the version is running
+	// already, or was rejected.
 	reasonNotNeeded = "not_needed"
 	// Of msgCleanupFailed.
 	reasonClose = "close"

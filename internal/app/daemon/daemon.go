@@ -54,11 +54,15 @@ type Deps struct {
 	// them.
 	Logs LogReader
 	// Fetcher downloads updates. Without it, and in a development build,
-	// there are none: the daemon does not look for them, check-update is
-	// refused, and staged/ and the highest version seen stay as they are.
+	// there are none: the daemon does not look for them, check-update and
+	// apply-update are refused, and staged/ and the highest version seen stay
+	// as they are.
 	Fetcher port.Fetcher
 	// UpdateKeys verify the manifest of an update.
 	UpdateKeys trust.ReleaseKeys
+	// Procs starts the trial run of an update; nil means that apply-update is
+	// refused.
+	Procs port.ProcRunner
 }
 
 // ErrCleanup reports that the configuration of an interface may still be
@@ -184,6 +188,9 @@ func locked(ctx context.Context, deps Deps, up upFunc, log *logger) error {
 			return startFailed(log, reasonRoots, "invalid directories", err)
 		}
 		handlers[control.CmdCheckUpdate] = control.Handle(c.checkUpdate)
+		if deps.Procs != nil {
+			handlers[control.CmdApplyUpdate] = control.Handle(c.applyUpdate)
+		}
 	}
 	if deps.Logs != nil {
 		handlers[control.CmdLogs] = control.Handle(newLogPager(deps.Logs).logs)

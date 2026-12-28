@@ -25,6 +25,7 @@ import (
 type updateEnv struct {
 	*env
 	web    *fake.Fetcher
+	procs  *fake.ProcRunner
 	signer fakerelease.Signer
 	staged paths.StagedSet
 	seen   int // requests that were looked at
@@ -34,7 +35,7 @@ type updateEnv struct {
 // release is published.
 func updating(t *testing.T) *updateEnv {
 	t.Helper()
-	e := &updateEnv{env: newEnv(t), web: &fake.Fetcher{}, signer: fakerelease.NewSigner(1, 1)}
+	e := &updateEnv{env: newEnv(t), web: &fake.Fetcher{}, procs: &fake.ProcRunner{}, signer: fakerelease.NewSigner(1, 1)}
 	key, err := trust.ParsePublicKey(e.signer.Public())
 	if err != nil {
 		t.Fatal(err)
@@ -45,7 +46,7 @@ func updating(t *testing.T) *updateEnv {
 	if e.staged, err = paths.Staged(e.roots); err != nil {
 		t.Fatal(err)
 	}
-	e.deps.Fetcher = e.web
+	e.deps.Fetcher, e.deps.Procs = e.web, e.procs
 	e.env.updates = []string{e.files.AntiRollback.Path, e.staged.Dir, e.staged.Program.Path, e.staged.Manifest.Path, e.staged.Signature.Path}
 	return e
 }
@@ -269,6 +270,7 @@ func TestNoUpdates(t *testing.T) {
 		e.env.updates = nil // not even read
 		e.begin()
 		e.do("check-update", "COMMAND_REJECTED")
+		e.do("apply-update", "COMMAND_REJECTED")
 		e.down()
 		e.let(24 * time.Hour)
 		if n := e.web.Calls(); n != 0 {

@@ -67,8 +67,9 @@ func realUp(cfg tunnel.Config, dev tun.Device, nc port.NetConfig, clock port.Clo
 //
 // All of its state is behind mu, and changes in update. What can block runs
 // in tasks: at most one operation on the interface at a time (an attempt to
-// connect, or a cleanup), and reads, timers and watchers, which take part
-// only by update. Who waits for a result waits on a channel, without mu.
+// connect, a cleanup, or the trial run of an update), and reads, timers and
+// watchers, which take part only by update. Who waits for a result waits on a
+// channel, without mu.
 type controller struct {
 	ctx     context.Context // of Run
 	deps    Deps
@@ -93,8 +94,14 @@ type controller struct {
 	watch   *timer // of the host of the route
 	waiters []*waiter
 	changes []*change   // route operations that wait for the slot, in order
+	trial   *trialRun   // the one that waits for the slot, nil without one
 	round   *round      // of down, nil without one
 	debris  []*leftover // what is left to clean up, of any generation
+
+	// upsets counts what may make a connection work that did not before, or
+	// the other way round: wakes, changes of the network, and route commands.
+	// Two versions can be compared only while it stays the same.
+	upsets int
 
 	// problem is why there is no tunnel although there is to be one, as far
 	// as the employee can do something about it: codes.RouteConflict, or
@@ -111,8 +118,8 @@ type controller struct {
 	autoCheckWrite sync.Mutex
 
 	updater *update.Updater // nil without updates; set before anything runs
-	// updates is the context of the checks for updates. It ends with the
-	// daemon, not with the request that asked for one.
+	// updates is the context of the checks for updates, and of installing
+	// one. It ends with the daemon, not with the request that asked for one.
 	updates context.Context
 	// nextCheck is the timer of the next automatic check; not running while
 	// they are off.
@@ -177,13 +184,16 @@ type change struct {
 	code codes.Code    // empty when the daemon stopped first
 }
 
-// waiter is an up that waits.
+// waiter is an up that waits, or a trial run or its aftermath.
 type waiter struct {
 	deadline time.Time
-	attempt  *attempt   // the one it joined, if any
-	failure  codes.Code // of that attempt, once it has failed
-	due      bool       // the timer of the deadline has fired
-	final    bool       // the last read is running
+	// patient: a failed attempt does not end the wait, as the next one may
+	// work. If there is a problem at the deadline, that is the result.
+	patient bool
+	attempt *attempt   // the one it joined, if any
+	failure codes.Code // of that attempt, once it has failed
+	due     bool       // the timer of the deadline has fired
+	final   bool       // the last read is running
 
 	done chan struct{} // closed when code is final
 	code codes.Code
@@ -287,6 +297,10 @@ func (c *controller) renew(reason string) {
 		c.commit(c.waiters[0], codes.TunnelDown)
 	}
 	c.running, c.pending = nil, nil
+	if c.trial != nil {
+		c.trial.end(errTrialEnded)
+		c.trial = nil
+	}
 	c.retry.stop()
 	c.problem = ""
 	c.retire(reason)
@@ -377,7 +391,7 @@ func (c *controller) settle() {
 		case w.due || !now.Before(w.deadline):
 			w.due = true
 			if c.inst == nil {
-				c.commit(w, codes.TunnelDown)
+				c.commit(w, c.missing(w))
 			} else if !w.final {
 				w.final = true
 				c.lastRead(w)
@@ -426,10 +440,18 @@ func (c *controller) lastRead(w *waiter) {
 		}
 		code := codes.NoRecentHandshake
 		if c.inst == nil {
-			code = codes.TunnelDown
+			code = c.missing(w)
 		}
 		c.commit(w, code)
 	})
+}
+
+// missing is the result of w when its time is up and there is no tunnel.
+func (c *controller) missing(w *waiter) codes.Code {
+	if w.patient && c.problem != "" {
+		return c.problem
+	}
+	return codes.TunnelDown
 }
 
 // stats reads the state of inst, lets the log and, if waited, the waiters
@@ -476,6 +498,16 @@ func (c *controller) pump() {
 		}
 		c.finish(r, true)
 	}
+	if t := c.trial; t != nil {
+		c.trial = nil
+		t.upsets = c.upsets
+		c.retire(reasonTrial)
+		if c.connect {
+			c.request() // begins once the trial run has ended
+		}
+		c.operate(func() { c.runTrial(t) })
+		return
+	}
 	for len(c.changes) > 0 {
 		ch := c.changes[0]
 		c.changes = c.changes[1:]
@@ -489,7 +521,9 @@ func (c *controller) pump() {
 			})
 			return
 		}
-		if ch.done == nil {
+		if ch.done != nil {
+			c.upsets++
+		} else {
 			ch.inst.refresh = false
 			if ch.inst != c.inst || ch.inst.join != nil {
 				continue // not the current one any more, or its join looks it up
@@ -593,7 +627,7 @@ func (c *controller) try(a *attempt) {
 				c.problem = codes.RouteConflict
 			}
 			for _, w := range c.waiters {
-				if w.attempt == a || taken {
+				if !w.patient && (w.attempt == a || taken) {
 					w.failure = o.fault.code
 				}
 			}

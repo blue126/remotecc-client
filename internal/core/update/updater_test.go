@@ -45,10 +45,7 @@ func newBench(t *testing.T) *bench {
 	t.Helper()
 	b := &bench{
 		t: t, fs: fake.NewPrivFS(), web: &fake.Fetcher{}, clock: fake.NewClock(begin), signer: newSigner(1, 1),
-		roots: paths.Roots{Program: "/p", Data: "/d"},
-	}
-	if runtime.GOOS == "windows" {
-		b.roots = paths.Roots{Program: `C:\p`, Data: `D:\d`}
+		roots: testRoots(),
 	}
 	var err error
 	if b.files, err = paths.Staged(b.roots); err != nil {
@@ -770,4 +767,212 @@ func TestUpdaterErrorsCarryNoInput(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), "//") || !errors.Is(err, b.web.Err) {
 		t.Errorf("error = %v", err)
 	}
+}
+
+// apply has the pending update tried by trial and checks the code.
+func (b *bench) apply(want codes.Code, trial func(ctx context.Context, program, version string) error) error {
+	b.t.Helper()
+	err := b.u.Apply(b.t.Context(), trial)
+	if got := codeOf(b.t, err); got != want {
+		b.t.Errorf("Apply: %v (%q), want %q", err, got, want)
+	}
+	return err
+}
+
+func (b *bench) wantRejected(want ...string) {
+	b.t.Helper()
+	if a, err := b.cfg.Store.AntiRollback(); err != nil || !slices.Equal(a.RejectedReleases, want) {
+		b.t.Errorf("rejected %q, %v, want %q", a.RejectedReleases, err, want)
+	}
+}
+
+// staging returns a bench on which r waits to be installed.
+func staging(t *testing.T, r fakerelease.Release) *bench {
+	t.Helper()
+	b := newBench(t)
+	b.publish(r)
+	b.check("")
+	b.wantFetched(all(r)...)
+	return b
+}
+
+// R2.4 and R2.5: while something else runs, or nothing is pending, there is
+// no trial.
+func TestApplyBusy(t *testing.T) {
+	never := func(context.Context, string, string) error {
+		t.Error("tried")
+		return nil
+	}
+	b := newBench(t)
+	b.apply(codes.UpdateBusy, never)
+	b.check(codes.UpdateFetchFailed) // not busy any more; there is no release
+
+	r := release("1.3.0")
+	b = staging(t, r)
+	b.web.OnFetch = func(context.Context, port.Request) error {
+		b.apply(codes.UpdateBusy, never)
+		return nil
+	}
+	b.check("")
+	b.web.OnFetch = nil
+	b.wantFetched(metaURLs...)
+
+	b.apply("", func(context.Context, string, string) error {
+		b.check(codes.UpdateBusy)
+		b.apply(codes.UpdateBusy, never)
+		b.wantStaged(r)
+		return nil
+	})
+	b.wantFetched()
+
+	u, err := NewUpdater(b.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := codeOf(t, u.Apply(t.Context(), never)); got != codes.UpdateBusy {
+		t.Errorf("before Load: %s", got)
+	}
+}
+
+// R2.6 and R2.7: what does not pass the checks any more is removed, without a
+// trial.
+func TestApplyVerifiesAgain(t *testing.T) {
+	r := release("1.3.0")
+	for name, tc := range map[string]struct {
+		edit func(b *bench)
+		want codes.Code
+	}{
+		"expired":         {func(b *bench) { b.clock.Advance(r.Expires.Sub(begin) + 1) }, codes.UpdateManifestExpired},
+		"program changed": {func(b *bench) { b.put(b.files.Program, "program 1.3.1") }, codes.UpdateHashMismatch},
+		"signature":       {func(b *bench) { b.put(b.files.Signature, "x") }, codes.UpdateSignatureInvalid},
+		"rejected":        {func(b *bench) { b.setRecord("1.3.0", "1.3.0") }, codes.UpdateDowngradeRejected},
+		"lower than seen": {func(b *bench) { b.setRecord("1.3.1") }, codes.UpdateDowngradeRejected},
+		"corrupt record":  {func(b *bench) { b.put(b.record, "{") }, codes.InternalError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := staging(t, r)
+			tc.edit(b)
+			record := b.raw(b.record.Path)
+			b.apply(tc.want, func(context.Context, string, string) error {
+				t.Error("tried")
+				return nil
+			})
+			b.wantNothing()
+			if b.raw(b.record.Path) != record {
+				t.Error("the record has changed")
+			}
+			b.apply(codes.UpdateBusy, nil)
+		})
+	}
+}
+
+// R5.6, R6.2, R6.3 and R6.4: what the result of the trial leads to.
+func TestApplyResults(t *testing.T) {
+	r := release("1.3.0")
+	result := func(err error) func(context.Context, string, string) error {
+		return func(_ context.Context, program, version string) error {
+			if want, _ := paths.Staged(testRoots()); program != want.Program.Path || version != "1.3.0" {
+				t.Errorf("tried %s, %s", program, version)
+			}
+			return err
+		}
+	}
+	b := staging(t, r)
+	writes := len(b.fs.Writes())
+	b.apply("", result(nil))
+	kept := &Error{Code: codes.RouteConflict, Where: "x", Reason: "y"}
+	if err := b.apply(codes.RouteConflict, result(kept)); err != kept {
+		t.Errorf("%v", err)
+	}
+	b.wantStaged(r)
+	b.wantRejected()
+	if n := len(b.fs.Writes()); n != writes {
+		t.Errorf("%d writes", n-writes)
+	}
+
+	b.apply(codes.UpdateTrialFailed, result(ErrTrialFailed))
+	b.wantNothing()
+	b.wantRejected("1.3.0")
+	b.wantHighest("1.3.0")
+	b.check("") // and is not downloaded again
+	b.wantFetched(metaURLs...)
+	b.wantNothing()
+}
+
+// testRoots are the roots of a bench.
+func testRoots() paths.Roots {
+	if runtime.GOOS == "windows" {
+		return paths.Roots{Program: `C:\p`, Data: `D:\d`}
+	}
+	return paths.Roots{Program: "/p", Data: "/d"}
+}
+
+// R6.2: staged/ is cleared although the version could not be rejected.
+func TestApplyCannotReject(t *testing.T) {
+	b := staging(t, release("1.3.0"))
+	b.fs.FailWrite(b.record.Path, errInjected, false)
+	if err := b.apply(codes.InternalError, func(context.Context, string, string) error { return ErrTrialFailed }); !errors.Is(err, errInjected) {
+		t.Errorf("%v", err)
+	}
+	b.wantNothing()
+	b.wantRejected()
+}
+
+// R6.6: nothing is written once ctx is done.
+func TestApplyIsCancelled(t *testing.T) {
+	r := release("1.3.0")
+	b := staging(t, r)
+	writes := len(b.fs.Writes())
+	ctx, cancel := context.WithCancel(t.Context())
+	err := b.u.Apply(ctx, func(context.Context, string, string) error {
+		cancel()
+		return ErrTrialFailed
+	})
+	if codeOf(t, err) != codes.InternalError || !errors.Is(err, context.Canceled) {
+		t.Errorf("%v", err)
+	}
+	b.clock.Advance(r.Expires.Sub(begin) + 1)
+	if err := b.u.Apply(ctx, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("%v", err)
+	}
+	if n := len(b.fs.Writes()); n != writes {
+		t.Errorf("%d writes", n-writes)
+	}
+	b.wantStaged(r)
+}
+
+// stuckFS is a PrivFS that removes nothing.
+type stuckFS struct{ port.PrivFS }
+
+func (stuckFS) Remove(string) error { return errInjected }
+
+// What cannot be removed from staged/ changes neither the result nor the
+// record, and is not pending any more.
+func TestApplyCannotClear(t *testing.T) {
+	stuck := func(t *testing.T) *bench {
+		b := staging(t, release("1.3.0"))
+		b.cfg.FS = stuckFS{b.fs}
+		b.restart("")
+		return b
+	}
+	wantNotPending := func(b *bench) {
+		b.t.Helper()
+		if v := b.u.Pending(); v != "" || len(b.staged()) != 3 {
+			b.t.Errorf("pending %q, staged/ holds %q", v, b.staged())
+		}
+	}
+	b := stuck(t)
+	if err := b.apply(codes.UpdateTrialFailed, func(context.Context, string, string) error { return ErrTrialFailed }); !errors.Is(err, errInjected) {
+		t.Errorf("%v", err)
+	}
+	b.wantRejected("1.3.0")
+	wantNotPending(b)
+
+	b = stuck(t)
+	b.put(b.files.Program, "program 1.3.1")
+	if err := b.apply(codes.UpdateHashMismatch, nil); !errors.Is(err, errInjected) {
+		t.Errorf("%v", err)
+	}
+	b.wantRejected()
+	wantNotPending(b)
 }

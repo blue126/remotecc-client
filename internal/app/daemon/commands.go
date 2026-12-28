@@ -10,6 +10,7 @@ import (
 	"github.com/blue126/remotecc-client/internal/core/codes"
 	"github.com/blue126/remotecc-client/internal/core/control"
 	"github.com/blue126/remotecc-client/internal/core/tunnel"
+	"github.com/blue126/remotecc-client/internal/port"
 )
 
 // errStopping is the answer to what comes too late. Nobody receives it.
@@ -36,6 +37,12 @@ func (c *controller) up(ctx context.Context, _ control.NoArgs) (control.Result, 
 			w.attempt = c.request()
 		}
 	})
+	return control.Result{Code: c.await(ctx, w, timer)}, nil
+}
+
+// await returns the result of w, whose deadline timer is for. When ctx ends
+// first, that is TUNNEL_DOWN.
+func (c *controller) await(ctx context.Context, w *waiter, timer port.Timer) codes.Code {
 	select {
 	case <-w.done:
 	case <-timer.C():
@@ -51,7 +58,7 @@ func (c *controller) up(ctx context.Context, _ control.NoArgs) (control.Result, 
 			}
 		})
 	}
-	return control.Result{Code: w.code}, nil
+	return w.code
 }
 
 // down handles control.CmdDown: it wants the tunnel disconnected, and waits
