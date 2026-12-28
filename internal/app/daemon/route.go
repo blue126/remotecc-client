@@ -40,6 +40,11 @@ func (c *controller) apply(ch *change, inst *instance, g *generation) codes.Code
 // works shows a new handshake soon; if that fails, the route has changed
 // all the same.
 //
+// A wake or a change of the network ends the lookup too, which then starts
+// again; each lookup comes after the handshake that such an event makes due on
+// the present route. If the tunnel goes down during the lookup, as for a route
+// conflict, the switch closes it and only records the route, as without one.
+//
 // While 加速 has no address, the switch to it goes to 普通 instead, if there
 // is one, and the join of the instance goes on from there.
 func (c *controller) switchRoute(inst *instance, g *generation, route string) codes.Code {
@@ -68,7 +73,22 @@ func (c *controller) switchRoute(inst *instance, g *generation, route string) co
 	if old != nil && e.Name == bundle.RouteDirect && known.route == e.Name {
 		t.dest = known // the way out of a join does not wait for a lookup
 	} else {
-		t, bad = c.aimAt(g.ctx, inst.endpoints, e, known, inst.gateway, inst.local)
+		for again := true; again; {
+			ctx, cancel := context.WithCancel(g.ctx)
+			if c.looking(inst, cancel) {
+				c.greetNetwork(inst)
+				t, bad = c.aimAt(ctx, inst.endpoints, e, known, inst.gateway, inst.local)
+			}
+			again = bad.code != "" && ctx.Err() != nil
+			cancel()
+			if g.ctx.Err() != nil {
+				return codes.RouteApplyFailed // down, or the end of the daemon
+			}
+			if !c.looked(inst) {
+				c.cleanUp(context.Background(), true) // the addresses go before the answer
+				return c.selectRoute(route)
+			}
+		}
 	}
 	switch {
 	case bad.code == "":
@@ -153,8 +173,11 @@ func (c *controller) refresh(inst *instance, g *generation, why string) {
 	dest, again := inst.dest, false
 	ctx, cancel := context.WithCancel(g.ctx)
 	defer cancel()
-	c.update(func() { again, inst.rehandshake, inst.endLookup = inst.rehandshake, false, cancel })
-	defer c.update(func() { inst.endLookup = nil })
+	if !c.looking(inst, cancel) {
+		return
+	}
+	defer c.looked(inst)
+	c.update(func() { again, inst.rehandshake = inst.rehandshake, false })
 	if again {
 		_, _ = c.handshake(inst.link)
 	}
@@ -183,7 +206,46 @@ func (c *controller) refresh(inst *instance, g *generation, why string) {
 	}
 }
 
+// looking records that the operation that runs looks a host up for inst, and
+// that cancel ends that. It reports whether inst is still the current
+// instance.
+func (c *controller) looking(inst *instance, cancel context.CancelFunc) (current bool) {
+	c.update(func() {
+		if current = inst == c.inst; current {
+			inst.endLookup = cancel
+		}
+	})
+	return current
+}
+
+// looked ends what looking began, and reports the same.
+func (c *controller) looked(inst *instance) (current bool) {
+	c.update(func() { inst.endLookup, current = nil, inst == c.inst })
+	return current
+}
+
+// greetNetwork starts the handshake that is due after a wake or a change of
+// the network, on the present route, unless a join sees to that.
+func (c *controller) greetNetwork(inst *instance) {
+	due := false
+	c.update(func() {
+		if inst.join == nil {
+			due, inst.rehandshake = inst.rehandshake, false
+		}
+	})
+	if due {
+		_, _ = c.handshake(inst.link)
+	}
+}
+
 // ---- called with mu held ----
+
+// stopLookup ends the lookup of the operation that runs, if there is one.
+func (i *instance) stopLookup() {
+	if i.endLookup != nil {
+		i.endLookup()
+	}
+}
 
 // check is the watch: when the host of the route of the current instance
 // was looked up long enough ago, and the handshake is old too, it reads the
@@ -250,12 +312,10 @@ func (c *controller) moved(why string) {
 		return
 	}
 	inst.rehandshake = true
+	inst.stopLookup() // it began on the network before
 	if inst.join != nil {
 		c.rejoin(inst, why)
 		return
-	}
-	if inst.endLookup != nil {
-		inst.endLookup() // the one queued now is not to wait for it
 	}
 	c.queueRefresh(inst, why)
 }

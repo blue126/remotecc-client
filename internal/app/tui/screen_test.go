@@ -63,6 +63,15 @@ func joinStatus(join control.AccelJoin, active string) control.StatusData {
 	return s
 }
 
+// noTunnel is what such a daemon answers without a tunnel, in state. Unlike
+// upStatus with another state, it names no route, so the screen can offer
+// none.
+func noTunnel(state control.TunnelState) control.StatusData {
+	s := joinStatus(control.AccelJoinNone, "")
+	s.Tunnel, s.Route, s.RouteActive, s.LastHandshake = state, nil, nil, nil
+	return s
+}
+
 func fxView(s *control.StatusData) view {
 	return view{status: s, now: fxNow, loc: fxZone, version: "1.2.3", recovery: fxRecovery, browser: true}
 }
@@ -413,30 +422,30 @@ func TestMenu(t *testing.T) {
 	noRoutes.Routes = nil
 	accelOff := joinStatus(control.AccelJoinNone, "普通")
 	accelOff.Route = ptr("普通")
-	accelDown := joinStatus(control.AccelJoinNone, "")
-	accelDown.Tunnel, accelDown.Route, accelDown.RouteActive = control.TunnelStateDown, nil, nil
+	accelDown, accelConnecting := noTunnel(control.TunnelStateDown), noTunnel(control.TunnelStateConnecting)
 	for name, tc := range map[string]struct {
 		s    *control.StatusData
 		back string
 		want string
 	}{
-		"connected":   {&up, "", "进入工作区|打开工作区桌面|换线路 加速 → 普通|断开连接|关闭自动检查更新|退出"},
-		"other route": {&other, "", "进入工作区|打开工作区桌面|换线路 普通 → 加速|断开连接|关闭自动检查更新|退出"},
-		"down":        {&down, "", "进入工作区|换线路|连接|打开自动检查更新|退出"},
-		"connecting":  {&connecting, "", "进入工作区|换线路 加速 → 普通|断开连接|关闭自动检查更新|退出"},
-		"three":       {&three, "", "进入工作区|打开工作区桌面|换线路 加速|断开连接|关闭自动检查更新|退出"},
-		"unlisted":    {&unlisted, "", "进入工作区|打开工作区桌面|换线路 备用|断开连接|关闭自动检查更新|退出"},
-		"no routes":   {&noRoutes, "", "进入工作区|打开工作区桌面|断开连接|关闭自动检查更新|退出"},
-		"no status":   {nil, "", "连接|退出"},
-		"prompt":      {&up, "普通", "切回“普通”|进入工作区|打开工作区桌面|换线路 加速 → 普通|断开连接|关闭自动检查更新|退出"},
-		"joining":     {ptr(joinStatus(control.AccelJoinJoining, "普通")), "", "进入工作区|打开工作区桌面|关闭加速|断开连接|关闭自动检查更新|退出"},
-		"dialling":    {ptr(joinStatus(control.AccelJoinJoining, "加速")), "", "进入工作区|打开工作区桌面|关闭加速|断开连接|关闭自动检查更新|退出"},
-		"failed":      {ptr(joinStatus(control.AccelJoinFailed, "普通")), "", "进入工作区|打开工作区桌面|关闭加速|断开连接|关闭自动检查更新|退出"},
-		"joined":      {ptr(joinStatus(control.AccelJoinJoined, "加速")), "", "进入工作区|打开工作区桌面|关闭加速|断开连接|关闭自动检查更新|退出"},
-		"none":        {ptr(joinStatus(control.AccelJoinNone, "加速")), "", "进入工作区|打开工作区桌面|关闭加速|断开连接|关闭自动检查更新|退出"},
-		"accel off":   {&accelOff, "", "进入工作区|打开工作区桌面|打开加速|断开连接|关闭自动检查更新|退出"},
-		"accel down":  {&accelDown, "", "进入工作区|连接|关闭自动检查更新|退出"},
-		"prompt only": {nil, "普通", "切回“普通”|连接|退出"},
+		"connected":        {&up, "", "进入工作区|打开工作区桌面|换线路 加速 → 普通|断开连接|关闭自动检查更新|退出"},
+		"other route":      {&other, "", "进入工作区|打开工作区桌面|换线路 普通 → 加速|断开连接|关闭自动检查更新|退出"},
+		"down":             {&down, "", "进入工作区|换线路|连接|打开自动检查更新|退出"},
+		"connecting":       {&connecting, "", "进入工作区|换线路 加速 → 普通|断开连接|关闭自动检查更新|退出"},
+		"three":            {&three, "", "进入工作区|打开工作区桌面|换线路 加速|断开连接|关闭自动检查更新|退出"},
+		"unlisted":         {&unlisted, "", "进入工作区|打开工作区桌面|换线路 备用|断开连接|关闭自动检查更新|退出"},
+		"no routes":        {&noRoutes, "", "进入工作区|打开工作区桌面|断开连接|关闭自动检查更新|退出"},
+		"no status":        {nil, "", "连接|退出"},
+		"prompt":           {&up, "普通", "切回“普通”|进入工作区|打开工作区桌面|换线路 加速 → 普通|断开连接|关闭自动检查更新|退出"},
+		"joining":          {ptr(joinStatus(control.AccelJoinJoining, "普通")), "", "进入工作区|打开工作区桌面|关闭加速|断开连接|关闭自动检查更新|退出"},
+		"dialling":         {ptr(joinStatus(control.AccelJoinJoining, "加速")), "", "进入工作区|打开工作区桌面|关闭加速|断开连接|关闭自动检查更新|退出"},
+		"failed":           {ptr(joinStatus(control.AccelJoinFailed, "普通")), "", "进入工作区|打开工作区桌面|关闭加速|断开连接|关闭自动检查更新|退出"},
+		"joined":           {ptr(joinStatus(control.AccelJoinJoined, "加速")), "", "进入工作区|打开工作区桌面|关闭加速|断开连接|关闭自动检查更新|退出"},
+		"none":             {ptr(joinStatus(control.AccelJoinNone, "加速")), "", "进入工作区|打开工作区桌面|关闭加速|断开连接|关闭自动检查更新|退出"},
+		"accel off":        {&accelOff, "", "进入工作区|打开工作区桌面|打开加速|断开连接|关闭自动检查更新|退出"},
+		"accel down":       {&accelDown, "", "进入工作区|连接|关闭自动检查更新|退出"},
+		"accel connecting": {&accelConnecting, "", "进入工作区|断开连接|关闭自动检查更新|退出"},
+		"prompt only":      {nil, "普通", "切回“普通”|连接|退出"},
 	} {
 		var got []string
 		for _, it := range menuItems(tc.s, tc.back, true) {
@@ -843,8 +852,8 @@ func TestRenderAccelRow(t *testing.T) {
 // registry on the next line; a problem that this version does not know, or
 // one next to a tunnel that is up, does not.
 func TestRenderProblem(t *testing.T) {
-	s := upStatus()
-	s.Tunnel, s.Route, s.LastHandshake, s.Problem = control.TunnelStateConnecting, nil, nil, ptr(codes.RouteConflict)
+	s := noTunnel(control.TunnelStateConnecting)
+	s.Problem = ptr(codes.RouteConflict)
 	raw := render(fxView(&s))
 	e, _ := codes.Lookup(codes.RouteConflict)
 	if got := plain(raw); !strings.Contains(got, "● 路由冲突 最近握手 无\n") || strings.Contains(got, tunnelConnecting) || !strings.Contains(flat(raw), "无"+strings.Join(strings.Fields(e.NextStep), "")+"线路") {
@@ -869,12 +878,9 @@ func TestRenderProblem(t *testing.T) {
 func TestRenderGolden(t *testing.T) {
 	stale := upStatus()
 	stale.LastHandshake = at(-181 * time.Second)
-	down := upStatus()
-	down.Tunnel, down.Route, down.LastHandshake = control.TunnelStateDown, nil, at(-time.Hour)
-	connecting := upStatus()
-	connecting.Tunnel, connecting.LastHandshake = control.TunnelStateConnecting, nil
+	down, connecting := noTunnel(control.TunnelStateDown), noTunnel(control.TunnelStateConnecting)
 	conflict := connecting
-	conflict.Route, conflict.Problem = nil, ptr(codes.RouteConflict)
+	conflict.Problem = ptr(codes.RouteConflict)
 	pending := upStatus()
 	pending.PendingUpdate, pending.Version = ptr("1.3.0"), "1.2.4"
 	up := upStatus()

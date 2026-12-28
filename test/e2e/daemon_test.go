@@ -577,8 +577,10 @@ func TestDaemonSwitchesRoute(t *testing.T) {
 
 // TestDaemonFallsBack has 加速 selected while its entry loses every packet:
 // the tunnel, made once, carries data over 普通. A TCP session goes on
-// through several probes of 加速 that fail, each time within 2 s, and over
-// 加速 once its entry is open.
+// through several probes of 加速 that fail, each time before the next try
+// of 普通 is due, and over 加速 once its entry is open. How long each step
+// takes to the second is for the tests of the daemon, whose clock does not
+// depend on the load of the computer.
 func TestDaemonFallsBack(t *testing.T) {
 	const fast, plain = bundle.RouteAccelerated, bundle.RouteDirect
 	key := fakehub.NewKey(t)
@@ -623,7 +625,7 @@ func TestDaemonFallsBack(t *testing.T) {
 		t.Error("not joining at the start")
 	}
 	m.want("up", "OK") // by the handshake over 普通
-	if took := time.Since(begin); took < 6*time.Second || took > 9*time.Second {
+	if took := time.Since(begin); took < 6*time.Second || took > 15*time.Second {
 		t.Errorf("connected after %v", took)
 	}
 	if !status(plain, control.AccelJoinJoining) {
@@ -666,7 +668,8 @@ func TestDaemonFallsBack(t *testing.T) {
 			t.Fatalf("%d probes", probes)
 		}
 	}
-	if longest > 2*time.Second || longest < 500*time.Millisecond {
+	const retry = 5 * time.Second // between two handshakes over 普通
+	if longest >= retry || longest < 500*time.Millisecond {
 		t.Errorf("the longest exchange took %v", longest)
 	}
 	if !status(plain, control.AccelJoinJoining) {
@@ -683,7 +686,7 @@ func TestDaemonFallsBack(t *testing.T) {
 	}
 	before := m.hub.Traffic().ClientSentTo
 	for range 5 {
-		if d := exchange(); d > time.Second {
+		if d := exchange(); d >= retry {
 			t.Errorf("an exchange over 加速 took %v", d)
 		}
 	}

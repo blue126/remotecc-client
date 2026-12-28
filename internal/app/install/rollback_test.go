@@ -208,6 +208,14 @@ func TestMigrationRolledBack(t *testing.T) {
 			why:       "TUNNEL_DOWN: the tunnel did not come up within 2m0s",
 			wantCalls: []string{"Status", "Status", "Install", "Start", "Status", "Stop", "Uninstall"},
 		},
+		"another interface takes the address meanwhile": {
+			setup: func(e *testEnv) {
+				e.daemon.tunnel = func(int) control.TunnelState { return control.TunnelStateConnecting }
+				e.daemon.problem = codes.RouteConflict
+			},
+			why:       "ROUTE_CONFLICT: the tunnel did not come up within 2m0s: the daemon cannot connect the tunnel: ROUTE_CONFLICT",
+			wantCalls: []string{"Status", "Status", "Install", "Start", "Status", "Stop", "Uninstall"},
+		},
 		"the tunnel does not come up on a reinstall": {
 			reinstall: true,
 			setup: func(e *testEnv) {

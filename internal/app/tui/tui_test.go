@@ -1992,31 +1992,37 @@ func TestScreenDesktopUnreachable(t *testing.T) {
 	}
 }
 
-// R10: a desktop that does not start, an ssh that fails, or no answer in
-// time: nothing opens, and the screen says where to look, but nothing that
-// the workspace printed.
+// R10: a desktop that does not start, or no answer in time: nothing opens, and
+// the screen says where to look. An ssh that fails itself has the copy of its
+// result code. Nothing shows that the workspace printed.
 func TestScreenDesktopNotStarted(t *testing.T) {
-	exits := func(code int) func(context.Context, port.Cmd) (port.Result, error) {
-		return func(context.Context, port.Cmd) (port.Result, error) {
-			return port.Result{ExitCode: code, Stdout: []byte("ready"), Stderr: []byte("Desktop start failed")}, nil
+	exits := func(code int, stderr string) func(*screen) {
+		return func(s *screen) {
+			s.procs.Handler = func(context.Context, port.Cmd) (port.Result, error) {
+				return port.Result{ExitCode: code, Stdout: []byte("ready"), Stderr: []byte(stderr)}, nil
+			}
 		}
 	}
-	for name, edit := range map[string]func(*screen){
-		"refused": func(s *screen) { s.procs.Handler = exits(1) },
-		"ssh":     func(s *screen) { s.procs.Handler = exits(255) },
-		"no ssh": func(s *screen) {
+	for name, tc := range map[string]struct {
+		edit func(*screen)
+		want string
+	}{
+		"refused":  {exits(1, "Desktop start failed"), desktopNotStarted},
+		"ssh":      {exits(255, "Connection to Desktop refused"), "打开工作区桌面：ssh 连接失败（SSH_CONNECTION_FAILED）"},
+		"host key": {exits(255, "Host key verification failed. Desktop"), "不要继续连接，不要手动接受新的主机密钥"},
+		"no ssh": {func(s *screen) {
 			s.procs.Handler = func(context.Context, port.Cmd) (port.Result, error) { return port.Result{}, port.ErrOutputLimit }
-		},
-		"too late": func(s *screen) {
+		}, "SSH_CONNECTION_FAILED"},
+		"too late": {func(s *screen) {
 			s.startTimeout = 20 * time.Millisecond
 			s.procs.Handler = func(ctx context.Context, _ port.Cmd) (port.Result, error) {
 				<-ctx.Done()
 				return port.Result{}, ctx.Err()
 			}
-		},
+		}, desktopNotStarted},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := newScreenWith(t, edit)
+			s := newScreenWith(t, tc.edit)
 			nextOf[statusMsg](s)
 			s.press(key('o'))
 			nextOf[pinMsg](s)
@@ -2024,7 +2030,7 @@ func TestScreenDesktopNotStarted(t *testing.T) {
 			s.wantStarted(1)
 			s.wantOpened()
 			got := s.view()
-			if !strings.Contains(flat(s.raw()), strings.ReplaceAll(desktopNotStarted, " ", "")) || strings.Contains(got, "Desktop") || strings.Contains(got, waitingDesktop) {
+			if !strings.Contains(flat(s.raw()), strings.ReplaceAll(tc.want, " ", "")) || strings.Contains(got, "Desktop") || strings.Contains(got, waitingDesktop) {
 				t.Errorf("screen\n%s", got)
 			}
 			if m := s.model(); m.waiting != "" || m.opening {
@@ -2035,8 +2041,25 @@ func TestScreenDesktopNotStarted(t *testing.T) {
 			}
 		})
 	}
-	if verify.StartDesktopTimeout != 75*time.Second {
-		t.Errorf("the start may take %v", verify.StartDesktopTimeout)
+}
+
+// R10: the start has the time that a desktop needs, not that of the check.
+func TestScreenDesktopStartTime(t *testing.T) {
+	var left time.Duration
+	s := newScreenWith(t, func(s *screen) {
+		s.procs.Handler = func(ctx context.Context, _ port.Cmd) (port.Result, error) {
+			if end, ok := ctx.Deadline(); ok {
+				left = time.Until(end)
+			}
+			return port.Result{}, nil
+		}
+	})
+	nextOf[statusMsg](s)
+	s.press(key('o'))
+	nextOf[pinMsg](s)
+	nextOf[startedMsg](s)
+	if left <= 60*time.Second || left > 75*time.Second {
+		t.Errorf("%v left for the start", left)
 	}
 }
 
@@ -2177,7 +2200,7 @@ func TestScreenDesktopQuitStarting(t *testing.T) {
 	s.press(key('q'))
 	nextOf[tea.QuitMsg](s)
 	close(held)
-	if msg := <-s.msgs; msg != (startedMsg{address: fxURL}) {
+	if msg := <-s.msgs; msg != (startedMsg{address: fxURL, start: verify.DesktopRuns}) {
 		t.Errorf("%+v", msg)
 	}
 	s.wantOpened()

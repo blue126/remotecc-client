@@ -147,7 +147,7 @@ type (
 	// startedMsg is the end of starting the desktop at address.
 	startedMsg struct {
 		address string
-		err     error
+		start   verify.Start
 	}
 	// openedMsg is the end of opening address in the browser.
 	openedMsg struct {
@@ -347,13 +347,19 @@ func (m model) update(msg tea.Msg) (model, tea.Cmd) {
 		m.waiting, m.opening = "", false
 		return m, nil
 	case startedMsg:
-		if msg.err != nil {
-			m.waiting, m.opening = "", false
+		switch msg.start {
+		case verify.DesktopRuns:
+			m.waiting = waitingBrowser
+			return m, m.open(msg.address)
+		case verify.DesktopHostKey:
+			m.done = &outcome{action: menuDesktop, code: codes.SSHHostKeyMismatch}
+		case verify.DesktopNoSSH:
+			m.done = &outcome{action: menuDesktop, code: codes.SSHConnectionFailed}
+		default:
 			m.done = &outcome{lines: []string{yellow.Render(desktopNotStarted)}}
-			return m, nil
 		}
-		m.waiting = waitingBrowser
-		return m, m.open(msg.address)
+		m.waiting, m.opening = "", false
+		return m, nil
 	case openedMsg:
 		m.waiting, m.opening = "", false
 		m.done = &outcome{lines: []string{green.Render(desktopOpened)}}
@@ -730,7 +736,7 @@ func (m model) start(d desktop) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		return startedMsg{address: d.address, err: verify.StartDesktop(ctx, p, d.stateDir, d.vmHostname)}
+		return startedMsg{address: d.address, start: verify.StartDesktop(ctx, p, d.stateDir, d.vmHostname)}
 	}
 }
 
