@@ -57,6 +57,8 @@ type env struct {
 	hub   fakehub.Key
 	files paths.StateFileSet
 	own   int // writes of the test
+	// updates are the files that only a daemon with updates reads.
+	updates []string
 
 	lock  *fake.InstanceLock
 	fs    *fake.PrivFS
@@ -605,9 +607,9 @@ func (e *env) checkEnd() {
 	if n := len(e.fs.Writes()); n != e.own+1 { // and the directory
 		e.t.Errorf("%d writes, %d of the test", n, e.own+1)
 	}
-	allowed := []string{e.files.State.Path, e.files.Device.Path, e.files.WGKey.Path}
+	allowed := append([]string{e.files.State.Path, e.files.Device.Path, e.files.WGKey.Path}, e.updates...)
 	for _, r := range e.fs.Reads() {
-		if isInstallCheck(r, e.roots) {
+		if isInstallCheck(r, e.roots) || r.Op == "ReadDir" && slices.Contains(e.updates, r.Path) {
 			continue
 		}
 		if r.Op != "ReadFile" || !slices.Contains(allowed, r.Path) {

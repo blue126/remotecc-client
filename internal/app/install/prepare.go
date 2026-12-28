@@ -57,9 +57,11 @@ func layoutOf(roots paths.Roots, version string) (layout, error) {
 //     (see removeStaleConfigs), before anything else changes; whatever
 //     becomes of them leaves the result as it is.
 //  3. A running daemon is stopped through the service manager. When it
-//     ran, or validate left the check to here, no interface other than a
+//     ran, the version is checked once more: the daemon may have verified a
+//     higher release meanwhile. When it ran, or validate left the check to
+//     here, no interface other than a
 //     confirmed legacy tunnel may hold the workspace or the device address
-//     (ROUTE_CONFLICT); the daemon is started again then, and nothing in
+//     (ROUTE_CONFLICT). The daemon is started again then, and nothing in
 //     the install directory has changed but the data root and install.log.
 //  4. The binary goes to versions/<version>/remotecc and current is switched
 //     to it; wg.key is created, kept or replaced; Commit writes
@@ -118,8 +120,8 @@ func prepare(deps Deps, p *plan, then func(prior port.ServiceStatus) Result) Res
 	if err != nil {
 		return *p.recordError(err)
 	}
-	if res := p.checkVersion(deps.Version, record.HighestRelease); res != nil {
-		return *res
+	if code, d := versionProblem(deps.Version, record.HighestRelease); code != "" {
+		return fail(code, d)
 	}
 	p.removeStaleConfigs(deps)
 
@@ -145,6 +147,17 @@ func prepare(deps Deps, p *plan, then func(prior port.ServiceStatus) Result) Res
 			}
 		}
 		return fail(code, d)
+	}
+	// The daemon that ran may have verified a higher release since the check
+	// under the lock. It has stopped, so the record is final now.
+	if running {
+		record, err := p.store.AntiRollback()
+		if err != nil {
+			return restore(recordCode(err))
+		}
+		if code, d := versionProblem(deps.Version, record.HighestRelease); code != "" {
+			return restore(code, d)
+		}
 	}
 	// The interface of a daemon that ran is gone now: what still holds the
 	// workspace or the device address is someone else. A check validate

@@ -4,14 +4,18 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"runtime"
 
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/tun"
 
+	"github.com/blue126/remotecc-client/internal/buildinfo"
 	"github.com/blue126/remotecc-client/internal/core/codes"
 	"github.com/blue126/remotecc-client/internal/core/control"
 	"github.com/blue126/remotecc-client/internal/core/paths"
 	"github.com/blue126/remotecc-client/internal/core/state"
+	"github.com/blue126/remotecc-client/internal/core/trust"
+	"github.com/blue126/remotecc-client/internal/core/update"
 	"github.com/blue126/remotecc-client/internal/port"
 )
 
@@ -49,6 +53,12 @@ type Deps struct {
 	// the command is refused. The files belong to it alone: FS never opens
 	// them.
 	Logs LogReader
+	// Fetcher downloads updates. Without it, and in a development build,
+	// there are none: the daemon does not look for them, check-update is
+	// refused, and staged/ and the highest version seen stay as they are.
+	Fetcher port.Fetcher
+	// UpdateKeys verify the manifest of an update.
+	UpdateKeys trust.ReleaseKeys
 }
 
 // ErrCleanup reports that the configuration of an interface may still be
@@ -165,6 +175,16 @@ func locked(ctx context.Context, deps Deps, up upFunc, log *logger) error {
 		control.CmdRoute:        control.Handle(c.route),
 		control.CmdSetAutoCheck: control.Handle(c.setAutoCheck),
 	}
+	if deps.Fetcher != nil && deps.Version != buildinfo.DevVersion {
+		c.updater, err = update.NewUpdater(update.Config{
+			Current: deps.Version, OS: runtime.GOOS, Arch: runtime.GOARCH, Roots: deps.Roots,
+			Keys: deps.UpdateKeys, Store: store, FS: deps.FS, Fetcher: deps.Fetcher, Clock: deps.Clock,
+		})
+		if err != nil {
+			return startFailed(log, reasonRoots, "invalid directories", err)
+		}
+		handlers[control.CmdCheckUpdate] = control.Handle(c.checkUpdate)
+	}
 	if deps.Logs != nil {
 		handlers[control.CmdLogs] = control.Handle(newLogPager(deps.Logs).logs)
 	}
@@ -208,6 +228,7 @@ func locked(ctx context.Context, deps Deps, up upFunc, log *logger) error {
 	defer unfollow()
 	c.follow(events)
 	c.start()
+	c.startUpdates(events)
 	err = srv.Serve(ctx, ln) // closes ln, also when ctx was cancelled meanwhile
 	reason := reasonRequested
 	if err != nil {

@@ -118,7 +118,8 @@ func (c *controller) route(ctx context.Context, args control.RouteArgs) (control
 
 // setAutoCheck handles control.CmdSetAutoCheck: it writes the switch to
 // state.json, and status reports it from then on. When the write fails,
-// both stay as they were.
+// both stay as they were. Turned on, the first automatic check is as long
+// away as after a start; turned off, a check that runs goes on.
 func (c *controller) setAutoCheck(_ context.Context, args control.AutoCheckArgs) (control.Result, error) {
 	on := args.State == control.SwitchOn
 	c.autoCheckWrite.Lock()
@@ -131,6 +132,9 @@ func (c *controller) setAutoCheck(_ context.Context, args control.AutoCheckArgs)
 	c.update(func() {
 		changed = c.autoCheck != on
 		c.autoCheck = on
+		if changed {
+			c.scheduleCheck(firstCheck)
+		}
 	})
 	if changed {
 		reason := reasonOff
@@ -183,6 +187,11 @@ func (c *controller) snapshot() control.StatusData {
 		Tunnel:           control.TunnelStateDown,
 		EmployeeStateDir: c.stateDir,
 		AccelJoin:        control.AccelJoinNone,
+	}
+	if c.updater != nil {
+		if v := c.updater.Pending(); v != "" {
+			data.PendingUpdate = &v
+		}
 	}
 	if c.problem != "" {
 		problem := c.problem

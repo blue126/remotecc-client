@@ -64,12 +64,60 @@ func versionBinary(goos string, roots Roots, version string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	name := "remotecc"
-	if goos == "windows" {
-		name += ".exe"
-	}
-	return join(goos, dir, name), nil
+	return join(goos, dir, programName(goos)), nil
 }
+
+// programName is the file name of the program.
+func programName(goos string) string {
+	if goos == "windows" {
+		return "remotecc.exe"
+	}
+	return "remotecc"
+}
+
+// stagedDirName is the directory of the program root that holds the update
+// that waits to be installed (AD-8).
+const stagedDirName = "staged"
+
+// StagedDirMode is the mode of staged/.
+const StagedDirMode = programDirMode
+
+// StagedSet is staged/ and the three files in it: the program of an update,
+// and its release manifest with the signature, as they were downloaded. It
+// holds nothing else.
+type StagedSet struct {
+	Dir string
+	// Program is the program, with the name that it has once installed.
+	Program File
+	// Manifest is remotecc-release.json.
+	Manifest File
+	// Signature is remotecc-release.json.minisig.
+	Signature File
+}
+
+// stagedMetaMode is the mode of the manifest and its signature, which are
+// public.
+const stagedMetaMode fs.FileMode = 0o644
+
+// Staged returns staged/ in the program root and its files, or ErrRoots.
+func Staged(roots Roots) (StagedSet, error) { return staged(runtime.GOOS, roots) }
+
+func staged(goos string, roots Roots) (StagedSet, error) {
+	if !isAbs(goos, roots.Program) || !isAbs(goos, roots.Data) {
+		return StagedSet{}, ErrRoots
+	}
+	dir := join(goos, roots.Program, stagedDirName)
+	return StagedSet{
+		Dir:       dir,
+		Program:   File{Path: join(goos, dir, programName(goos)), Mode: ProgramMode},
+		Manifest:  File{Path: join(goos, dir, "remotecc-release.json"), Mode: stagedMetaMode},
+		Signature: File{Path: join(goos, dir, "remotecc-release.json.minisig"), Mode: stagedMetaMode},
+	}, nil
+}
+
+// Entry returns the path of the entry of staged/ called name, one of those
+// that reading the directory gave.
+func (s StagedSet) Entry(name string) string { return join(runtime.GOOS, s.Dir, name) }
 
 // CurrentLink returns the current symbolic link of the program root and the
 // target it gets for version: relative to the program root, so that the link

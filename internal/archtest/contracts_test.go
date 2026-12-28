@@ -90,6 +90,10 @@ var (
 	// Only this exact prefix is exempt; what follows it is still scanned.
 	releasesURL = "https://github.com/blue126/remotecc-client/releases/"
 
+	// redirectText are the hosts that releases.md lets a download be
+	// redirected to, in exactly its words.
+	redirectText = "`github.com` or a subdomain of `githubusercontent.com`"
+
 	dottedToken = regexp.MustCompile(`[0-9A-Za-z_]+(?:\.[0-9A-Za-z_]+)+`)
 	urlHost     = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://(?:[^\s/@"'<>]*@)?([A-Za-z0-9._-]+)`)
 	hostToken   = regexp.MustCompile(`[0-9A-Za-z_-]+(?:\.[0-9A-Za-z_-]+)+`)
@@ -154,6 +158,7 @@ func addressProblems(p part) []string {
 			text = strings.ReplaceAll(text, `"`+uri+`"`, `""`)
 		}
 		text = strings.ReplaceAll(text, releasesURL, " ")
+		text = strings.ReplaceAll(text, redirectText, " ")
 		for _, tok := range dottedToken.FindAllString(text, -1) {
 			if isIPv4Shaped(tok) {
 				report(tok)

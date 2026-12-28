@@ -2,7 +2,9 @@ package paths
 
 import (
 	"errors"
+	"path"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 )
@@ -51,6 +53,47 @@ func TestVersionPaths(t *testing.T) {
 	}
 	if _, _, err := currentLink("windows", win, "1.0.0"); !errors.Is(err, ErrNoCurrent) {
 		t.Errorf("windows current: %v", err)
+	}
+}
+
+func TestStaged(t *testing.T) {
+	r := installRoot + "/staged"
+	got, err := staged("darwin", darwinRoots)
+	want := StagedSet{
+		Dir:       r,
+		Program:   File{Path: r + "/remotecc", Mode: 0o755},
+		Manifest:  File{Path: r + "/remotecc-release.json", Mode: 0o644},
+		Signature: File{Path: r + "/remotecc-release.json.minisig", Mode: 0o644},
+	}
+	if err != nil || got != want {
+		t.Errorf("%+v, %v", got, err)
+	}
+	win, err := staged("windows", Roots{Program: `C:\p`, Data: `D:\d`})
+	if err != nil || win.Dir != `C:\p\staged` || win.Program.Path != `C:\p\staged\remotecc.exe` || win.Manifest.Path != `C:\p\staged\remotecc-release.json` {
+		t.Errorf("windows: %+v, %v", win, err)
+	}
+	if _, err := staged("darwin", Roots{Program: "rel", Data: "/x"}); !errors.Is(err, ErrRoots) {
+		t.Errorf("relative roots: %v", err)
+	}
+
+	// The install check and uninstall know the directory; uninstall takes
+	// every file in it.
+	table, err := installTable("darwin", darwinRoots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(table, InstallEntry{Path: got.Dir, Kind: KindDir, Mode: StagedDirMode}) {
+		t.Error("staged/ is not in the install table")
+	}
+	entries, err := uninstallEntries("darwin", darwinRoots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(entries, func(e UninstallEntry) bool { return e.Path == got.Dir })
+	for _, f := range []File{got.Program, got.Manifest, got.Signature} {
+		if i < 0 || !entries[i].Contents[0].Matches(path.Base(f.Path), f.Mode) {
+			t.Errorf("uninstall does not remove %s", f.Path)
+		}
 	}
 }
 

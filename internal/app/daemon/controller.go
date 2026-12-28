@@ -14,6 +14,7 @@ import (
 	"github.com/blue126/remotecc-client/internal/core/codes"
 	"github.com/blue126/remotecc-client/internal/core/state"
 	"github.com/blue126/remotecc-client/internal/core/tunnel"
+	"github.com/blue126/remotecc-client/internal/core/update"
 	"github.com/blue126/remotecc-client/internal/port"
 )
 
@@ -108,6 +109,14 @@ type controller struct {
 	// auto_check to state.json and then sets autoCheck, so that autoCheck
 	// ends up as the last write left it in state.json.
 	autoCheckWrite sync.Mutex
+
+	updater *update.Updater // nil without updates; set before anything runs
+	// updates is the context of the checks for updates. It ends with the
+	// daemon, not with the request that asked for one.
+	updates context.Context
+	// nextCheck is the timer of the next automatic check; not running while
+	// they are off.
+	nextCheck *timer
 }
 
 // generation is the time between two changes by down, or the end.
@@ -258,6 +267,7 @@ func (c *controller) halt() {
 		return
 	}
 	c.stopped = true
+	c.nextCheck.stop()
 	c.renew(reasonStopping)
 	c.gen.cancel()
 	for _, ch := range c.changes {

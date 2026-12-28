@@ -213,11 +213,11 @@ const (
 	// UpdateDowngradeRejected means the release manifest names a version
 	// lower than the current or highest seen one.
 	UpdateDowngradeRejected Code = "UPDATE_DOWNGRADE_REJECTED"
-	// UpdateTooLarge means the artifact exceeds the size limit.
-	// [ASSUMPTION]
+	// UpdateTooLarge means the program is larger than the release manifest
+	// says; the download was stopped.
 	UpdateTooLarge Code = "UPDATE_TOO_LARGE"
 	// UpdateFetchFailed means the update could not be downloaded from the
-	// release source. [ASSUMPTION]
+	// release source, or its manifest or signature exceeds the size limit.
 	UpdateFetchFailed Code = "UPDATE_FETCH_FAILED"
 	// UpdateTrialFailed means the new version failed its trial run and was
 	// not switched to. [ASSUMPTION]

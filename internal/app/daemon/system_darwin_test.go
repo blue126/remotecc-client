@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/blue126/remotecc-client/internal/core/paths"
+	"github.com/blue126/remotecc-client/internal/core/trust"
 	"github.com/blue126/remotecc-client/internal/platform/darwin"
 )
 
@@ -27,6 +28,9 @@ func TestSystemPorts(t *testing.T) {
 		"Resolver":  reflect.TypeOf(d.Resolver) == reflect.TypeFor[*darwin.Resolver](),
 		"NetEvents": reflect.TypeOf(d.NetEvents) == reflect.TypeFor[*darwin.NetEvents](),
 		"OpenTUN":   d.OpenTUN != nil,
+		"Fetcher":   reflect.TypeOf(d.Fetcher) == reflect.TypeFor[*darwin.Fetcher](),
+		"UpdateKeys": reflect.DeepEqual(d.UpdateKeys, trust.EmbeddedReleaseKeys()) &&
+			!reflect.DeepEqual(d.UpdateKeys, trust.ReleaseKeys{}),
 		// Filled in by runOn, or left to their defaults.
 		"Version": d.Version == "", "Roots": d.Roots == paths.Roots{}, "Bind": d.Bind == nil, "Log": d.Log == nil, "Logs": d.Logs == nil,
 	} {

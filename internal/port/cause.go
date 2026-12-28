@@ -12,6 +12,7 @@ import (
 var causes = []error{
 	fs.ErrInvalid, fs.ErrPermission, fs.ErrExist, fs.ErrNotExist, fs.ErrClosed,
 	context.Canceled, context.DeadlineExceeded, ErrRouteConflict,
+	ErrTooLarge, ErrHTTPStatus, ErrRedirect,
 }
 
 // Cause returns what is known about the cause of an error that came from a

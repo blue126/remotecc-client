@@ -6,13 +6,16 @@ import (
 	"io/fs"
 	"log/slog"
 	"net"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/blue126/remotecc-client/internal/core/codes"
 	"github.com/blue126/remotecc-client/internal/core/control"
 	"github.com/blue126/remotecc-client/internal/core/state"
 	"github.com/blue126/remotecc-client/internal/core/tunnel"
+	"github.com/blue126/remotecc-client/internal/core/update"
 	"github.com/blue126/remotecc-client/internal/port"
 )
 
@@ -57,6 +60,13 @@ const (
 	// Of the automatic update check.
 	msgAutoCheckChanged = "auto_check_changed"
 	msgAutoCheckFailed  = "auto_check_change_failed"
+	// Of updates: a check found nothing wrong, a new version waits to be
+	// installed, a check failed, and what was left in staged/ was removed at
+	// the start, or could not be.
+	msgUpdateChecked   = "update_checked"
+	msgUpdateStaged    = "update_staged"
+	msgUpdateFailed    = "update_check_failed"
+	msgUpdateDiscarded = "update_discarded"
 )
 
 // Reasons.
@@ -112,6 +122,10 @@ const (
 	// Of msgAutoCheckChanged. msgAutoCheckFailed has those of fileReason.
 	reasonOn  = "on"
 	reasonOff = "off"
+	// Of msgUpdateDiscarded, along with those of updateReason, which are also
+	// those of msgUpdateFailed: the version is running already, or was
+	// rejected.
+	reasonNotNeeded = "not_needed"
 	// Of msgCleanupFailed.
 	reasonClose = "close"
 	reasonReset = "reset"
@@ -153,6 +167,9 @@ var sentinels = []struct {
 	{context.DeadlineExceeded, "deadline_exceeded"},
 	{net.ErrClosed, "connection_closed"},
 	{port.ErrRouteConflict, "route_conflict"},
+	{port.ErrTooLarge, "too_large"},
+	{port.ErrHTTPStatus, "http_status"},
+	{port.ErrRedirect, "redirect_refused"},
 }
 
 // causeOf returns the cause of an error. It takes nothing from the error but
@@ -178,7 +195,7 @@ func causeOf(err error) cause {
 	return c
 }
 
-// resolveCause is causeOf for an error of a resolver.
+// resolveCause is causeOf for an error of a resolver, or of a download.
 func resolveCause(err error) cause {
 	var dns *net.DNSError
 	if errors.As(err, &dns) {
@@ -204,6 +221,19 @@ func fileReason(name string, err error) string {
 		return name + "_unreadable"
 	}
 	return name + "_failed"
+}
+
+// updateReason is the reason for an error of core/update: its result code in
+// lower case.
+func updateReason(err error) string {
+	var e *update.Error
+	switch {
+	case errors.Is(err, update.ErrNotNeeded):
+		return reasonNotNeeded
+	case errors.As(err, &e):
+		return strings.ToLower(string(e.Code))
+	}
+	return strings.ToLower(string(codes.InternalError))
 }
 
 // upReasons are the reasons for the errors of tunnel.Up.

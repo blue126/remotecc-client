@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"github.com/blue126/remotecc-client/internal/core/paths"
+	"github.com/blue126/remotecc-client/internal/core/trust"
 	"github.com/blue126/remotecc-client/internal/platform/darwin"
 )
 
@@ -34,6 +35,9 @@ func systemPorts(_ paths.Roots, lock paths.File) Deps {
 		Resolver:  darwin.NewResolver(),
 		NetEvents: darwin.NewNetEvents(),
 		OpenTUN:   net.OpenTUN,
+		Fetcher:   darwin.NewFetcher(),
+
+		UpdateKeys: trust.EmbeddedReleaseKeys(),
 	}
 }
 

@@ -98,7 +98,7 @@ func installTable(goos string, roots Roots) ([]InstallEntry, error) {
 	table := []InstallEntry{
 		{Path: prog("versions"), Kind: KindDir, Mode: programDirMode},
 		{Path: prog("current"), Kind: KindSymlink},
-		{Path: prog("staged"), Kind: KindDir, Mode: programDirMode},
+		{Path: prog(stagedDirName), Kind: KindDir, Mode: programDirMode},
 		{Path: path.Dir(logs.Path), Kind: KindDir, Mode: LogDirMode},
 	}
 	// The directory of the control endpoint, where it is in the install
