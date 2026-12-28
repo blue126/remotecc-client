@@ -53,7 +53,7 @@ The result codes of one category share one exit code; only exit code 0 means suc
 | `ROUTE_CONFLICT` | 工作区地址或设备地址被另一个网络接口占用，remotecc 不会改动对方。 | 断开占用该地址的其他 VPN 或隧道后重试；冲突消失后连接会自动恢复。 | 5 |
 | `ALREADY_RUNNING` | 这台设备上已有一个守护进程在运行，本次启动已退出。 | 无需操作；不要手动启动第二个守护进程。 | 5 |
 | `CONTROL_BUSY` | 守护进程的控制连接数已达上限，本次连接被关闭。 | 关闭多余的 remotecc 窗口，稍后重试。 | 5 |
-| `UPDATE_BUSY` | 更新正在进行中，或当前没有可以应用的更新，本次请求没有执行。 | 稍后重试；没有待安装的更新时先检查更新。 | 5 |
+| `UPDATE_BUSY` | 更新正在进行中，或当前没有可以应用的更新。 | 几分钟后查看状态；没有待安装的更新时先检查更新。 | 5 |
 | `INSTALL_ROLLED_BACK` | 切换到新隧道时失败，安装已撤销，连接恢复到安装之前的状态。 | 原有连接可以继续使用；重新运行安装，再次失败时把命令输出交给管理员。 | 6 |
 | `INSTALLED_VERIFY_FAILED` | 客户端已安装，但连接验证没有通过；输出中另有 verify 的结果码。 | 按输出中 verify 结果码的下一步处理，然后重新运行安装。 | 6 |
 | `SSH_CONFIG_UNSAFE` | \~/.ssh/config 是符号链接、硬链接或特殊文件，remotecc 没有改动 \~/.ssh，其余安装步骤已完成。 | 把 \~/.ssh/config 换成普通文件，然后重新运行安装。 | 6 |
@@ -112,7 +112,7 @@ The command line shows only English: in a terminal the label, meaning and next s
 | `ROUTE_CONFLICT` | Route conflict | The workspace or device address is taken by another network interface; remotecc does not change it. | Disconnect the other VPN or tunnel that uses the address and try again; the connection recovers once the conflict is gone. |
 | `ALREADY_RUNNING` | Already running | A daemon is already running on this device; this one exited. | Nothing to do; do not start a second daemon by hand. |
 | `CONTROL_BUSY` | Daemon busy | The daemon has reached its limit of control connections; this one was closed. | Close extra remotecc windows and try again later. |
-| `UPDATE_BUSY` | Update not possible now | An update is in progress, or there is no update to apply; the request was not carried out. | Try again later; with no pending update, check for updates first. |
+| `UPDATE_BUSY` | Update not possible now | An update is in progress, or there is no update to apply. | Run remotecc status in a few minutes; with no pending update, check for updates first. |
 | `INSTALL_ROLLED_BACK` | Install rolled back | Switching to the new tunnel failed; the install was undone and the connection is as it was before. | The previous connection still works; run the install again, and if it fails again give the output to your administrator. |
 | `INSTALLED_VERIFY_FAILED` | Installed, verification failed | remotecc is installed, but the connection check failed; the output also shows the result code of verify. | Follow the next step of that verify result code, then run the install again. |
 | `SSH_CONFIG_UNSAFE` | ssh config left alone | \~/.ssh/config is a symbolic link, hard link or special file; remotecc left \~/.ssh alone and finished the other install steps. | Replace \~/.ssh/config with a plain file, then run the install again. |

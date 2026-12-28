@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -27,6 +28,9 @@ const (
 	// the answer, and this the rest. It is at least as long as both, so
 	// that the answer of a slow up arrives.
 	actionTimeout = control.CommandTimeout + 2*control.ClientTimeout
+	// updateTimeout is actionTimeout for apply-update, whose answer may
+	// take longer.
+	updateTimeout = control.UpdateTimeout + 2*control.ClientTimeout
 	// pinTimeout bounds the check of the certificate of the desktop (R10).
 	pinTimeout = 5 * time.Second
 )
@@ -78,16 +82,19 @@ type Deps struct {
 // canOpen reports whether the program can check, start and open the desktop.
 func (d Deps) canOpen() bool { return d.Fetcher != nil && d.Procs != nil && d.Browser != nil }
 
-// timeouts returns the bounds of a query and of a command.
-func (d Deps) timeouts() (query, action time.Duration) {
-	query, action = queryTimeout, actionTimeout
-	if d.queryTimeout > 0 {
-		query = d.queryTimeout
+// timeoutOf returns the bound of the command cmd, status included.
+func (d Deps) timeoutOf(cmd string) time.Duration {
+	bound, replaced := actionTimeout, d.actionTimeout
+	switch cmd {
+	case control.CmdStatus:
+		bound, replaced = queryTimeout, d.queryTimeout
+	case control.CmdApplyUpdate:
+		bound = updateTimeout
 	}
-	if d.actionTimeout > 0 {
-		action = d.actionTimeout
+	if replaced > 0 {
+		return replaced
 	}
-	return query, action
+	return bound
 }
 
 // Run shows the status screen, full screen, with in as the keyboard and out
@@ -95,8 +102,8 @@ func (d Deps) timeouts() (query, action time.Duration) {
 //
 // Enter on 进入工作区, the item of the menu selected by default, with a
 // status known, ends it with that status and true; q, Esc (without the
-// list of routes open), Ctrl-C or Enter on 退出 end it with false. The
-// error says that the screen could not run.
+// list of routes or the question about an update open), Ctrl-C or Enter on
+// 退出 end it with false. The error says that the screen could not run.
 func (d Deps) Run(in io.Reader, out io.Writer) (control.StatusData, bool, error) {
 	opts := append([]tea.ProgramOption{tea.WithInput(in), tea.WithOutput(out)}, d.options...)
 	final, err := tea.NewProgram(newModel(d), opts...).Run()
@@ -138,6 +145,8 @@ type (
 		// showed them.
 		route, previous string
 		up              bool
+		// version is the update that apply-update installs.
+		version string
 	}
 	// pinMsg is the outcome of the check of the certificate of desktop.
 	pinMsg struct {
@@ -199,6 +208,12 @@ type model struct {
 	cursor  int    // the index of the route under the cursor of the list
 	watch   *watch // the watch of the last route switch, nil without one
 	watches int    // the id of the latest watch; a message of an earlier one is dropped
+
+	// confirming is the version of the update that the screen asks about,
+	// empty while it does not; choice is the index of the answer under the
+	// cursor.
+	confirming string
+	choice     int
 
 	// direct is when the key turned 加速 off, zero once a handshake since
 	// then shows that 普通 works (see settleDirect).
@@ -273,6 +288,15 @@ func (m model) update(msg tea.Msg) (model, tea.Cmd) {
 		if len(routesOf(m.status)) == 0 || accelSwitch(m.status) {
 			m.listing = false // nothing to pick from
 		}
+		if m.confirming != "" && m.confirming != pendingOf(m.status) {
+			// It asks about another update, or none. A further Enter must
+			// not run the item that took the place of 安装.
+			m.confirming, m.sel, m.selIndex = "", itemEnter, 0
+			if m.status != nil {
+				m.note = updateChanged
+			}
+		}
+		m.settleUpdated()
 		m.follow()
 		m.settleDirect()
 		if !m.hurry && (dialling(m.status) || !m.direct.IsZero() && m.now.Sub(m.direct) < hurryTime) {
@@ -292,6 +316,15 @@ func (m model) update(msg tea.Msg) (model, tea.Cmd) {
 			m.direct = time.Time{} // 加速 was not turned off
 		}
 		m.done = &outcome{action: msg.action, code: msg.code, late: msg.late, sent: msg.sent}
+		if msg.version != "" {
+			// The other answers have the copy of their code.
+			switch {
+			case msg.late && msg.sent:
+				m.done = &outcome{lines: []string{msg.action + "：" + yellow.Render(updateUnknown)}}
+			case !msg.late && msg.code == codes.OK:
+				m.done = &outcome{lines: []string{green.Render(updatedText(msg.version))}, updated: msg.version}
+			}
+		}
 		if msg.action == actionAutoCheck && !msg.late && msg.code == codes.OK && m.status != nil {
 			// The value set until the next status shows it, so that a again
 			// sends the opposite of it.
@@ -421,6 +454,22 @@ func (m *model) follow() {
 	}
 }
 
+// settleUpdated applies the status just taken to the line about an update
+// that was installed: it goes once the update was undone, and says nothing
+// of the restart once the new version runs.
+func (m *model) settleUpdated() {
+	if m.done == nil || m.done.updated == "" || m.status == nil {
+		return
+	}
+	v := m.done.updated
+	switch {
+	case verify.UpdateProblem(*m.status) != "":
+		m.done = nil
+	case m.status.Version == v:
+		m.done = &outcome{lines: []string{green.Render(fmt.Sprintf(updatedRuns, v))}, updated: v}
+	}
+}
+
 // settleDirect ends the wait for a handshake over 普通 with one since the key
 // that turned 加速 off, or when the status is no longer about that. The
 // handshake has whole seconds, cut off, as in follow.
@@ -448,18 +497,18 @@ func keyName(k tea.KeyPressMsg) string {
 }
 
 // steps are the keys that move the selection of the menu, or the cursor
-// of the list, and by how much.
+// of an open list, and by how much.
 var steps = map[string]int{"up": -1, "k": -1, "down": 1, "j": 1}
 
 // key handles one key. The arrows (and k, j) move the selection of the
 // menu, or the cursor of the open list; Enter runs the selected item as
 // its key does, or picks the route under the cursor. Esc closes an open
-// list before it quits.
+// list before it quits. The question about an update is a list too.
 func (m model) key(k tea.KeyPressMsg) (model, tea.Cmd) {
 	name := keyName(k)
 	m.note = ""
-	if name == "esc" && m.listing && m.waiting == "" {
-		m.listing = false
+	if name == "esc" && (m.listing || m.confirming != "") && m.waiting == "" {
+		m.listing, m.confirming = false, ""
 		return m, nil
 	}
 	switch name {
@@ -470,14 +519,20 @@ func (m model) key(k tea.KeyPressMsg) (model, tea.Cmd) {
 		return m, nil // the quit keys alone, until the answer comes
 	}
 	if step, ok := steps[name]; ok {
-		if m.listing {
+		switch {
+		case m.confirming != "":
+			m.choice = clamp(m.choice+step, 0, len(confirmChoices)-1)
+		case m.listing:
 			m.cursor = clamp(m.listCursor()+step, 0, max(len(routesOf(m.status))-1, 0))
-		} else {
+		default:
 			m.move(step)
 		}
 		return m, nil
 	}
 	if name == "enter" {
+		if m.confirming != "" {
+			return m.decide(m.choice)
+		}
 		if m.listing {
 			return m.pick(m.listCursor() + 1)
 		}
@@ -491,10 +546,28 @@ func (m model) key(k tea.KeyPressMsg) (model, tea.Cmd) {
 			return m, tea.Quit
 		}
 	}
-	if i, ok := digit(name); ok && m.listing {
+	if i, ok := digit(name); ok && m.confirming != "" {
+		return m.decide(i - 1)
+	} else if ok && m.listing {
 		return m.pick(i)
 	}
+	asked := m.confirming != ""
+	if slices.Contains([]string{"s", "r", "c", "d", "a", "o", "u"}, name) {
+		m.confirming = "" // another action, or u again
+	}
 	switch name {
+	case "u":
+		m.listing = false
+		switch {
+		case asked:
+		case m.status == nil:
+			m.note = needUpdateStatus
+		case pendingOf(m.status) == "":
+			m.note = noUpdate
+		default:
+			m.confirming, m.choice = pendingOf(m.status), chooseLater
+		}
+		return m, nil
 	case "s":
 		if accelSwitch(m.status) {
 			return m.toggleAccel()
@@ -517,7 +590,7 @@ func (m model) key(k tea.KeyPressMsg) (model, tea.Cmd) {
 		if back == "" {
 			break // the hint
 		}
-		m.watch, m.listing, m.done, m.waiting = nil, false, nil, waitingBack
+		m.watch, m.listing, m.confirming, m.done, m.waiting = nil, false, "", nil, waitingBack
 		return m, m.act(actionMsg{action: actionBack, route: back}, control.CmdRoute, control.RouteArgs{Name: back})
 	}
 	if m.listing && slices.Contains([]string{"r", "c", "d", "a", "o"}, name) {
@@ -613,6 +686,26 @@ func (m model) pick(i int) (model, tea.Cmd) {
 	return m, m.act(msg, control.CmdRoute, control.RouteArgs{Name: msg.route})
 }
 
+// decide answers the question about the update with the choice i: it sends
+// apply-update, or closes the question. The watch of a route switch ends with
+// the first, as the tunnel goes down.
+func (m model) decide(i int) (model, tea.Cmd) {
+	version := m.confirming
+	switch i {
+	case chooseInstall:
+		m.confirming, m.watch, m.done, m.waiting = "", nil, nil, installingText(version)
+		// The item goes once the update is installed, and a further Enter
+		// must not run the one that takes its place.
+		m.sel, m.selIndex = itemEnter, 0
+		return m, m.act(actionMsg{action: installText(version), version: version}, control.CmdApplyUpdate, nil)
+	case chooseLater:
+		m.confirming = ""
+	default:
+		m.note = confirmHint
+	}
+	return m, nil
+}
+
 // toggleAccel turns 加速 on or off: it selects the route that the item of
 // the menu says. No watch follows, as the daemon falls back by itself.
 func (m model) toggleAccel() (model, tea.Cmd) {
@@ -652,7 +745,7 @@ func (m model) view() view {
 		now: m.now, loc: m.deps.Location, version: m.deps.Version, recovery: m.recovery,
 		toDirect: !m.direct.IsZero() && !m.commanding(),
 		browser:  m.deps.canOpen(),
-		listing:  m.listing, cursor: m.cursor, sel: m.sel, selIndex: m.selIndex,
+		listing:  m.listing, cursor: m.cursor, confirming: m.confirming, choice: m.choice, sel: m.sel, selIndex: m.selIndex,
 		width: m.width, height: m.height, colorless: m.colorless,
 	}
 	if w := m.watch; w != nil && w.prompt {
@@ -668,7 +761,7 @@ func (m model) view() view {
 // query asks the daemon for its status, as query seq.
 func (m model) query() tea.Cmd {
 	d, seq := m.deps, m.seq
-	timeout, _ := d.timeouts()
+	timeout := d.timeoutOf(control.CmdStatus)
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
@@ -691,7 +784,7 @@ func (m model) query() tea.Cmd {
 // in time, or whose answer got lost, leaves the outcome to the next status.
 func (m model) act(msg actionMsg, cmd string, args any) tea.Cmd {
 	d := m.deps
-	_, timeout := d.timeouts()
+	timeout := d.timeoutOf(cmd)
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()

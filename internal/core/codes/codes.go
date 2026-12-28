@@ -71,8 +71,7 @@ var categories = []Category{
 const (
 	// OK means the command completed. Uninstall reports success with OK
 	// for good, with the field stage "uninstalled" (Story 3.4 registers no
-	// code of its own); check-update and apply-update report success with
-	// OK until their stories register dedicated codes.
+	// code of its own), and so do check-update and apply-update.
 	OK Code = "OK"
 	// Installed means install completed and the connection verified.
 	Installed Code = "INSTALLED"
@@ -295,7 +294,7 @@ var registry = []Entry{
 	{RouteConflict, "路由冲突", "工作区地址或设备地址被另一个网络接口占用，remotecc 不会改动对方。", "断开占用该地址的其他 VPN 或隧道后重试；冲突消失后连接会自动恢复。", ExitConflict, Text{"Route conflict", "The workspace or device address is taken by another network interface; remotecc does not change it.", "Disconnect the other VPN or tunnel that uses the address and try again; the connection recovers once the conflict is gone."}},
 	{AlreadyRunning, "已在运行", "这台设备上已有一个守护进程在运行，本次启动已退出。", "无需操作；不要手动启动第二个守护进程。", ExitConflict, Text{"Already running", "A daemon is already running on this device; this one exited.", "Nothing to do; do not start a second daemon by hand."}},
 	{ControlBusy, "守护进程繁忙", "守护进程的控制连接数已达上限，本次连接被关闭。", "关闭多余的 remotecc 窗口，稍后重试。", ExitConflict, Text{"Daemon busy", "The daemon has reached its limit of control connections; this one was closed.", "Close extra remotecc windows and try again later."}},
-	{UpdateBusy, "暂时无法更新", "更新正在进行中，或当前没有可以应用的更新，本次请求没有执行。", "稍后重试；没有待安装的更新时先检查更新。", ExitConflict, Text{"Update not possible now", "An update is in progress, or there is no update to apply; the request was not carried out.", "Try again later; with no pending update, check for updates first."}},
+	{UpdateBusy, "暂时无法更新", "更新正在进行中，或当前没有可以应用的更新。", "几分钟后查看状态；没有待安装的更新时先检查更新。", ExitConflict, Text{"Update not possible now", "An update is in progress, or there is no update to apply.", "Run remotecc status in a few minutes; with no pending update, check for updates first."}},
 
 	{InstallRolledBack, "安装已回滚", "切换到新隧道时失败，安装已撤销，连接恢复到安装之前的状态。", "原有连接可以继续使用；重新运行安装，再次失败时把命令输出交给管理员。", ExitIncomplete, Text{"Install rolled back", "Switching to the new tunnel failed; the install was undone and the connection is as it was before.", "The previous connection still works; run the install again, and if it fails again give the output to your administrator."}},
 	{InstalledVerifyFailed, "已安装，验证未通过", "客户端已安装，但连接验证没有通过；输出中另有 verify 的结果码。", "按输出中 verify 结果码的下一步处理，然后重新运行安装。", ExitIncomplete, Text{"Installed, verification failed", "remotecc is installed, but the connection check failed; the output also shows the result code of verify.", "Follow the next step of that verify result code, then run the install again."}},

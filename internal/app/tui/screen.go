@@ -128,6 +128,29 @@ const (
 	// needDesktop answers o while the item does not show.
 	needDesktop = "连接后才能打开工作区桌面。"
 
+	// The update that waits to be installed: the line on top of the card,
+	// the label of its item, which also names the action, and the line
+	// while it runs. %s is the version.
+	updateReady = "v%s 已下载并验签，可安装"
+	menuInstall = "安装 v%s"
+	installing  = "正在安装 v%s，最长等待 %d 分钟……"
+	// confirmInstall is above the answers to the question whether to
+	// install, confirmHint under them.
+	confirmInstall = "安装 v%s 时连接会断开，通常几秒，最长约 4 分钟；不成功会自动用回当前版本。"
+	confirmHint    = "↑↓ 选择 · 回车 确认 · 数字键直接选 · Esc 收起"
+	// updated is the answer OK. It stays while the daemon restarts and
+	// cannot be reached.
+	updated = "已换到 v%s，守护进程正在重启；退出后重新运行 remotecc 使用新版本"
+	// updatedRuns replaces updated once a status shows the new version.
+	updatedRuns = "已换到 v%s；退出后重新运行 remotecc 使用新版本"
+	// updateChanged says why the question has closed.
+	updateChanged = "待安装的版本已变化。"
+	// updateUnknown stands for outcomeUnknown: the update may go on.
+	updateUnknown = "没有等到守护进程的回答，更新可能仍在进行；请稍后看上面的状态。"
+	// These answer u without an update that waits, or without a status.
+	noUpdate         = "没有待安装的更新。"
+	needUpdateStatus = "还不知道有没有待安装的更新，请先按 r 刷新状态。"
+
 	// The menu under the card (R11): the labels of its items, the arrow
 	// between the current and the other route in the value of menuRoute,
 	// and the line under it.
@@ -156,6 +179,35 @@ func notUpText(route string) string { return fmt.Sprintf(notUp, route) }
 // that no handshake followed.
 func noHandshakeText(route string) string { return fmt.Sprintf(noHandshake, route) }
 
+// The answers to the question whether to install an update, by index.
+const (
+	chooseInstall = iota
+	chooseLater
+)
+
+var confirmChoices = []string{chooseInstall: "现在安装", chooseLater: "以后再说"}
+
+// installText is the label of the item that installs version.
+func installText(version string) string { return fmt.Sprintf(menuInstall, version) }
+
+// installingText is the line while version is being installed, with the time
+// the screen waits for the answer, in whole minutes.
+func installingText(version string) string {
+	return fmt.Sprintf(installing, version, control.UpdateTimeout/time.Minute)
+}
+
+// updatedText is the line once version has been installed.
+func updatedText(version string) string { return fmt.Sprintf(updated, version) }
+
+// pendingOf is the version of the update that waits to be installed, empty
+// without one or without a status.
+func pendingOf(s *control.StatusData) string {
+	if s == nil || s.PendingUpdate == nil {
+		return ""
+	}
+	return *s.PendingUpdate
+}
+
 // item is an item of the menu: id stays the same while its label
 // changes (连接 and 断开连接), key is the key whose action it runs, value
 // a muted text after the label.
@@ -168,6 +220,7 @@ const (
 	itemDesktop = "desktop"
 	itemRoute   = "route"
 	itemConnect = "connect"
+	itemUpdate  = "update"
 	itemAuto    = "auto"
 	itemQuit    = "quit"
 )
@@ -176,7 +229,7 @@ const (
 // back to back first when back is set: 切回, 进入工作区 with a status, 打开工作区
 // 桌面 when browser is set and the status has a desktop to open, 打开加速 or
 // 关闭加速 on a device with that switch, else 换线路 with routes, 连接 or
-// 断开连接, the auto check with a status, 退出.
+// 断开连接, 安装 with an update that waits, the auto check with a status, 退出.
 func menuItems(s *control.StatusData, back string, browser bool) []item {
 	var items []item
 	if back != "" {
@@ -202,6 +255,9 @@ func menuItems(s *control.StatusData, back string, browser bool) []item {
 		connect.key, connect.label = "d", menuDown
 	}
 	items = append(items, connect)
+	if v := pendingOf(s); v != "" {
+		items = append(items, item{itemUpdate, "u", installText(v), ""})
+	}
 	if s != nil {
 		auto := item{itemAuto, "a", menuAutoOn, ""}
 		if s.AutoCheck {
@@ -347,6 +403,9 @@ type outcome struct {
 	// lines, when set, are the whole answer, one that has no result code;
 	// action, code and late are not used then.
 	lines []string
+	// updated, when set, is the version that was installed (see
+	// settleUpdated).
+	updated string
 }
 
 // view is everything the screen shows. render makes the text of it.
@@ -375,6 +434,11 @@ type view struct {
 	// menu, with the cursor on the route of that index.
 	listing bool
 	cursor  int
+	// confirming, when set, is the version of the update that the screen
+	// asks about, in place of the menu, with the cursor on the answer of the
+	// index choice.
+	confirming string
+	choice     int
 	// browser: the program can open the desktop of the workspace.
 	browser bool
 	// sel is the identity of the selected item of the menu, selIndex the
@@ -427,15 +491,24 @@ func render(v view) string {
 		}
 	}
 	top = append(top, "")
-	rows, hint := menuLines(v), menuHint
-	if v.listing && len(routesOf(v.status)) > 0 {
-		rows, hint = listLines(v), listHint
-	}
+	rows, hint := bottomRows(v)
 	var note []string
 	if v.note != "" && v.note != hint {
 		note = under(v.note, v.width)
 	}
 	return strings.Join(fit(top, rows, note, under(muted.Render(hint), v.width), v.width, v.height), "\n")
+}
+
+// bottomRows are the rows under the card, and the line under them: the
+// question about an update, the list of the routes, or the menu.
+func bottomRows(v view) (rows []string, hint string) {
+	switch {
+	case v.confirming != "":
+		return confirmLines(v), confirmHint
+	case v.listing && len(routesOf(v.status)) > 0:
+		return listLines(v), listHint
+	}
+	return menuLines(v), menuHint
 }
 
 // outcomeLines are the lines of the answer to an action: the copy of its
@@ -513,7 +586,7 @@ func titleLine(version string, width int) string {
 	return left + muted.Render(strings.Repeat("─", fill)) + right
 }
 
-// cardLines are the lines in the card: the state with its dot, or the
+// cardLines are the lines in the card: the update that waits, the state with its dot, or the
 // problem that keeps the daemon from connecting with its next step, and the
 // rows of a status; the copy of a failure and its next step without one.
 func cardLines(v view) []line {
@@ -549,7 +622,11 @@ func cardLines(v view) []line {
 		shake = at.In(location(v.loc)).Format(time.DateTime) + "（" + age(v.now.Sub(at)) + "）"
 	}
 	lead := padTo(state, stateWidth) + labelShake + " "
-	lines := []line{{mark(style), padTo(state, stateWidth) + muted.Render(labelShake) + " " + shake, lead + widestShake}}
+	var lines []line
+	if p := pendingOf(s); p != "" {
+		lines = append(lines, line{text: accent.Render(fmt.Sprintf(updateReady, p))}, line{})
+	}
+	lines = append(lines, line{mark(style), padTo(state, stateWidth) + muted.Render(labelShake) + " " + shake, lead + widestShake})
 	if old {
 		lines = append(lines, line{head: "  ", text: yellow.Render(staleReasons)})
 	}
@@ -694,22 +771,37 @@ func menuLines(v view) []string {
 	return lines
 }
 
-// listLines returns the list of the routes of the status, numbered, the
-// route of the tunnel marked current, the one under the cursor marked and
-// in the accent.
+// listLines returns the list of the routes of the status, the route of the
+// tunnel marked current.
 func listLines(v view) []string {
 	routes := routesOf(v.status)
-	cursor := clamp(v.cursor, 0, len(routes)-1)
-	var lines []string
+	texts := slices.Clone(routes)
 	for i, r := range routes {
-		mark, text := "  ", fmt.Sprintf("%d %s", i+1, r)
 		if v.status.Route != nil && *v.status.Route == r {
-			text += current
+			texts[i] += current
 		}
+	}
+	return numbered(texts, clamp(v.cursor, 0, len(routes)-1), v.width)
+}
+
+// confirmLines returns the question about an update: what installing it does
+// to the connection, then the answers. They are one block, so that a short
+// window keeps the first as long as it can.
+func confirmLines(v view) []string {
+	lines := append(under(fmt.Sprintf(confirmInstall, v.confirming), v.width), "")
+	return append(lines, numbered(confirmChoices, v.choice, v.width)...)
+}
+
+// numbered returns texts as the lines of a list, numbered from 1, the one at
+// cursor marked and in the accent.
+func numbered(texts []string, cursor, width int) []string {
+	var lines []string
+	for i, t := range texts {
+		mark, text := "  ", fmt.Sprintf("%d %s", i+1, t)
 		if i == cursor {
 			mark, text = accent.Render(marker)+" ", accent.Render(text)
 		}
-		lines = append(lines, wrapped(line{head: strings.Repeat(" ", indent) + mark, text: text}, v.width)...)
+		lines = append(lines, wrapped(line{head: strings.Repeat(" ", indent) + mark, text: text}, width)...)
 	}
 	return lines
 }

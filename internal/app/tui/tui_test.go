@@ -730,6 +730,14 @@ func TestTimeouts(t *testing.T) {
 	if actionTimeout < control.CommandTimeout+control.ClientTimeout {
 		t.Errorf("actionTimeout %v, CommandTimeout %v, ClientTimeout %v", actionTimeout, control.CommandTimeout, control.ClientTimeout)
 	}
+	if updateTimeout < control.UpdateTimeout+control.ClientTimeout {
+		t.Errorf("updateTimeout %v", updateTimeout)
+	}
+	for cmd, want := range map[string]time.Duration{control.CmdStatus: queryTimeout, control.CmdUp: actionTimeout, control.CmdApplyUpdate: updateTimeout} {
+		if got := (Deps{}).timeoutOf(cmd); got != want {
+			t.Errorf("%s: %v, want %v", cmd, got, want)
+		}
+	}
 	if queryTimeout < 2*control.ClientTimeout {
 		t.Errorf("queryTimeout %v", queryTimeout)
 	}

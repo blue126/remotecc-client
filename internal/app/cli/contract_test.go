@@ -63,12 +63,15 @@ type fixture struct {
 // fixtures has one entry per subcommand in Commands(). A subcommand
 // without an entry fails the contract test.
 var fixtures = map[string]fixture{
-	"version":   {want: codes.OK},
-	"daemon":    {want: codes.InternalError},
-	"status":    {want: codes.OK},
-	"verify":    {want: codes.ConnectionVerified},
-	"install":   {want: codes.NeedsAdmin},
-	"uninstall": {want: codes.NeedsAdmin},
+	"version":      {want: codes.OK},
+	"daemon":       {want: codes.InternalError},
+	"status":       {want: codes.OK},
+	"verify":       {want: codes.ConnectionVerified},
+	"check-update": {want: codes.OK},
+	// The daemon of the fixtures has no update that waits.
+	"apply-update": {want: codes.UpdateBusy},
+	"install":      {want: codes.NeedsAdmin},
+	"uninstall":    {want: codes.NeedsAdmin},
 }
 
 // ---- minimal JSON Schema validator ----

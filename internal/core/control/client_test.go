@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -332,6 +333,58 @@ func TestSendCommandWaitsLongerForTheAnswer(t *testing.T) {
 		t.Errorf("took %v", time.Since(begin))
 	}
 	d.Wait()
+}
+
+// The commands of an update have longer: a trial run of 2 minutes and a
+// recovery of 2 minutes fit in.
+func TestAnswerTimeout(t *testing.T) {
+	for _, c := range []string{CmdStatus, CmdUp, CmdDown, CmdRoute, CmdSetAutoCheck, CmdLogs} {
+		if got := AnswerTimeout(c); got != CommandTimeout {
+			t.Errorf("%s: %v", c, got)
+		}
+	}
+	for _, c := range []string{CmdCheckUpdate, CmdApplyUpdate} {
+		if got := AnswerTimeout(c); got != 5*time.Minute {
+			t.Errorf("%s: %v", c, got)
+		}
+	}
+	if UpdateTimeout >= requestTimeout {
+		t.Errorf("the daemon ends a request after %v, before the client gives up", requestTimeout)
+	}
+}
+
+// dialAs dials the server of h as peer.
+type dialAs struct {
+	h    *harness
+	peer port.Identity
+}
+
+func (d dialAs) Dial(ctx context.Context) (net.Conn, error) {
+	conn, _, err := d.h.lis.Dial(ctx, d.peer)
+	return conn, err
+}
+
+// Another account gets NOT_AUTHORIZED for the commands of an update, and
+// their handlers are not called; the employee's are.
+func TestUpdateCommandsOfAnotherAccount(t *testing.T) {
+	var calls atomic.Int32
+	handler := Handle(func(context.Context, NoArgs) (Result, error) {
+		calls.Add(1)
+		return Result{Code: codes.OK}, nil
+	})
+	h := start(t, options{handlers: map[string]Handler{CmdCheckUpdate: handler, CmdApplyUpdate: handler}})
+	ctx := context.Background()
+	for _, cmd := range []string{CmdCheckUpdate, CmdApplyUpdate} {
+		if _, err := SendCommand(ctx, dialAs{h, port.Identity{Kind: port.IdentityUID, Value: "777"}}, cmd, nil); CodeOf(err) != codes.NotAuthorized {
+			t.Errorf("%s: %v", cmd, err)
+		}
+		if n := calls.Swap(0); n != 0 {
+			t.Errorf("%s: %d calls for another account", cmd, n)
+		}
+		if code, err := SendCommand(ctx, dialAs{h, employee}, cmd, nil); err != nil || code != codes.OK || calls.Swap(0) != 1 {
+			t.Errorf("%s of the employee: %s, %v", cmd, code, err)
+		}
+	}
 }
 
 // A daemon that took the connection and then did not answer in time, or

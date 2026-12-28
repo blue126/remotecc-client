@@ -2,7 +2,7 @@
 // the role: daemon, install/uninstall, CLI subcommands, or (with no
 // arguments) the status screen of the TUI, from which the employee enters
 // the workspace. The daemon role, the install and uninstall roles, the CLI
-// subcommands (version, status, verify) and the status screen with its
+// subcommands (version, status, verify, check-update, apply-update) and the status screen with its
 // connection controls, the desktop of the workspace (in the browser) and the
 // entry into the workspace (mosh, or ssh without it, in the foreground) exist
 // so far.

@@ -121,10 +121,7 @@ const (
 // menuText is the menu of v, or its list of routes, and the line under it,
 // as plain shows them, without the note.
 func menuText(v view) string {
-	rows, hint := menuLines(v), menuHint
-	if v.listing && len(routesOf(v.status)) > 0 {
-		rows, hint = listLines(v), listHint
-	}
+	rows, hint := bottomRows(v)
 	return plain(strings.Join(append(rows, "", hint), "\n"))
 }
 
@@ -166,6 +163,9 @@ func TestRenderPendingUpdate(t *testing.T) {
 	s.PendingUpdate = ptr("1.3.0")
 	s.Version = "1.2.4"
 	got := plain(render(fxView(&s)))
+	if !strings.Contains(got, "（守护进程 1.2.4）\nv1.3.0 已下载并验签，可安装\n● 已连接 ") {
+		t.Errorf("no line on top of the card:\n%s", got)
+	}
 	for _, want := range []string{"\n更新 待安装 1.3.0 · 自动检查 开\n", "remotecc 1.2.3（守护进程 1.2.4）\n"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("screen lacks %q:\n%s", want, got)
@@ -420,6 +420,8 @@ func TestMenu(t *testing.T) {
 	other.Route = ptr("普通")
 	noRoutes := upStatus()
 	noRoutes.Routes = nil
+	pending := upStatus()
+	pending.PendingUpdate = ptr("1.3.0")
 	accelOff := joinStatus(control.AccelJoinNone, "普通")
 	accelOff.Route = ptr("普通")
 	accelDown, accelConnecting := noTunnel(control.TunnelStateDown), noTunnel(control.TunnelStateConnecting)
@@ -445,6 +447,7 @@ func TestMenu(t *testing.T) {
 		"accel off":        {&accelOff, "", "进入工作区|打开工作区桌面|打开加速|断开连接|关闭自动检查更新|退出"},
 		"accel down":       {&accelDown, "", "进入工作区|连接|关闭自动检查更新|退出"},
 		"accel connecting": {&accelConnecting, "", "进入工作区|断开连接|关闭自动检查更新|退出"},
+		"pending":          {&pending, "", "进入工作区|打开工作区桌面|换线路 加速 → 普通|断开连接|安装 v1.3.0|关闭自动检查更新|退出"},
 		"prompt only":      {nil, "普通", "切回“普通”|连接|退出"},
 	} {
 		var got []string
@@ -927,6 +930,16 @@ func TestRenderGolden(t *testing.T) {
 	accelOff := joinStatus(control.AccelJoinNone, "普通")
 	accelOff.Route = ptr("普通")
 
+	offered := func(edit func(*view)) view {
+		s := pending
+		s.Version = "1.2.3"
+		v := fxView(&s)
+		edit(&v)
+		return v
+	}
+	restarting := unreachable
+	restarting.done = &outcome{lines: []string{updatedText("1.3.0")}}
+
 	desktop := func(edit func(*view)) view {
 		v := fxView(&up)
 		v.sel = itemDesktop
@@ -941,6 +954,16 @@ func TestRenderGolden(t *testing.T) {
 		"route-prompt": promptView, "outcome-failure": failed, "pending-update": fxView(&pending), "update-rolled-back": fxView(&undone), "no-color": colorless,
 		"narrow": narrow, "accel-on": fxView(ptr(joinStatus(control.AccelJoinJoined, "加速"))),
 		"accel-fallen-back": fxView(ptr(joinStatus(control.AccelJoinJoining, "普通"))), "accel-off": fxView(&accelOff),
+		"update-confirm": offered(func(v *view) { v.confirming, v.choice = "1.3.0", chooseLater }),
+		"update-confirm-narrow": offered(func(v *view) {
+			v.confirming, v.choice, v.width = "1.3.0", chooseLater, 36
+		}),
+		"update-installing": offered(func(v *view) { v.waiting = installingText("1.3.0") }),
+		"update-installed":  restarting,
+		"update-failed": offered(func(v *view) {
+			v.status = &up // the daemon has removed it
+			v.done = &outcome{action: installText("1.3.0"), code: codes.UpdateTrialFailed}
+		}),
 		"desktop-checking":    desktop(func(v *view) { v.waiting = waitingPin }),
 		"desktop-not-started": desktop(func(v *view) { v.done = &outcome{lines: []string{desktopNotStarted}} }),
 		"desktop-opened":      desktop(func(v *view) { v.done = &outcome{lines: []string{desktopOpened}} }),

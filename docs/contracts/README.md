@@ -43,6 +43,18 @@ From the result code registry in `internal/core/codes`:
   adds `checks`, the state (`ok`, `failed`, `skipped`) of each check in the
   order daemon, tunnel, handshake, tls_pin, ssh, workspace, and the device
   fields it got from the daemon. Both add `version`, the CLI's own.
+  `check-update` and `apply-update` have the result code of the daemon and add
+  `version` too. `check-update` adds `pending_update`, the version that waits
+  to be installed after the check, whatever its code; null when there is none
+  or when it could not be read. `apply-update` adds `update`, the version that
+  waited when the command began; null when there was none, which is
+  `UPDATE_BUSY`, or when it could not be read. When either command reached the
+  daemon but no answer came within 5 minutes, or the connection ended before
+  it, the code is `UPDATE_BUSY` and a note on stderr says that the update may
+  still be in progress. After an `OK` of `apply-update` the new version may
+  still give way to the previous one; `status` shows the final result after
+  about two minutes. These fields are absent with `INVALID_ARGUMENT` and
+  `UNSUPPORTED_ENVIRONMENT`.
 
 From the manifest types in `internal/core/bundle`:
 

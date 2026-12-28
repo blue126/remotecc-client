@@ -26,8 +26,8 @@ type Deps struct {
 	// Daemon runs the daemon role until ctx is cancelled, and returns what
 	// daemon.Code takes. nil means the role is not available.
 	Daemon func(ctx context.Context) error
-	// Control reaches the daemon; status and verify need it. nil means
-	// they are not available.
+	// Control reaches the daemon; status, verify, check-update and
+	// apply-update need it. nil means they are not available.
 	Control port.ControlDialer
 	// Clock, Fetcher and Procs are the other ports of verify. The status
 	// screen checks and starts the desktop of the workspace with the last
@@ -107,7 +107,8 @@ type Result struct {
 	// it left (install.Result.NextStep), and, once it succeeded, how to
 	// connect again when the device had a legacy tunnel; install says
 	// which device it could not clean up after (install.Result.NextStep);
-	// status --logs says how to get the log.
+	// status --logs says how to get the log; check-update and apply-update
+	// say how to install the update and where to see what came of it.
 	// The stderr of scripts keeps the registry's text, which is the
 	// contract.
 	NextStep string
@@ -132,6 +133,8 @@ func Commands() []Command {
 		{Name: "daemon", Summary: "run the daemon (started by the system service)", Run: runDaemon},
 		{Name: "status", Summary: "show the state of the daemon and the tunnel (--logs: and the recent log)", Run: runStatus},
 		{Name: "verify", Summary: "check the daemon, tunnel, handshake, certificate and workspace", Run: runVerify},
+		{Name: "check-update", Summary: "check for an update and download it", Run: runCheckUpdate},
+		{Name: "apply-update", Summary: "install the downloaded update (interrupts the connection)", Run: runApplyUpdate},
 		{Name: "install", Summary: "install from the device bundle (run with sudo)", Run: runInstall},
 		{Name: "uninstall", Summary: "remove remotecc from this computer (run with sudo)", Run: runUninstall},
 	}
@@ -334,7 +337,7 @@ func usage(cmds []Command) string {
 		width = max(width, len(c.Name))
 	}
 	var b strings.Builder
-	b.WriteString("usage: remotecc [<command>]\n\nWithout a command, remotecc shows the status screen (in a terminal): connect,\ndisconnect, switch the automatic update check, or press Enter to enter the\nworkspace (mosh, or ssh if mosh is not installed).\n\ncommands:\n")
+	b.WriteString("usage: remotecc [<command>]\n\nWithout a command, remotecc shows the status screen (in a terminal): connect,\ndisconnect, install an update, switch the automatic update check, or press\nEnter to enter the workspace (mosh, or ssh if mosh is not installed).\n\ncommands:\n")
 	for _, c := range cmds {
 		fmt.Fprintf(&b, "  %-*s  %s\n", width, c.Name, c.Summary)
 	}

@@ -304,6 +304,17 @@ const (
 	nextNoLogs  = "Run remotecc status --logs again; if the versions of client and daemon differ, run sudo remotecc install first."
 )
 
+// What check-update and apply-update say. %s is the version of the update.
+const (
+	linePending    = "Update ready to install: v%s (with remotecc apply-update)"
+	lineNoPending  = "No update is waiting to be installed."
+	nextApply      = "Run remotecc apply-update to install the update; the connection is interrupted, usually for a few seconds and for about 4 minutes at most."
+	noteNoPending  = "Whether an update is waiting to be installed could not be read. Run remotecc check-update again."
+	noteRestarting = "Switched to v%s; the daemon is restarting."
+	nextRestarting = "Run remotecc status after about two minutes to see the final result."
+	noteNoAnswer   = "The daemon took the command but its answer did not arrive; the update may still be in progress. See remotecc status."
+)
+
 // Terminal lines for results whose detail a person must act on.
 const (
 	lineDaemonByHand = "The daemon is run by the system service, not by hand. To install or repair it: sudo remotecc install"

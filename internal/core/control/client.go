@@ -20,9 +20,23 @@ import (
 const ClientTimeout = 10 * time.Second
 
 // CommandTimeout is the longest SendCommand waits for the answer to its
-// command. It is longer than the 120 s that up waits for a handshake, so
-// that the answer of up arrives. [ASSUMPTION]
+// command, but for those of an update (see AnswerTimeout). It is longer than
+// the 120 s that up waits for a handshake, so that the answer of up arrives.
+// [ASSUMPTION]
 const CommandTimeout = 130 * time.Second
+
+// UpdateTimeout is CommandTimeout for check-update and apply-update. A trial
+// run and the recovery after it take up to 4 minutes.
+const UpdateTimeout = 5 * time.Minute
+
+// AnswerTimeout is the longest SendCommand waits for the answer to cmd.
+func AnswerTimeout(cmd string) time.Duration {
+	switch cmd {
+	case CmdCheckUpdate, CmdApplyUpdate:
+		return UpdateTimeout
+	}
+	return CommandTimeout
+}
 
 // Errors of a Client. Their texts are fixed and hold nothing of the daemon.
 var (
@@ -374,12 +388,12 @@ func queryStatus(ctx context.Context, d port.ControlDialer, then func(*Client)) 
 // SendCommand connects to the daemon through d and sends one command, cmd
 // with args (nil for none), and returns the code of the answer, whatever it
 // is. The handshake takes no longer than ClientTimeout, the answer no longer
-// than CommandTimeout, and nothing beyond ctx. CodeOf gives the result code
+// than AnswerTimeout, and nothing beyond ctx. CodeOf gives the result code
 // of an error. A daemon that took the connection but did not answer in time,
 // and any failure to read the answer once the command was written, is a
 // *NoAnswerError.
 func SendCommand(ctx context.Context, d port.ControlDialer, cmd string, args any) (codes.Code, error) {
-	return sendCommand(ctx, d, cmd, args, ClientTimeout, CommandTimeout)
+	return sendCommand(ctx, d, cmd, args, ClientTimeout, AnswerTimeout(cmd))
 }
 
 func sendCommand(ctx context.Context, d port.ControlDialer, cmd string, args any, handshake, answer time.Duration) (codes.Code, error) {
