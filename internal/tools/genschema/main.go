@@ -1,7 +1,8 @@
 // Command genschema renders the JSON Schemas under docs/contracts from Go
 // types and constraint tables: the device bundle manifest from
 // internal/core/bundle, the control protocol messages from
-// internal/core/control and the three state files from internal/core/state.
+// internal/core/control, the three state files from internal/core/state and
+// the release manifest from internal/core/update.
 // It is the one "go generate" entry for all of them, and directly imports
 // nothing else from this module; it needs whatever those packages import to
 // build.
@@ -27,6 +28,7 @@ import (
 	"github.com/blue126/remotecc-client/internal/core/bundle"
 	"github.com/blue126/remotecc-client/internal/core/control"
 	"github.com/blue126/remotecc-client/internal/core/state"
+	"github.com/blue126/remotecc-client/internal/core/update"
 )
 
 // Paths of the artifacts, slash-separated and relative to the repository
@@ -37,6 +39,7 @@ const (
 	statePath        = "docs/contracts/state-v1.schema.json"
 	devicePath       = "docs/contracts/device-v1.schema.json"
 	antiRollbackPath = "docs/contracts/antirollback-v1.schema.json"
+	releasePath      = "docs/contracts/release-v1.schema.json"
 )
 
 // artifact is one generated file.
@@ -53,6 +56,7 @@ func artifacts() []artifact {
 		{statePath, renderState},
 		{devicePath, renderDevice},
 		{antiRollbackPath, renderAntiRollback},
+		{releasePath, renderRelease},
 	}
 }
 
@@ -710,6 +714,40 @@ func renderDevice() ([]byte, error) {
 func renderAntiRollback() ([]byte, error) {
 	_, _, a := state.Examples()
 	return render(stateDocument("remotecc state file antirollback.json v1", reflect.TypeFor[state.AntiRollback](), state.AntiRollbackConstraints(), []any{a}))
+}
+
+// ---- release manifest ----
+
+// releaseDocument describes the manifest schema of root under table.
+func releaseDocument(root reflect.Type, table []bundle.Constraint, examples []any) document {
+	return document{
+		source:      "internal/core/update",
+		title:       "remotecc release manifest v1",
+		description: "remotecc-release.json of a release. Unknown members are ignored. Rules a schema cannot express (strict JSON, the signature, real dates, expires_at later than issued_at, unique platforms) are in releases.md. Patterns are ECMA-262 regular expressions, as JSON Schema requires, and match the whole value; a trailing line feed never matches.",
+		fields:      table,
+		closed:      func(reflect.Type) bool { return false },
+		body:        func(r *renderer) (object, error) { return r.structSchema(root) },
+		examples:    examples,
+	}
+}
+
+func renderRelease() ([]byte, error) {
+	return render(releaseDocument(reflect.TypeFor[update.ReleaseManifest](), update.ReleaseConstraints(), []any{releaseExample()}))
+}
+
+// releaseExample is the sample of releases.md. The digests are visibly
+// artificial.
+func releaseExample() update.ReleaseManifest {
+	return update.ReleaseManifest{
+		SchemaVersion: update.ReleaseSchemaVersion,
+		Version:       "1.2.3",
+		IssuedAt:      "2026-12-28T08:00:00Z",
+		ExpiresAt:     "2027-06-26T08:00:00Z",
+		Artifacts: []update.Artifact{
+			{OS: "darwin", Arch: "amd64", SHA256: strings.Repeat("0a", 32), Size: 12345678},
+			{OS: "darwin", Arch: "arm64", SHA256: strings.Repeat("1b", 32), Size: 11223344},
+		},
+	}
 }
 
 // ---- files ----

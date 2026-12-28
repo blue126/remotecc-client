@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "version": "1.2.3",
+  "issued_at": "2026-12-28T08:00:00Z",
+  "expires_at": "2027-06-26T08:00:00Z",
+  "artifacts": [
+    {
+      "os": "darwin",
+      "arch": "amd64",
+      "sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "size": 12345678
+    },
+    {
+      "os": "darwin",
+      "arch": "arm64",
+      "sha256": "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b",
+      "size": 11223344
+    }
+  ]
+}

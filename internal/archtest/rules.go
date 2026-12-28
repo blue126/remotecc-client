@@ -31,6 +31,9 @@ const statePkg = "internal/core/state"
 // renders.
 const controlPkg = "internal/core/control"
 
+// updatePkg holds the release manifest types, which genschema renders.
+const updatePkg = "internal/core/update"
+
 // stateImporters are the only packages that may import statePkg: who may
 // write state, and what is derived from its types.
 var stateImporters = []string{
@@ -295,11 +298,11 @@ func checkImport(module, file, imp string) string {
 		}
 
 	case under(pkgDir, "internal/tools/genschema"):
-		// Only its direct imports are limited: core/bundle and core/control
+		// Only its direct imports are limited: the packages it renders
 		// import other core packages, and those have to build too.
 		switch {
-		case internal && target != bundlePkg && target != statePkg && target != controlPkg:
-			return "genschema may import only the standard library, internal/core/bundle, internal/core/control and internal/core/state"
+		case internal && target != bundlePkg && target != statePkg && target != controlPkg && target != updatePkg:
+			return "genschema may import only the standard library, internal/core/bundle, internal/core/control, internal/core/state and internal/core/update"
 		case !internal && !std:
 			return "genschema must not import third-party modules"
 		}

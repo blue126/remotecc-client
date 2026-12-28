@@ -61,11 +61,20 @@ func parseSignature(file []byte) (signatureFile, bool) {
 // is a signature of message by the key of the set that the signature names.
 // No other key is tried. Every failure is ErrSignature.
 func (k BundleKeys) Verify(message, signature []byte) error {
+	return verify(message, signature, func(id KeyID) (ed25519.PublicKey, bool) {
+		key, ok := k.keys[id]
+		return key, ok
+	})
+}
+
+// verify checks signature over message with the key that find returns for the
+// key id the signature names. Every failure is ErrSignature.
+func verify(message, signature []byte, find func(KeyID) (ed25519.PublicKey, bool)) error {
 	sig, ok := parseSignature(signature)
 	if !ok {
 		return ErrSignature
 	}
-	key, ok := k.keys[sig.id]
+	key, ok := find(sig.id)
 	if !ok {
 		return ErrSignature
 	}

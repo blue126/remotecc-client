@@ -1,6 +1,13 @@
 # Signature format
 
-The device bundle is signed in minisign's prehashed format (algorithm identifier `ED`). What is signed is the raw bytes of `manifest.json`; the signature is in `manifest.json.minisig` inside the bundle. The `files_sha256` of `manifest.json` records the digests of the other three inner files, so the signature covers the whole device bundle, see [bundle-v3.md](bundle-v3.md).
+Device bundles and release manifests are signed in minisign's prehashed format (algorithm identifier `ED`), each with a key of its own:
+
+| Signed | Message: the raw bytes of | Signature file |
+| --- | --- | --- |
+| Device bundle | `manifest.json` | `manifest.json.minisig`, inside the bundle |
+| Release manifest | `remotecc-release.json` | `remotecc-release.json.minisig`, a release asset |
+
+The `files_sha256` of `manifest.json` records the digests of the other three inner files, so the signature covers the whole device bundle, see [bundle-v3.md](bundle-v3.md). The release manifest records the digests of the programs, see [releases.md](releases.md).
 
 ## Public key file
 
@@ -24,10 +31,10 @@ Exactly 4 lines, LF line endings, ending with LF; CRLF is not accepted, nor are 
 | 3 | `trusted comment: ` followed by the trusted comment, protected by the global signature |
 | 4 | base64(global signature), 64 bytes decoded |
 
-- signature = Ed25519(private key, BLAKE2b-512(raw bytes of `manifest.json`)), BLAKE2b with 64 bytes of output and no key.
+- signature = Ed25519(private key, BLAKE2b-512(message)), BLAKE2b with 64 bytes of output and no key.
 - global signature = Ed25519(private key, the 64-byte signature at the end of decoded line 2 ‖ trusted comment). The trusted comment is the raw bytes of line 3 after the exact prefix `trusted comment: ` and before the line's LF, not trimmed. This input is not hashed with BLAKE2b again and contains neither the algorithm identifier nor the key id.
 
-Only `ED` is accepted. The legacy `Ed` (signing the message directly) is refused even when cryptographically valid. Recent minisign versions produce `ED` by default; older versions need `-H`.
+Only `ED` is accepted. The legacy `Ed` (signing the message directly) is refused even when cryptographically valid. Recent minisign versions produce `ED` by default; older versions need `-H`. The key must be an Ed25519 key: minisign 2 creates another type (SLH-DSA) unless it is given `-E`, and the client refuses keys and signatures of that type.
 
 ## key id
 
@@ -40,19 +47,19 @@ The client picks the public key by the key id in line 2 and ignores any key id w
 The client has two disjoint built-in key sets:
 
 - the device bundle key set: verifies device bundles only;
-- the release key set: verifies release manifests only.
+- the release key set: verifies release manifests only. It holds exactly one key, the owner's, and is a constant that no build option changes.
 
-A key id that is not in the device bundle key set, or a signature by another key, is `BUNDLE_SIGNATURE_INVALID`; so is a device bundle signed by a release key.
+A key id that is not in the device bundle key set, or a signature by another key, is `BUNDLE_SIGNATURE_INVALID`; so is a device bundle signed by a release key. For a release manifest the same failures, and a signature by a device bundle key, are `UPDATE_SIGNATURE_INVALID`.
 
 ## Verification steps
 
 1. Parse the signature file by the format above; a mismatch fails.
 2. The algorithm identifier in line 2 must be `ED`.
-3. Take the public key by key id from the device bundle key set; if there is none, fail.
-4. Verify the signature with that public key; the input is BLAKE2b-512(raw bytes of `manifest.json`).
+3. Take the public key by key id from the key set for what is being verified; if there is none, fail.
+4. Verify the signature with that public key; the input is BLAKE2b-512(message).
 5. Verify the global signature with the same public key.
 
-A failure at any step is `BUNDLE_SIGNATURE_INVALID`.
+A failure at any step is `BUNDLE_SIGNATURE_INVALID` for a device bundle and `UPDATE_SIGNATURE_INVALID` for a release manifest.
 
 ## Worked sample
 

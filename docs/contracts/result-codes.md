@@ -68,6 +68,7 @@ The result codes of one category share one exit code; only exit code 0 means suc
 | `PROTOCOL_MISMATCH` | 命令行程序与守护进程的控制协议版本不兼容，通常是两者版本不一致。 | 重新运行安装，让两者版本一致后重试。 | 7 |
 | `ROUTE_APPLY_FAILED` | 切换线路失败，仍在使用原来的线路。 | 稍后重试，或改选另一条线路。 | 7 |
 | `UPDATE_SIGNATURE_INVALID` | 更新的发布清单没有通过签名验证，已丢弃，当前版本不受影响。 | 无需操作，下次检查更新时会重试；反复出现时告知管理员。 | 8 |
+| `UPDATE_MANIFEST_INVALID` | 更新的发布清单签名正确，但内容不符合约定，或格式比当前版本支持的更新，已丢弃，当前版本不受影响。 | 告知管理员；可能需要重新安装最新版。 | 8 |
 | `UPDATE_HASH_MISMATCH` | 下载的更新文件与发布清单中的哈希不一致，已丢弃，当前版本不受影响。 | 无需操作，下次检查更新时会重试；反复出现时告知管理员。 | 8 |
 | `UPDATE_MANIFEST_EXPIRED` | 更新的发布清单已过有效期，已丢弃，当前版本不受影响。 | 检查本机的日期和时间是否正确，然后重新检查更新。 | 8 |
 | `UPDATE_DOWNGRADE_REJECTED` | 发布清单中的版本低于当前版本或本机已见过的最高版本，已拒绝，当前版本不受影响。 | 无需操作；反复出现时告知管理员。 | 8 |
@@ -126,6 +127,7 @@ The command line shows only English: in a terminal the label, meaning and next s
 | `PROTOCOL_MISMATCH` | Protocol version mismatch | The command line program and the daemon speak incompatible control protocol versions, usually because their versions differ. | Run the install again so that both have the same version, then retry. |
 | `ROUTE_APPLY_FAILED` | Route change failed | Changing the route failed; the previous route is still in use. | Try again later, or choose another route. |
 | `UPDATE_SIGNATURE_INVALID` | Update signature invalid | The release manifest of the update failed the signature check and was discarded; the current version is not affected. | Nothing to do; the next update check retries. Tell your administrator if it keeps happening. |
+| `UPDATE_MANIFEST_INVALID` | Update manifest invalid | The release manifest of the update is signed correctly, but its content is not as agreed or its format is newer than this version supports; it was discarded, and the current version is not affected. | Tell your administrator; the latest version may have to be installed again. |
 | `UPDATE_HASH_MISMATCH` | Update file check failed | The downloaded update does not match the hash in the release manifest and was discarded; the current version is not affected. | Nothing to do; the next update check retries. Tell your administrator if it keeps happening. |
 | `UPDATE_MANIFEST_EXPIRED` | Update manifest expired | The release manifest of the update has expired and was discarded; the current version is not affected. | Check this computer's date and time, then check for updates again. |
 | `UPDATE_DOWNGRADE_REJECTED` | Update downgrade refused | The version in the release manifest is older than the current one or the newest this computer has seen; it was refused, and the current version is not affected. | Nothing to do; tell your administrator if it keeps happening. |

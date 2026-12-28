@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Checks that a release keeps the release public key of the previous one.
+#
+#   scripts/check-release-key <X.Y.Z> [rev]
+#
+# Compares the constant embeddedReleaseKey in the source at rev (default HEAD),
+# which is to become version X.Y.Z, with the one at the tag of the previous
+# release: the highest X.Y.Z tag below that version. The first release with a
+# key passes. There is no switch to skip the check.
+#
+# Exit code 0, or 1 with one of these on stderr:
+#   RELEASE_KEY_CHANGED      the two keys differ
+#   RELEASE_KEY_MISSING      rev has no release key
+#   RELEASE_KEY_NO_PREVIOUS  there is no lower release tag, or it is no commit
+#   RELEASE_KEY_UNREADABLE   a key cannot be told for certain
+#   RELEASE_KEY_BAD_ARGUMENT
+set -euo pipefail
+export LC_ALL=C
+
+fail() { echo "$1: $2" >&2; exit 1; }
+
+(($# == 1 || $# == 2)) || fail RELEASE_KEY_BAD_ARGUMENT "usage: check-release-key <X.Y.Z> [rev]"
+version=$1 rev=${2:-HEAD}
+number='(0|[1-9][0-9]*)'
+[[ $version =~ ^$number\.$number\.$number$ ]] || fail RELEASE_KEY_BAD_ARGUMENT "'$version' is not X.Y.Z"
+[[ $rev != -* ]] || fail RELEASE_KEY_BAD_ARGUMENT "'$rev' is not a revision"
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+commit=$(git rev-parse -q --verify "$rev^{commit}") || fail RELEASE_KEY_BAD_ARGUMENT "'$rev' is not a commit"
+# "client/" in the monorepo, whose tags are client/vX.Y.Z; empty in the
+# mirror, whose tags are vX.Y.Z.
+prefix=$(git rev-parse --show-prefix)
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# key_at <commit> <name> sets key to the release key in the Go source of the
+# commit, tests excluded, or to nothing when the source does not mention the
+# constant at all. Everything in between fails: a key that is overlooked would
+# pass for the first one.
+key_at() {
+  local status=0 declared line
+  key='' mentioned=0
+  git --no-pager grep --no-color --no-line-number --no-column -a -h -w -F -e embeddedReleaseKey "$1" -- \
+    ':(glob)**/*.go' ':(exclude,glob)**/*_test.go' > "$work/lines" 2> "$work/errors" || status=$?
+  # git grep reports an unreadable file on stderr only and goes on.
+  if ((status > 1)) || [[ -s $work/errors ]]; then
+    cat "$work/errors" >&2
+    fail RELEASE_KEY_UNREADABLE "git grep failed at $2"
+  fi
+  ((status == 0)) || return 0
+  mentioned=1
+  # Every line that declares or assigns the name, in whatever form; the
+  # others are comments and uses.
+  declared=$(grep -E '^[^/]*(const|var)[[:space:]]+embeddedReleaseKey|embeddedReleaseKey[^=!<>]*=([^=]|$)' "$work/lines" || true)
+  # Mentions without a declaration: no key in the source to be released, but
+  # nothing certain about the previous one.
+  [[ -n $declared || $1 != "$commit" ]] || return 0
+  [[ -n $declared && $declared != *$'\n'* ]] ||
+    fail RELEASE_KEY_UNREADABLE "not exactly one declaration of embeddedReleaseKey at $2"
+  line='^const embeddedReleaseKey = "(RW[QRST][A-Za-z0-9+/]{53})?"$'
+  [[ $declared =~ $line ]] ||
+    fail RELEASE_KEY_UNREADABLE "the declaration of embeddedReleaseKey at $2 is not in the form of trust/releasekey.go"
+  key=${BASH_REMATCH[1]:-}
+}
+
+key_at "$commit" "$rev"
+[[ -n $key ]] || fail RELEASE_KEY_MISSING "$rev has no release public key"
+new=$key
+
+git for-each-ref --format='%(refname)' "refs/tags/${prefix}" > "$work/refs" ||
+  fail RELEASE_KEY_NO_PREVIOUS "the tags cannot be listed"
+previous=$({ sed -n "s|^refs/tags/${prefix}v||p" "$work/refs" | grep -E "^$number\.$number\.$number\$" || true; echo "$version"; } |
+  sort -u -t. -k1,1n -k2,2n -k3,3n | awk -v v="$version" '$0 "" == v { found = last } { last = $0 } END { print found }')
+[[ -n $previous ]] || fail RELEASE_KEY_NO_PREVIOUS "no release tag ${prefix}vX.Y.Z below $version"
+tag=${prefix}v$previous
+base=$(git rev-parse -q --verify "refs/tags/$tag^{commit}") || fail RELEASE_KEY_NO_PREVIOUS "$tag is not a commit"
+
+key_at "$base" "$tag"
+if ((!mentioned)); then
+  echo "Release key: the first one; $tag has none"
+elif [[ -z $key ]]; then
+  fail RELEASE_KEY_UNREADABLE "$tag declares an empty release key"
+elif [[ $key != "$new" ]]; then
+  fail RELEASE_KEY_CHANGED "the release public key of $rev is not that of $tag"
+else
+  echo "Release key: the same as in $tag"
+fi

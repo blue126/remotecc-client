@@ -50,6 +50,7 @@ The short label and next step the TUI shows for each result code. The TUI keeps 
 | `PROTOCOL_MISMATCH` | 协议版本不符 | 重新运行安装，让两者版本一致后重试。 |
 | `ROUTE_APPLY_FAILED` | 线路切换失败 | 稍后重试，或改选另一条线路。 |
 | `UPDATE_SIGNATURE_INVALID` | 更新签名无效 | 无需操作，下次检查更新时会重试；反复出现时告知管理员。 |
+| `UPDATE_MANIFEST_INVALID` | 更新清单无效 | 告知管理员；可能需要重新安装最新版。 |
 | `UPDATE_HASH_MISMATCH` | 更新文件校验失败 | 无需操作，下次检查更新时会重试；反复出现时告知管理员。 |
 | `UPDATE_MANIFEST_EXPIRED` | 更新清单已过期 | 检查本机的日期和时间是否正确，然后重新检查更新。 |
 | `UPDATE_DOWNGRADE_REJECTED` | 拒绝降级更新 | 无需操作；反复出现时告知管理员。 |

@@ -14,6 +14,7 @@ import (
 	"github.com/blue126/remotecc-client/internal/core/bundle"
 	"github.com/blue126/remotecc-client/internal/core/control"
 	"github.com/blue126/remotecc-client/internal/core/state"
+	"github.com/blue126/remotecc-client/internal/core/update"
 	"github.com/blue126/remotecc-client/internal/tools/schemacheck"
 )
 
@@ -95,6 +96,7 @@ func TestRenderingIsDeterministic(t *testing.T) {
 	sources := map[string]string{
 		bundlePath: "internal/core/bundle", controlPath: "internal/core/control",
 		statePath: "internal/core/state", devicePath: "internal/core/state", antiRollbackPath: "internal/core/state",
+		releasePath: "internal/core/update",
 	}
 	if len(artifacts()) != len(sources) {
 		t.Fatalf("artifacts = %d, want %d", len(artifacts()), len(sources))
@@ -1127,4 +1129,80 @@ func TestStateSourceChangesChangeTheSchema(t *testing.T) {
 	maps.Maps = slices.Clone(maps.Maps)
 	maps.Maps[0].Key.Pattern = `^[a-z]+$`
 	changed("another key rule", antiRollbackPath, stateDocument("remotecc state file antirollback.json v1", reflect.TypeFor[state.AntiRollback](), maps, []any{a}))
+}
+
+// ---- release manifest ----
+
+// releaseSample is the sample manifest of releases.md, byte for byte.
+func releaseSample(t *testing.T) []byte {
+	t.Helper()
+	doc, err := os.ReadFile(repoFile(t, "docs/contracts/releases.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, ok := strings.Cut(string(doc), "<!-- sample:manifest -->\n```json\n")
+	text, _, end := strings.Cut(rest, "```")
+	if !ok || !end {
+		t.Fatal("releases.md has no sample manifest")
+	}
+	return []byte(text)
+}
+
+func TestReleaseSchemaAcceptsAndRejects(t *testing.T) {
+	schema, sample := mustRender(t, renderRelease), releaseSample(t)
+	if err := schemacheck.Validate(schema, sample); err != nil {
+		t.Errorf("the sample of releases.md: %v", err)
+	}
+	var fromDoc update.ReleaseManifest
+	if err := json.Unmarshal(sample, &fromDoc); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(fromDoc, releaseExample()) {
+		t.Errorf("the example of the schema is not the sample of releases.md:\n%+v\n%+v", releaseExample(), fromDoc)
+	}
+
+	first := func(m map[string]any) map[string]any { return m["artifacts"].([]any)[0].(map[string]any) }
+	for name, edit := range map[string]func(m map[string]any){
+		"unknown field":             func(m map[string]any) { m["later"] = 1 },
+		"unknown field of artifact": func(m map[string]any) { first(m)["later"] = nil },
+		"unknown platform":          func(m map[string]any) { first(m)["os"], first(m)["arch"] = "plan9", "riscv64" },
+	} {
+		if err := schemacheck.Validate(schema, edited(t, sample, edit)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, tc := range map[string]struct {
+		edit func(m map[string]any)
+		path string
+	}{
+		"version 2":        {func(m map[string]any) { m["schema_version"] = 2 }, "$/schema_version"},
+		"missing field":    {func(m map[string]any) { delete(m, "expires_at") }, "$"},
+		"pre-release":      {func(m map[string]any) { m["version"] = "1.2.3-rc.1" }, "$/version"},
+		"v prefix":         {func(m map[string]any) { m["version"] = "v1.2.3" }, "$/version"},
+		"time with offset": {func(m map[string]any) { m["issued_at"] = "2026-12-28T08:00:00+00:00" }, "$/issued_at"},
+		"no artifacts":     {func(m map[string]any) { m["artifacts"] = []any{} }, "$/artifacts"},
+		"upper-case hash":  {func(m map[string]any) { first(m)["sha256"] = strings.Repeat("0A", 32) }, "$/artifacts/0/sha256"},
+		"size 0":           {func(m map[string]any) { first(m)["size"] = 0 }, "$/artifacts/0/size"},
+		"size as text":     {func(m map[string]any) { first(m)["size"] = "1" }, "$/artifacts/0/size"},
+		"path as os":       {func(m map[string]any) { first(m)["os"] = "../x" }, "$/artifacts/0/os"},
+	} {
+		var violation *schemacheck.Error
+		if err := schemacheck.Validate(schema, edited(t, sample, tc.edit)); !errors.As(err, &violation) || violation.Path != tc.path {
+			t.Errorf("%s: %v, want a violation at %s", name, err, tc.path)
+		}
+	}
+}
+
+// TestReleaseDocumentNamesEveryField keeps the hand-written contract in step
+// with the types.
+func TestReleaseDocumentNamesEveryField(t *testing.T) {
+	doc, err := os.ReadFile(repoFile(t, "docs/contracts/releases.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range update.ReleaseConstraints() {
+		if !bytes.Contains(doc, []byte("| `"+c.Field+"` |")) {
+			t.Errorf("releases.md has no row for %s.%s", c.Object, c.Field)
+		}
+	}
 }

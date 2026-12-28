@@ -91,6 +91,12 @@ From the state file types and their constraint tables in
   manifest. Rules a schema cannot express (byte and numeric limits, the file
   size, conditions between fields) are in the descriptions.
 
+From the manifest types and their constraint table in `internal/core/update`:
+
+- `release-v1.schema.json`: JSON Schema (draft 2020-12) of the release
+  manifest `remotecc-release.json`. Its objects are open: unknown members are
+  ignored.
+
 `go test ./...` fails when one of these files differs from its Go source, and
 `make check-generated` fails when a regenerated file differs from the
 committed one.
@@ -100,6 +106,9 @@ committed one.
 - `bundle-v3.md`: the device bundle v3 contract: outer and inner files,
   manifest fields and the order of validation.
 - `signing.md`: minisign signature format and key sets, with a worked sample.
+- `releases.md`: the release contract: assets, the release manifest, its
+  signature, the order of validation and how a release is published, with a
+  worked sample.
 - `handoff.md`: the handoff of the contract to the issuer: contract version,
   roles, acceptance steps, rules for acceptance material, the format for
   contract issues and the result of the blind rehearsal.
@@ -125,11 +134,9 @@ only; no signing key is ever written.
 and the public key; the client's signature verification is tested against it.
 Its README tells how it was made.
 
-## Planned
-
-Added by later stories:
-
-- `releases.md`: release manifest
+`testdata/release-v1/` holds the sample manifest of `releases.md`, signed with
+the official `minisign` tool, and the public key. Its README tells how it was
+made.
 
 Examples use documentation-reserved addresses only. No employee data, Hub
 addresses or credentials belong in this directory.

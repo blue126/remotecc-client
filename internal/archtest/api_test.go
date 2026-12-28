@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -159,15 +160,19 @@ var bundleAPI = []string{
 // trustAPI is the whole exported API of core/trust.
 var trustAPI = []string{
 	`func EmbeddedBundleKeys() BundleKeys`,
+	`func EmbeddedReleaseKeys() ReleaseKeys`,
 	`func NewBundleKeys(keys ...PublicKey) (BundleKeys, error)`,
+	`func NewReleaseKeys(key PublicKey) (ReleaseKeys, error)`,
 	`func ParsePublicKey(file []byte) (PublicKey, error)`,
 	`func WithExtraBundleKeys(base BundleKeys, lines string) (BundleKeys, error)`,
 	`method (id KeyID) String() string`,
 	`method (k BundleKeys) Verify(message, signature []byte) error`,
 	`method (k PublicKey) ID() KeyID`,
+	`method (k ReleaseKeys) Verify(message, signature []byte) error`,
 	`type BundleKeys struct`,
 	`type KeyID [keyIDSize]byte`,
 	`type PublicKey struct`,
+	`type ReleaseKeys struct`,
 	`var ErrDuplicateKeyID = errors.New("trust: duplicate key id in key set")`,
 	`var ErrPublicKey = errors.New("trust: malformed minisign public key")`,
 	`var ErrSignature = errors.New("trust: signature is not valid")`,
@@ -452,13 +457,13 @@ func TestBundleAndTrustAPI(t *testing.T) {
 			}
 		}
 	}
-	// Every way to make a key set, except the embedded one, is restricted.
+	// Every way to make a key set, except the embedded ones, is restricted.
 	for _, line := range trustAPI {
 		name, makesKeys := strings.CutPrefix(line, "func ")
 		_, results, _ := strings.Cut(line, ") ")
-		if makesKeys && (strings.Contains(results, "BundleKeys") || strings.Contains(results, "PublicKey")) {
+		if makesKeys && (strings.Contains(results, "BundleKeys") || strings.Contains(results, "ReleaseKeys") || strings.Contains(results, "PublicKey")) {
 			name, _, _ = strings.Cut(name, "(")
-			if name != "EmbeddedBundleKeys" && !slices.Contains(keyMakers, name) {
+			if name != "EmbeddedBundleKeys" && name != "EmbeddedReleaseKeys" && !slices.Contains(keyMakers, name) {
 				t.Errorf("trust.%s makes keys but is not in keyMakers", name)
 			}
 		}
@@ -548,11 +553,12 @@ func TestAPICheckCatchesViolations(t *testing.T) {
 
 // keyMakers are the functions of core/trust that make keys or key sets from
 // data. Only core/trust itself, tests and keyMakerUses may use them.
-var keyMakers = []string{"ParsePublicKey", "NewBundleKeys", "WithExtraBundleKeys"}
+var keyMakers = []string{"ParsePublicKey", "NewBundleKeys", "NewReleaseKeys", "WithExtraBundleKeys"}
 
 // keyMakerUses are the production files outside core/trust that may refer to
 // one key maker, exactly once: install adds the keys injected into a
-// development build.
+// development build. NewReleaseKeys has no use: the release key is the
+// embedded one, always.
 var keyMakerUses = map[string]string{
 	"internal/app/install/verify.go": "WithExtraBundleKeys",
 }
@@ -646,9 +652,10 @@ func TestTrustCheckCatchesViolations(t *testing.T) {
 		"internal/app/cli/zip.go":        "package cli\n\nimport \"archive/zip\"\n\nfunc f() { _, _ = zip.OpenReader(\"x\") }\n",
 		"internal/app/install/verify.go": "package install\n\n" + imp + "func h(k trust.BundleKeys) {\n\t_, _ = trust.WithExtraBundleKeys(k, \"\")\n\t_, _ = trust.WithExtraBundleKeys(k, \"\")\n\t_, _ = trust.ParsePublicKey(nil)\n}\n",
 		"internal/app/install/extra.go":  "package install\n\n" + imp + "var extra = trust.WithExtraBundleKeys\n",
+		"internal/app/install/rel.go":    "package install\n\n" + imp + "var release = trust.NewReleaseKeys\nvar none2 = trust.ReleaseKeys{}\n",
 		"internal/app/cli/extra.go":      "package cli\n\n" + imp + "var extra = trust.WithExtraBundleKeys\n",
 		// Allowed.
-		"internal/app/install/ok.go":      "package install\n\n" + imp + "func g(k trust.BundleKeys) trust.BundleKeys { _ = k.Verify(nil, nil); return trust.EmbeddedBundleKeys() }\n",
+		"internal/app/install/ok.go":      "package install\n\n" + imp + "func g(k trust.BundleKeys) trust.BundleKeys { _ = k.Verify(nil, nil); return trust.EmbeddedBundleKeys() }\n\nvar release = trust.EmbeddedReleaseKeys\n",
 		"internal/app/install/ok_test.go": "package install\n\n" + imp + "var forTest = trust.NewBundleKeys\n",
 		"internal/core/trust/ok.go":       "package trust\n\nvar set = BundleKeys{}\n\nvar make = NewBundleKeys\n",
 		"internal/core/bundle/ok.go":      "package bundle\n\nimport \"archive/zip\"\n\nvar read = zip.NewReader\n",
@@ -664,6 +671,8 @@ func TestTrustCheckCatchesViolations(t *testing.T) {
 		"internal/app/install/extra.go:5: uses trust.WithExtraBundleKeys",
 		"internal/app/install/lit.go:5: constructs trust.BundleKeys",
 		"internal/app/install/lit.go:6: constructs trust.PublicKey",
+		"internal/app/install/rel.go:5: uses trust.NewReleaseKeys",
+		"internal/app/install/rel.go:6: constructs trust.ReleaseKeys",
 		"internal/app/install/value.go:5: uses trust.NewBundleKeys",
 		"internal/app/install/verify.go:7: uses trust.WithExtraBundleKeys",
 		"internal/app/install/verify.go:8: uses trust.ParsePublicKey",
@@ -678,5 +687,163 @@ func TestTrustCheckCatchesViolations(t *testing.T) {
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
 		t.Errorf("problems:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// ---- the release key ----
+
+// releaseKeyConst is the constant that scripts/check-release-key looks for.
+const releaseKeyConst = "embeddedReleaseKey"
+
+// releaseKeyWord matches a name or text about the release key in any
+// spelling, such as releaseKeys, RELEASE_KEY or release-key.
+var releaseKeyWord = regexp.MustCompile(`(?i)release[-_ .]?(?:public[-_ .]?)?key`)
+
+// releaseKeyTools are the packages outside core/trust that may name release
+// keys: genvectors signs test vectors with one of its own. They are not part
+// of the program.
+var releaseKeyTools = []string{"internal/tools/genvectors"}
+
+// releaseKeyProblems scans the production files under root for a way to
+// change the release key set: the key has to be one constant with a literal
+// value in core/trust, and elsewhere nothing may name a release key (a
+// command, a field of a state file, a setting, a variable for the linker)
+// except to get the embedded set or to name its type.
+func releaseKeyProblems(root, module string) ([]string, error) {
+	var problems []string
+	trustImport := module + "/" + trustPkg
+	declared := 0
+	fset := token.NewFileSet()
+	err := walkGoFiles(root, func(p, rel string) error {
+		f, err := parser.ParseFile(fset, p, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		report := func(n ast.Node, what string) {
+			problems = append(problems, fmt.Sprintf("%s:%d: %s", rel, fset.Position(n.Pos()).Line, what))
+		}
+		if under(rel, trustPkg) {
+			literal := map[*ast.Ident]bool{}
+			for _, d := range f.Decls {
+				g, ok := d.(*ast.GenDecl)
+				if !ok || g.Tok != token.CONST {
+					continue
+				}
+				for _, s := range g.Specs {
+					if v := s.(*ast.ValueSpec); len(v.Names) == 1 && len(v.Values) == 1 {
+						if l, ok := v.Values[0].(*ast.BasicLit); ok && l.Kind == token.STRING {
+							literal[v.Names[0]] = true
+						}
+					}
+				}
+			}
+			ast.Inspect(f, func(n ast.Node) bool {
+				var names []*ast.Ident
+				switch n := n.(type) {
+				case *ast.ValueSpec:
+					names = n.Names
+				case *ast.AssignStmt:
+					for _, e := range n.Lhs {
+						if id, ok := e.(*ast.Ident); ok {
+							names = append(names, id)
+						}
+					}
+				case *ast.Field:
+					names = n.Names
+				}
+				for _, id := range names {
+					if id.Name != releaseKeyConst {
+						continue
+					}
+					if declared++; !literal[id] {
+						report(id, releaseKeyConst+" is not a constant with a literal value")
+					}
+				}
+				return true
+			})
+			return nil
+		}
+		if slices.ContainsFunc(releaseKeyTools, func(dir string) bool { return under(rel, dir) }) {
+			return nil
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.SelectorExpr:
+				if x, ok := n.X.(*ast.Ident); ok && importOf(f, x.Name) == trustImport {
+					// Everything else trust exports is up to trustProblems.
+					return false
+				}
+			case *ast.Ident:
+				if releaseKeyWord.MatchString(n.Name) {
+					report(n, "names a release key: "+n.Name)
+				}
+			case *ast.BasicLit:
+				if n.Kind == token.STRING && releaseKeyWord.MatchString(n.Value) {
+					report(n, "text names a release key")
+				}
+			}
+			return true
+		})
+		return nil
+	})
+	if err == nil && declared != 1 {
+		problems = append(problems, fmt.Sprintf("%s: %d declarations of %s, want 1", trustPkg, declared, releaseKeyConst))
+	}
+	return problems, err
+}
+
+func TestReleaseKeyCannotBeChanged(t *testing.T) {
+	root := repoRoot(t)
+	mod, err := ModulePath(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	problems, err := releaseKeyProblems(root, mod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range problems {
+		t.Error(p)
+	}
+}
+
+func TestReleaseKeyCheckCatchesViolations(t *testing.T) {
+	const mod = "example.com/m"
+	const good = "package trust\n\nconst embeddedReleaseKey = \"RW\"\n"
+	for name, tc := range map[string]struct {
+		files map[string]string
+		want  string // "" for no problem
+	}{
+		"as it should be": {map[string]string{
+			"internal/core/trust/k.go":            good,
+			"internal/core/update/u.go":           "package update\n\nimport \"" + mod + "/internal/core/trust\"\n\nfunc f(k trust.ReleaseKeys) { _ = trust.EmbeddedReleaseKeys() }\n",
+			"internal/tools/genvectors/v.go":      "package main\n\nvar releaseKey = 1\n",
+			"internal/core/state/s.go":            "package state\n\n// A release key in a comment.\ntype T struct {\n\tR string `json:\"highest_release\"`\n}\n",
+			"internal/app/install/verify_test.go": "package install\n\nvar releaseKeys = 1\n",
+		}, ""},
+		"variable": {map[string]string{"internal/core/trust/k.go": "package trust\n\nvar embeddedReleaseKey = \"RW\"\n"},
+			"internal/core/trust/k.go:3: embeddedReleaseKey is not a constant with a literal value"},
+		"computed": {map[string]string{"internal/core/trust/k.go": "package trust\n\nconst embeddedReleaseKey = a + \"RW\"\n"},
+			"internal/core/trust/k.go:3: embeddedReleaseKey is not a constant with a literal value"},
+		"shadowed": {map[string]string{"internal/core/trust/k.go": good + "\nfunc f() { embeddedReleaseKey := \"x\" }\n"},
+			"internal/core/trust/k.go:5: embeddedReleaseKey is not a constant with a literal value"},
+		"missing": {map[string]string{"internal/core/trust/k.go": "package trust\n"}, "internal/core/trust: 0 declarations of embeddedReleaseKey, want 1"},
+		"build variable": {map[string]string{"internal/core/trust/k.go": good, "internal/buildinfo/b.go": "package buildinfo\n\nvar DevReleaseKeys = \"\"\n"},
+			"internal/buildinfo/b.go:3: names a release key: DevReleaseKeys"},
+		"state field": {map[string]string{"internal/core/trust/k.go": good, "internal/core/state/s.go": "package state\n\ntype T struct {\n\tK string `json:\"release_key\"`\n}\n"},
+			"internal/core/state/s.go:4: text names a release key"},
+		"command": {map[string]string{"internal/core/trust/k.go": good, "internal/core/control/c.go": "package control\n\nvar cmd = \"set-release-key\"\n"},
+			"internal/core/control/c.go:3: text names a release key"},
+	} {
+		root := t.TempDir()
+		tc.files["go.mod"] = "module " + mod + "\n\ngo 1.27\n"
+		writeFiles(t, root, tc.files)
+		got, err := releaseKeyProblems(root, mod)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.want == "" && len(got) > 0 || tc.want != "" && !slices.Contains(got, tc.want) {
+			t.Errorf("%s: problems = %q, want %q", name, got, tc.want)
+		}
 	}
 }

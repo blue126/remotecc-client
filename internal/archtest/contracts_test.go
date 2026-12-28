@@ -86,6 +86,10 @@ var (
 	// metadataURIs identify a schema dialect and are not addresses.
 	metadataURIs = []string{"https://json-schema.org/draft/2020-12/schema"}
 
+	// releasesURL is where the release assets are (docs/contracts/releases.md).
+	// Only this exact prefix is exempt; what follows it is still scanned.
+	releasesURL = "https://github.com/blue126/remotecc-client/releases/"
+
 	dottedToken = regexp.MustCompile(`[0-9A-Za-z_]+(?:\.[0-9A-Za-z_]+)+`)
 	urlHost     = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://(?:[^\s/@"'<>]*@)?([A-Za-z0-9._-]+)`)
 	hostToken   = regexp.MustCompile(`[0-9A-Za-z_-]+(?:\.[0-9A-Za-z_-]+)+`)
@@ -149,6 +153,7 @@ func addressProblems(p part) []string {
 		for _, uri := range metadataURIs {
 			text = strings.ReplaceAll(text, `"`+uri+`"`, `""`)
 		}
+		text = strings.ReplaceAll(text, releasesURL, " ")
 		for _, tok := range dottedToken.FindAllString(text, -1) {
 			if isIPv4Shaped(tok) {
 				report(tok)
@@ -303,6 +308,7 @@ func TestContractsUseReservedAddressesOnly(t *testing.T) {
 	}
 	for _, want := range []string{
 		contractsDir + "/bundle-v3.md", contractsDir + "/signing.md", contractsDir + "/bundle-v3.schema.json",
+		contractsDir + "/releases.md", contractsDir + "/release-v1.schema.json", contractsDir + "/testdata/release-v1/remotecc-release.json",
 		contractsDir + "/testdata/bundle-v3/vectors.json",
 		contractsDir + "/testdata/bundle-v3/zip-total-too-large/device-bundle.zip",
 	} {
@@ -365,6 +371,13 @@ func TestAddressScanner(t *testing.T) {
 		"running text domain":  {"a.md", "contact hub.corp-name.com now", "a.md:1: hub.corp-name.com"},
 		"reserved as prefix":   {"a.md", "example.com.evil.net", "a.md:1: example.com.evil.net"},
 		"other metadata uri":   {"a.json", `"https://json-schema.org/other"`, "a.json:1: json-schema.org"},
+		"other repository":     {"a.md", "https://github.com/blue126/other/releases/x", "a.md:1: github.com"},
+		"similar repository":   {"a.md", "https://github.com/blue126/remotecc-client.evil/releases/x", "a.md:1: github.com"},
+		"repository itself":    {"a.md", "https://github.com/blue126/remotecc-client", "a.md:1: github.com"},
+		"releases over http":   {"a.md", "http://github.com/blue126/remotecc-client/releases/x", "a.md:1: github.com"},
+		"address after prefix": {"a.md", "https://github.com/blue126/remotecc-client/releases/" + bad4, "a.md:1: " + bad4},
+		"host beside prefix":   {"a.md", "https://github.com/blue126/remotecc-client/releases/x https://hub/", "a.md:1: hub"},
+		"releases url":         {"a.md", "`https://github.com/blue126/remotecc-client/releases/latest/download/<asset>`", ""},
 		"binary":               {"a.bin", "a\x00b", "a.bin:1: binary content cannot be scanned"},
 		"reserved addresses":   {"a.md", "192.0.2.1 198.51.100.255/32 203.0.113.0/24", ""},
 		"reserved domains":     {"a.md", "https://hub.example.com:1/ example.net a.example http://b.test", ""},

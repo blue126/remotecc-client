@@ -201,13 +201,17 @@ const (
 	// UpdateSignatureInvalid means the release manifest signature did not
 	// verify.
 	UpdateSignatureInvalid Code = "UPDATE_SIGNATURE_INVALID"
+	// UpdateManifestInvalid means the release manifest is correctly signed
+	// but its content does not follow the contract, or its schema version
+	// is not supported.
+	UpdateManifestInvalid Code = "UPDATE_MANIFEST_INVALID"
 	// UpdateHashMismatch means the downloaded artifact does not match the
 	// release manifest.
 	UpdateHashMismatch Code = "UPDATE_HASH_MISMATCH"
 	// UpdateManifestExpired means the release manifest has expired.
 	UpdateManifestExpired Code = "UPDATE_MANIFEST_EXPIRED"
 	// UpdateDowngradeRejected means the release manifest names a version
-	// lower than the current or highest seen one. [ASSUMPTION]
+	// lower than the current or highest seen one.
 	UpdateDowngradeRejected Code = "UPDATE_DOWNGRADE_REJECTED"
 	// UpdateTooLarge means the artifact exceeds the size limit.
 	// [ASSUMPTION]
@@ -307,6 +311,7 @@ var registry = []Entry{
 	{RouteApplyFailed, "线路切换失败", "切换线路失败，仍在使用原来的线路。", "稍后重试，或改选另一条线路。", ExitConnection, Text{"Route change failed", "Changing the route failed; the previous route is still in use.", "Try again later, or choose another route."}},
 
 	{UpdateSignatureInvalid, "更新签名无效", "更新的发布清单没有通过签名验证，已丢弃，当前版本不受影响。", "无需操作，下次检查更新时会重试；反复出现时告知管理员。", ExitUpdate, Text{"Update signature invalid", "The release manifest of the update failed the signature check and was discarded; the current version is not affected.", "Nothing to do; the next update check retries. Tell your administrator if it keeps happening."}},
+	{UpdateManifestInvalid, "更新清单无效", "更新的发布清单签名正确，但内容不符合约定，或格式比当前版本支持的更新，已丢弃，当前版本不受影响。", "告知管理员；可能需要重新安装最新版。", ExitUpdate, Text{"Update manifest invalid", "The release manifest of the update is signed correctly, but its content is not as agreed or its format is newer than this version supports; it was discarded, and the current version is not affected.", "Tell your administrator; the latest version may have to be installed again."}},
 	{UpdateHashMismatch, "更新文件校验失败", "下载的更新文件与发布清单中的哈希不一致，已丢弃，当前版本不受影响。", "无需操作，下次检查更新时会重试；反复出现时告知管理员。", ExitUpdate, Text{"Update file check failed", "The downloaded update does not match the hash in the release manifest and was discarded; the current version is not affected.", "Nothing to do; the next update check retries. Tell your administrator if it keeps happening."}},
 	{UpdateManifestExpired, "更新清单已过期", "更新的发布清单已过有效期，已丢弃，当前版本不受影响。", "检查本机的日期和时间是否正确，然后重新检查更新。", ExitUpdate, Text{"Update manifest expired", "The release manifest of the update has expired and was discarded; the current version is not affected.", "Check this computer's date and time, then check for updates again."}},
 	{UpdateDowngradeRejected, "拒绝降级更新", "发布清单中的版本低于当前版本或本机已见过的最高版本，已拒绝，当前版本不受影响。", "无需操作；反复出现时告知管理员。", ExitUpdate, Text{"Update downgrade refused", "The version in the release manifest is older than the current one or the newest this computer has seen; it was refused, and the current version is not affected.", "Nothing to do; tell your administrator if it keeps happening."}},

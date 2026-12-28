@@ -1,0 +1,133 @@
+# Release manifest contract
+
+What a release of the remotecc client consists of, and how the client decides whether to trust one. The machine-readable definition of the manifest is [release-v1.schema.json](release-v1.schema.json), generated from the Go types and constraint table of `internal/core/update`; the signature format is in [signing.md](signing.md); the sample below is also a test vector in [testdata/release-v1](testdata/release-v1/README.md).
+
+Releases up to now have neither a manifest nor a signature: the client already contains the key and the checks, and the steps under [Publishing](#publishing) that make, sign and upload the manifest come with Story 4.9.
+
+## Assets
+
+A release `X.Y.Z` is the GitHub release with the tag `vX.Y.Z` of the public repository. An asset is downloaded from
+
+- `https://github.com/blue126/remotecc-client/releases/download/vX.Y.Z/<asset>` for one version, or
+- `https://github.com/blue126/remotecc-client/releases/latest/download/<asset>` for the newest.
+
+GitHub answers both with a redirect to another host. Whether the client follows it is decided with the download (Story 4.2), not here.
+
+| Asset | Content |
+| --- | --- |
+| `remotecc_<os>_<arch>` | The program for one platform, with `.exe` appended on Windows. `<os>` and `<arch>` are Go's names (`darwin`, `arm64`) |
+| `SHA256SUMS` | sha256 of the macOS programs, in the format of `shasum -a 256`. Not signed |
+| `install.sh` | The install script of this version, which carries its version and the sums of the macOS programs. Not signed |
+| `remotecc-release.json` | The release manifest, see below |
+| `remotecc-release.json.minisig` | The signature of the raw bytes of `remotecc-release.json` |
+
+The manifest and its signature are additions: the names and the purpose of the other assets, and the install command, stay as they are. The manifest lists programs only; it does not cover `SHA256SUMS` and `install.sh`.
+
+## remotecc-release.json
+
+A single UTF-8 encoded JSON object. Key names are case-sensitive, and no object may have duplicate keys. Every field below is required and none may be `null`. Unknown fields are ignored, at every level. Integers are written as integer text: `1.0` and `1e0` are invalid.
+
+| Field | Type | Rule |
+| --- | --- | --- |
+| `schema_version` | integer | Fixed at 1 |
+| `version` | string | `X.Y.Z`: three numbers without leading zeros, each below 2^64. No `v` prefix, pre-release or build metadata, because it is used as a directory name |
+| `issued_at` | string | Time at which the manifest was made, before it is signed, `YYYY-MM-DDTHH:MM:SSZ`: UTC, whole seconds, a real date and time |
+| `expires_at` | string | Last moment at which the manifest is accepted, in the same form; later than `issued_at` |
+| `artifacts` | array | The programs, at least one; no two with the same `os` and `arch` |
+
+Each item of `artifacts`:
+
+| Field | Type | Rule |
+| --- | --- | --- |
+| `os` | string | `^[a-z0-9]+$`, the `<os>` of the asset name |
+| `arch` | string | `^[a-z0-9]+$`, the `<arch>` of the asset name |
+| `sha256` | string | sha256 of the raw bytes of the program, 64 lower-case hex digits |
+| `size` | integer | Size of the program in bytes, more than 0 |
+
+- `os` and `arch` are not a fixed list, so that a client can read the manifest of a release with platforms it does not know.
+- The asset name is not in the manifest; it follows from `os` and `arch`.
+- The manifest lists only programs that are uploaded in the same release.
+- `expires_at` is 180 days after `issued_at` unless there is a reason for another time.
+
+## Signature
+
+`remotecc-release.json.minisig` is a signature file as in [signing.md](signing.md) over the raw bytes of `remotecc-release.json`, made with the owner's release key. That is an Ed25519 key: with minisign 2, create it with `minisign -G -E`, since the default key type is another one that the client refuses. The public key is a constant in the client. No command, state file, setting or build option changes it, and it has nothing to do with the device bundle keys.
+
+## Order of validation
+
+The first check that fails decides the result code; later ones do not run.
+
+| Step | Check | Result code |
+| --- | --- | --- |
+| 1 | Signature: the signature file is well-formed and made by the built-in release key over these bytes | `UPDATE_SIGNATURE_INVALID` |
+| 2 | Content: the rules above; a higher `schema_version` fails here | `UPDATE_MANIFEST_INVALID` |
+| 3 | Expiry: the current time is not later than `expires_at` (that very moment still passes) | `UPDATE_MANIFEST_EXPIRED` |
+| 4 | Downgrade: `version` is not lower than the running version, nor than the highest version recorded on this computer, if there is one | `UPDATE_DOWNGRADE_REJECTED` |
+
+The same version is not a downgrade. When the running version or the recorded highest one cannot be read as a version, step 4 cannot be decided and the update is refused with `INTERNAL_ERROR`.
+
+The bytes that were verified in step 1 are the bytes that are parsed in step 2.
+
+## Publishing
+
+In two stages, so that the signing key is never where the build runs:
+
+1. **Draft.** The build creates a draft release with the programs, `SHA256SUMS`, `install.sh` and the unsigned `remotecc-release.json`. A draft is not public, and `latest` still names the previous release.
+2. **Sign and publish.** The owner checks the draft, signs the manifest on their own computer, uploads `remotecc-release.json.minisig` and publishes the release.
+
+Before the first stage, `scripts/check-release-key` compares the release public key in the source with that of the previous release and stops the release when it differs or is missing. There is no switch to skip it.
+
+### Renewal
+
+When no new version appears within the 180 days, the owner makes the manifest of the current version again and signs it:
+
+- `version` and every item of `artifacts` (platform, digest and size) stay the same; only `issued_at` and `expires_at` change.
+- `remotecc-release.json` and `remotecc-release.json.minisig` are replaced together.
+
+While they are being replaced, a client may get one old and one new file. That is `UPDATE_SIGNATURE_INVALID`, and its next check succeeds.
+
+## Worked sample
+
+<!-- sample:manifest -->
+```json
+{
+  "schema_version": 1,
+  "version": "1.2.3",
+  "issued_at": "2026-12-28T08:00:00Z",
+  "expires_at": "2027-06-26T08:00:00Z",
+  "artifacts": [
+    {
+      "os": "darwin",
+      "arch": "amd64",
+      "sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "size": 12345678
+    },
+    {
+      "os": "darwin",
+      "arch": "arm64",
+      "sha256": "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b",
+      "size": 11223344
+    }
+  ]
+}
+```
+
+The public key file:
+
+<!-- sample:public-key -->
+```text
+untrusted comment: minisign public key CBB32B324DCC6BBB
+RWS7a8xNMiuzyxoOIf8VakyhZPU6r4XWyU2BYsIxNbaSZFVkNHV+LF1/
+```
+
+The signature file:
+
+<!-- sample:signature -->
+```text
+untrusted comment: signature from minisign secret key
+RUS7a8xNMiuzy8ycx/16xNxHoh/bEWgq6ERT3Ob3e5rB93KCEpEEUfrT6UmBuu0R3BBaOA9S/Dd1kKU4jczO6m3H9XQnrAn0HQc=
+trusted comment: remotecc 1.2.3
+HSFQuoa9SNa9eexX8T+UoygXXeukito8nTTcpRpPCABNrOJzuNgEQHH9qZCiQm2H4JAvQ173sdYWA29B8Lb5BA==
+```
+
+The key was used once and its private key deleted.
