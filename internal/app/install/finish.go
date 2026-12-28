@@ -16,6 +16,7 @@ import (
 	"github.com/blue126/remotecc-client/internal/core/control"
 	"github.com/blue126/remotecc-client/internal/core/paths"
 	"github.com/blue126/remotecc-client/internal/core/sshconfig"
+	"github.com/blue126/remotecc-client/internal/core/verify"
 	"github.com/blue126/remotecc-client/internal/port"
 )
 
@@ -357,8 +358,9 @@ func (e *employeeFS) loadSSHConfig(cfg string, create bool) (sshConfigFile, stri
 // device or state directory (an old instance) does not count, nor does an up
 // tunnel without a handshake (the Hub has not answered yet, or cannot be
 // reached).
-// It returns "" when it is up, else DAEMON_NOT_RUNNING or TUNNEL_DOWN with
-// the reason.
+// It returns "" when it is up, else the last reason with its code:
+// DAEMON_NOT_RUNNING, what the daemon names as its problem, such as
+// ROUTE_CONFLICT, or TUNNEL_DOWN.
 func waitTunnel(deps Deps, p *plan) (codes.Code, string) {
 	start := deps.Clock.Now()
 	for {
@@ -373,6 +375,9 @@ func waitTunnel(deps Deps, p *plan) (codes.Code, string) {
 			return "", ""
 		case err == nil && st.Tunnel == control.TunnelStateUp:
 			why = "the tunnel is up but the Hub has not answered: no recent handshake"
+		case err == nil && verify.Problem(st) != "":
+			code = verify.Problem(st)
+			why = "the daemon cannot connect the tunnel: " + string(code)
 		case err == nil:
 			why = "the tunnel is " + string(st.Tunnel)
 		default:

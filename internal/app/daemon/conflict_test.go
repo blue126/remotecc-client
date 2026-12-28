@@ -296,9 +296,14 @@ func TestConflictDuringSwitch(t *testing.T) {
 		c := e.route(firstRoute)
 		c.want("")
 		e.conflict(true)
+		// Without time passing: the lookup that hangs holds up neither the
+		// addresses nor the answer.
 		e.wantProblem("connecting", "ROUTE_CONFLICT")
-		g.open()
+		if e.open != 0 || e.nc.Resets != 1 {
+			t.Errorf("%d interfaces open, %d resets", e.open, e.nc.Resets)
+		}
 		c.want("ROUTE_CHANGED")
+		g.open()
 		e.wantWrites(1)
 		if got := e.storedRoute(); got != firstRoute {
 			t.Errorf("stored %q", got)
@@ -308,6 +313,29 @@ func TestConflictDuringSwitch(t *testing.T) {
 		e.nc.SetConflict(false, nil)
 		e.pass(retryDelay)
 		e.wantStatus("up", "demo", firstRoute, "")
+		e.finish()
+	})
+}
+
+// TestConflictDuringRefresh has the way out change along with the conflict:
+// the lookup that this starts does not hold up giving the addresses back.
+func TestConflictDuringRefresh(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		e := connected(t, func(e *env) { e.handshake = e.clock.Now() })
+		g := &gate{}
+		g.close()
+		e.res.OnLookup = func(ctx context.Context, _ string) error { return g.pass(ctx) }
+		e.ev.Emit(port.NetEvent{Kind: port.NetworkChanged})
+		e.wantHandshakes(1)
+		e.conflict(true)
+		e.wantProblem("connecting", "ROUTE_CONFLICT") // without time passing
+		if e.open != 0 || e.nc.Resets != 1 {
+			t.Errorf("%d interfaces open, %d resets", e.open, e.nc.Resets)
+		}
+		g.open()
+		e.nc.SetConflict(false, nil)
+		e.pass(retryDelay)
+		e.wantProblem("up", "")
 		e.finish()
 	})
 }

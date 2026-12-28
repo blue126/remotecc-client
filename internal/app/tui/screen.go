@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -112,13 +113,16 @@ const (
 	needTunnel = "连接后才能打开或关闭加速。"
 
 	// The desktop of the workspace (R10): the lines while its certificate is
-	// checked and the browser starts, and those about how it went. A
+	// checked, the workspace starts it, as it does not start with the
+	// workspace, and the browser starts, and those about how it went. A
 	// certificate that differs has the copy of TLS_PIN_FAILED; one that
 	// cannot be read does not, as that copy speaks of a hijacked connection.
 	waitingPin         = "正在核对证书……"
+	waitingDesktop     = "正在准备工作区桌面……"
 	waitingBrowser     = "正在打开浏览器……"
 	desktopOpened      = "浏览器会警告自签名证书，指纹已核对，可以继续"
 	desktopUnreachable = "连不上工作区桌面，没有打开浏览器；请稍后再试。"
+	desktopNotStarted  = "工作区桌面没有启动，没有打开浏览器。请稍后再试；要看原因，请进入工作区运行 workspace-desktop start。"
 	// browserFailed is followed by the address on a line of its own.
 	browserFailed = "浏览器没有打开。指纹已核对，可以自己在浏览器里打开这个地址："
 	// needDesktop answers o while the item does not show.
@@ -181,7 +185,7 @@ func menuItems(s *control.StatusData, back string, browser bool) []item {
 	if s != nil {
 		items = append(items, item{itemEnter, "enter", menuEnter, ""})
 	}
-	if _, _, ok := desktopOf(s); ok && browser {
+	if _, ok := desktopOf(s); ok && browser {
 		items = append(items, item{itemDesktop, "o", menuDesktop, ""})
 	}
 	switch {
@@ -208,14 +212,22 @@ func menuItems(s *control.StatusData, back string, browser bool) []item {
 	return append(items, item{itemQuit, "q", menuQuit, ""})
 }
 
-// desktopOf returns the address of the desktop of the workspace and the pin
-// of its certificate, both from s; false unless the tunnel is up and s has
-// both.
-func desktopOf(s *control.StatusData) (address, pin string, ok bool) {
-	if s == nil || s.Tunnel != control.TunnelStateUp || s.DesktopURL == nil || *s.DesktopURL == "" || s.TLSCertificateSHA256 == nil {
-		return "", "", false
+// desktop is the desktop of the workspace, all from one status.
+type desktop struct {
+	// address is the one to open, and pin that of its certificate.
+	address, pin string
+	// stateDir has the ssh_config that reaches the workspace, vmHostname.
+	stateDir, vmHostname string
+}
+
+// desktopOf returns the desktop of the workspace; false unless the tunnel is
+// up and s has all of it.
+func desktopOf(s *control.StatusData) (desktop, bool) {
+	if s == nil || s.Tunnel != control.TunnelStateUp || s.DesktopURL == nil || *s.DesktopURL == "" || s.TLSCertificateSHA256 == nil ||
+		s.VMHostname == nil || *s.VMHostname == "" || !filepath.IsAbs(s.EmployeeStateDir) {
+		return desktop{}, false
 	}
-	return *s.DesktopURL, *s.TLSCertificateSHA256, true
+	return desktop{address: *s.DesktopURL, pin: *s.TLSCertificateSHA256, stateDir: s.EmployeeStateDir, vmHostname: *s.VMHostname}, true
 }
 
 // unjoined reports whether the daemon is joining 加速, or has failed to. A

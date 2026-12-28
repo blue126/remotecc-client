@@ -47,7 +47,7 @@ func dispatch(args []string, stdin io.Reader, stdout, stderr io.Writer, makeDeps
 // those of the employee's zone.
 func screenDeps(deps cli.Deps) tui.Deps {
 	return tui.Deps{
-		Control: deps.Control, Clock: deps.Clock, Fetcher: deps.Fetcher, Browser: deps.Browser,
+		Control: deps.Control, Clock: deps.Clock, Fetcher: deps.Fetcher, Procs: deps.Procs, Browser: deps.Browser,
 		Location: time.Local, Version: deps.Version,
 	}
 }

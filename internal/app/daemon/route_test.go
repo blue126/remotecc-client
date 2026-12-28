@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"net/netip"
 	"testing"
@@ -625,6 +626,70 @@ func TestNetEventDuringRefresh(t *testing.T) {
 		e.wantTarget(movedEndpoint, 1)
 		e.wantLog("endpoint_changed network_changed")
 		e.wantOneInterface()
+		e.finish()
+	})
+}
+
+// TestNetEventDuringSwitch looks the host of a switch up anew when the
+// network changes meanwhile, and keeps the route before alive until then.
+func TestNetEventDuringSwitch(t *testing.T) {
+	for _, kind := range []port.NetEventKind{port.Wake, port.NetworkChanged} {
+		for _, works := range []bool{true, false} { // the lookup on the new network
+			t.Run(fmt.Sprintf("%s, works %v", kind, works), func(t *testing.T) {
+				bubble(t, func(t *testing.T) {
+					e := connected(t, onRoute(otherRoute))
+					g := &gate{}
+					g.close()
+					e.res.OnLookup = func(ctx context.Context, _ string) error { return g.pass(ctx) }
+					c := e.route(firstRoute)
+					e.pass(time.Second)
+					e.ev.Emit(port.NetEvent{Kind: kind})
+					// Without time passing: a handshake over the route before,
+					// while the new lookup runs.
+					e.wantHandshakes(1)
+					e.wantTarget(otherEndpoint, 0)
+					c.want("")
+					if works {
+						g.open()
+						c.want("ROUTE_CHANGED")
+						e.wantHandshakes(2)
+						e.wantTarget(firstEndpoint, 1)
+						e.wantWrites(1)
+					} else {
+						e.pass(resolveTimeout)
+						c.want("ROUTE_APPLY_FAILED")
+						e.wantTarget(otherEndpoint, 0)
+						g.open()
+					}
+					want := map[bool]string{true: firstRoute, false: otherRoute}[works]
+					if got := e.storedRoute(); got != want {
+						t.Errorf("stored %q", got)
+					}
+					e.wantOneInterface()
+					e.finish()
+				})
+			})
+		}
+	}
+}
+
+// TestNetEventBeforeSwitch has the network change while a refresh runs and a
+// switch waits for it: the handshake that is due does not wait for the lookup
+// of the switch.
+func TestNetEventBeforeSwitch(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		e := connected(t)
+		g := &gate{}
+		g.close()
+		e.res.OnLookup = func(ctx context.Context, _ string) error { return g.pass(ctx) }
+		e.ev.Emit(port.NetEvent{Kind: port.Wake})
+		e.wantHandshakes(1)
+		c := e.route(firstRoute)
+		c.want("")
+		e.ev.Emit(port.NetEvent{Kind: port.NetworkChanged})
+		e.wantHandshakes(2) // without time passing
+		g.open()
+		c.want("ROUTE_CHANGED")
 		e.finish()
 	})
 }

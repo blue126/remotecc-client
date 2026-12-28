@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -307,6 +308,35 @@ func TestSSHCommand(t *testing.T) {
 	}
 	if got := e.fetcher.LeafRequests; !slices.Equal(got, []string{gateway + ":8443"}) {
 		t.Errorf("certificate of %q", got)
+	}
+}
+
+// TestStartDesktop runs the program of the workspace over the same ssh as
+// verify, and tells apart who failed.
+func TestStartDesktop(t *testing.T) {
+	for name, tc := range map[string]struct {
+		res  port.Result
+		err  error
+		want Start
+	}{
+		"ready":    {res: port.Result{Stdout: []byte("ready https://192.0.2.1:8443/\n")}, want: DesktopRuns},
+		"refused":  {res: port.Result{ExitCode: 1, Stderr: []byte("Desktop start failed\n")}, want: DesktopNotStarted},
+		"ssh":      {res: port.Result{ExitCode: 255, Stderr: []byte("ssh: connect to host 192.0.2.1 port 22: Connection refused\r\n")}, want: DesktopNoSSH},
+		"host key": {res: port.Result{ExitCode: 255, Stderr: []byte("Host key verification failed.\r\n")}, want: DesktopHostKey},
+		"no ssh":   {err: errors.New("broken"), want: DesktopNoSSH},
+		"too late": {err: context.DeadlineExceeded, want: DesktopNotStarted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			procs := &fake.ProcRunner{Handler: func(context.Context, port.Cmd) (port.Result, error) { return tc.res, tc.err }}
+			if got := StartDesktop(context.Background(), procs, stateDir, vm); got != tc.want {
+				t.Errorf("%d, want %d", got, tc.want)
+			}
+			want := SSHCommand(stateDir, vm)
+			want.Args[len(want.Args)-1] = "/usr/bin/systemctl is-active --quiet employee-desktop.service || /usr/local/bin/workspace-desktop start"
+			if len(procs.Calls) != 1 || !reflect.DeepEqual(procs.Calls[0], want) {
+				t.Errorf("ran %+v, want %+v", procs.Calls, want)
+			}
+		})
 	}
 }
 

@@ -54,10 +54,12 @@ type Deps struct {
 	// Clock gives the time against which the age of the handshake is
 	// shown, and the timer of the refresh.
 	Clock port.Clock
-	// Fetcher reads the certificate of the desktop of the workspace, and
-	// Browser opens the desktop once that is the pinned one. With either nil
-	// the screen does not offer the desktop.
+	// Fetcher reads the certificate of the desktop of the workspace. Once
+	// that is the pinned one, Procs runs the ssh that starts the desktop,
+	// and Browser opens it. With one of them nil the screen does not offer
+	// the desktop.
 	Fetcher port.Fetcher
+	Procs   port.ProcRunner
 	Browser port.Browser
 	// Location is the zone of the times shown; nil is UTC.
 	Location *time.Location
@@ -68,12 +70,13 @@ type Deps struct {
 	// which a terminal gives by itself.
 	options []tea.ProgramOption
 	// queryTimeout, actionTimeout and pinTimeout, when set, replace those
-	// of the package; tests shorten them.
-	queryTimeout, actionTimeout, pinTimeout time.Duration
+	// of the package, and startTimeout verify.StartDesktopTimeout; tests
+	// shorten them.
+	queryTimeout, actionTimeout, pinTimeout, startTimeout time.Duration
 }
 
-// canOpen reports whether the program can check and open the desktop.
-func (d Deps) canOpen() bool { return d.Fetcher != nil && d.Browser != nil }
+// canOpen reports whether the program can check, start and open the desktop.
+func (d Deps) canOpen() bool { return d.Fetcher != nil && d.Procs != nil && d.Browser != nil }
 
 // timeouts returns the bounds of a query and of a command.
 func (d Deps) timeouts() (query, action time.Duration) {
@@ -136,11 +139,15 @@ type (
 		route, previous string
 		up              bool
 	}
-	// pinMsg is the outcome of the check of the certificate of the desktop
-	// at address.
+	// pinMsg is the outcome of the check of the certificate of desktop.
 	pinMsg struct {
-		address string
+		desktop desktop
 		pin     verify.Pin
+	}
+	// startedMsg is the end of starting the desktop at address.
+	startedMsg struct {
+		address string
+		start   verify.Start
 	}
 	// openedMsg is the end of opening address in the browser.
 	openedMsg struct {
@@ -330,12 +337,26 @@ func (m model) update(msg tea.Msg) (model, tea.Cmd) {
 	case pinMsg:
 		switch msg.pin {
 		case verify.PinMatches:
-			m.waiting = waitingBrowser
-			return m, m.open(msg.address)
+			m.waiting = waitingDesktop
+			return m, m.start(msg.desktop)
 		case verify.PinDiffers:
 			m.done = &outcome{action: menuDesktop, code: codes.TLSPinFailed}
 		default:
 			m.done = &outcome{lines: []string{yellow.Render(desktopUnreachable)}}
+		}
+		m.waiting, m.opening = "", false
+		return m, nil
+	case startedMsg:
+		switch msg.start {
+		case verify.DesktopRuns:
+			m.waiting = waitingBrowser
+			return m, m.open(msg.address)
+		case verify.DesktopHostKey:
+			m.done = &outcome{action: menuDesktop, code: codes.SSHHostKeyMismatch}
+		case verify.DesktopNoSSH:
+			m.done = &outcome{action: menuDesktop, code: codes.SSHConnectionFailed}
+		default:
+			m.done = &outcome{lines: []string{yellow.Render(desktopNotStarted)}}
 		}
 		m.waiting, m.opening = "", false
 		return m, nil
@@ -518,13 +539,13 @@ func (m model) key(k tea.KeyPressMsg) (model, tea.Cmd) {
 		m.done, m.waiting, m.watch = nil, waitingDown, nil
 		return m, m.act(actionMsg{action: actionDown}, control.CmdDown, nil)
 	case "o":
-		address, pin, ok := desktopOf(m.status)
+		d, ok := desktopOf(m.status)
 		if !ok || !m.deps.canOpen() {
 			m.note = needDesktop
 			return m, nil
 		}
 		m.done, m.waiting, m.opening = nil, waitingPin, true
-		return m, m.checkPin(address, pin)
+		return m, m.checkPin(d)
 	case "a":
 		// The opposite of what is shown; nothing without a status.
 		if m.status == nil {
@@ -689,9 +710,9 @@ func (m model) act(msg actionMsg, cmd string, args any) tea.Cmd {
 	}
 }
 
-// checkPin compares the certificate of the desktop at address with pin. The
-// answer carries address, the one to open: a later status may have another.
-func (m model) checkPin(address, pin string) tea.Cmd {
+// checkPin compares the certificate of d with its pin. The answer carries d,
+// the one to start and open: a later status may have another.
+func (m model) checkPin(d desktop) tea.Cmd {
 	f, timeout := m.deps.Fetcher, pinTimeout
 	if m.deps.pinTimeout > 0 {
 		timeout = m.deps.pinTimeout
@@ -699,13 +720,28 @@ func (m model) checkPin(address, pin string) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		got, _ := verify.CheckDesktopPin(ctx, f, address, pin)
-		return pinMsg{address: address, pin: got}
+		got, _ := verify.CheckDesktopPin(ctx, f, d.address, d.pin)
+		return pinMsg{desktop: d, pin: got}
+	}
+}
+
+// start starts d on the workspace unless it runs already. Like open
+// it is a command of its own, so that it does not begin once the screen has
+// ended.
+func (m model) start(d desktop) tea.Cmd {
+	p, timeout := m.deps.Procs, verify.StartDesktopTimeout
+	if m.deps.startTimeout > 0 {
+		timeout = m.deps.startTimeout
+	}
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		return startedMsg{address: d.address, start: verify.StartDesktop(ctx, p, d.stateDir, d.vmHostname)}
 	}
 }
 
 // open opens address in the browser. It is a command of its own after
-// checkPin, so that nothing opens once the screen has ended.
+// start, so that nothing opens once the screen has ended.
 func (m model) open(address string) tea.Cmd {
 	b := m.deps.Browser
 	return func() tea.Msg { return openedMsg{address: address, err: b.Open(address)} }
