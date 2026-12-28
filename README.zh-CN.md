@@ -33,7 +33,7 @@ curl -fsSL https://github.com/blue126/remotecc-client/releases/latest/download/i
 ```sh
 remotecc verify --json   # 检查守护进程、隧道、握手、证书指纹和 ssh；通过时是 CONNECTION_VERIFIED
 remotecc status --json   # 隧道状态、最近一次握手、远程桌面地址
-remotecc                 # 状态界面（连接、断开、按 s 打开或关闭加速、按 o 在浏览器里打开工作区桌面；“自动检查更新”目前只保存开关，还不会检查，更新要重新运行第 1 步的命令）；按回车进入工作区（需要在员工自己的终端窗口里运行）
+remotecc                 # 状态界面（连接、断开、按 s 打开或关闭加速、按 o 在浏览器里打开工作区桌面；“自动检查更新”不会安装新版本，更新要重新运行第 1 步的命令）；按回车进入工作区（需要在员工自己的终端窗口里运行）
 ```
 
 进入工作区用的是 mosh，换网络或电脑睡眠后会话不断。安装不会替你装它：`brew install mosh`。没有 mosh 时，`remotecc` 会提示，并可改用 ssh：直接按回车用 ssh 进入，输入 `q` 再按回车退出。

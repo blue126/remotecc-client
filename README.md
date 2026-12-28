@@ -33,7 +33,7 @@ A result of `INSTALLED` means it is done. Install adds a block managed by remote
 ```sh
 remotecc verify --json   # checks the daemon, tunnel, handshake, certificate pin and ssh; CONNECTION_VERIFIED when it passes
 remotecc status --json   # tunnel state, latest handshake, remote desktop address
-remotecc                 # status screen (connect, disconnect, turn acceleration on or off with s, open the workspace desktop in the browser with o; the automatic update check only stores the setting for now and checks nothing, so update by running the command of step 1 again); Enter enters the workspace (run it in the employee's own terminal window)
+remotecc                 # status screen (connect, disconnect, turn acceleration on or off with s, open the workspace desktop in the browser with o; the automatic update check does not install anything: update by running the command of step 1 again); Enter enters the workspace (run it in the employee's own terminal window)
 ```
 
 Entering the workspace uses mosh, which keeps the session through network changes and sleep. Install does not install it: `brew install mosh`. Without mosh, `remotecc` says so and offers ssh instead: press Enter to use ssh, or type `q` and press Enter to quit.
