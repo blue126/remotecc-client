@@ -40,7 +40,7 @@ Entering the workspace uses mosh, which keeps the session through network change
 
 `mosh <employee ID>-vm` or `ssh <employee ID>-vm` also log in.
 
-Sign in to personal Claude only inside the VM: run `workspace-login` in the VM, or choose 打开工作区桌面 (the VM's remote desktop, key o) on the status screen, which checks the certificate first. Do not sign in to personal Claude on the employee's own computer, and do not open Claude's authorization links in a local browser.
+Sign in to personal Claude only inside the VM: run `workspace-login` in the VM, or choose 打开工作区桌面 (the VM's remote desktop, key o) on the status screen, which checks the certificate first and starts the desktop in the VM if it is not running (it does not start with the VM). Do not sign in to personal Claude on the employee's own computer, and do not open Claude's authorization links in a local browser.
 
 ## For the assistant: reading results
 

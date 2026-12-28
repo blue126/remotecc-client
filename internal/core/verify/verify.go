@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net"
 	"net/url"
 	"path/filepath"
@@ -24,6 +25,17 @@ const (
 	// sshConnectTimeout is the ConnectTimeout of ssh, in seconds.
 	sshConnectTimeout = "10"
 )
+
+// StartDesktopTimeout is how long StartDesktop needs at most: the connection
+// of ssh (10 s) and the start of the desktop, which the workspace ends after
+// 60 s, with some room.
+const StartDesktopTimeout = 75 * time.Second
+
+// desktopCommand is what the shell of the workspace runs to have the desktop
+// running. One that runs is left alone: workspace-desktop start checks more
+// than that and refuses some desktops that work, such as one whose package
+// was updated since it started.
+const desktopCommand = "/usr/bin/systemctl is-active --quiet employee-desktop.service || /usr/local/bin/workspace-desktop start"
 
 // SSHPath is the ssh that verify runs. It is the one of the system, by its
 // absolute path, never one found through PATH.
@@ -292,6 +304,12 @@ func (r *run) ssh() bool {
 // the workspace by vmHostname, the first name of the Host entry that install
 // writes into the ssh_config of the employee state directory.
 func SSHCommand(stateDir, vmHostname string) port.Cmd {
+	return sshCommand(stateDir, vmHostname, "hostname")
+}
+
+// sshCommand is the ssh that runs command on the workspace. The shell of the
+// workspace reads command: it is a constant.
+func sshCommand(stateDir, vmHostname, command string) port.Cmd {
 	return port.Cmd{
 		Path: SSHPath,
 		Args: []string{
@@ -299,8 +317,27 @@ func SSHCommand(stateDir, vmHostname string) port.Cmd {
 			"-o", "BatchMode=yes",
 			"-o", "StrictHostKeyChecking=yes",
 			"-o", "ConnectTimeout=" + sshConnectTimeout,
-			"--", vmHostname, "hostname", // the first name of the Host entry in ssh_config
+			"--", vmHostname, command, // the first name of the Host entry in ssh_config
 		},
 		Env: append([]string(nil), sshEnv...),
 	}
+}
+
+// ErrDesktopNotStarted is returned by StartDesktop when ssh ran to its end
+// and failed, or the workspace could not start the desktop.
+var ErrDesktopNotStarted = errors.New("verify: the desktop of the workspace did not start")
+
+// StartDesktop starts the desktop of the workspace unless it runs, and returns
+// nil once it is ready. The desktop does not start with the workspace. The
+// error never holds what the workspace printed. The caller bounds ctx, with
+// StartDesktopTimeout.
+func StartDesktop(ctx context.Context, procs port.ProcRunner, stateDir, vmHostname string) error {
+	res, err := procs.Run(ctx, sshCommand(stateDir, vmHostname, desktopCommand))
+	switch {
+	case err != nil:
+		return err
+	case res.ExitCode != 0:
+		return ErrDesktopNotStarted
+	}
+	return nil
 }

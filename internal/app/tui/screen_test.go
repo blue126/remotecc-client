@@ -480,6 +480,8 @@ func TestMenuDesktop(t *testing.T) {
 		"no address":    {func(s *control.StatusData) { s.DesktopURL = nil }, true, false},
 		"empty address": {func(s *control.StatusData) { s.DesktopURL = ptr("") }, true, false},
 		"no pin":        {func(s *control.StatusData) { s.TLSCertificateSHA256 = nil }, true, false},
+		"no hostname":   {func(s *control.StatusData) { s.VMHostname = nil }, true, false},
+		"no directory":  {func(s *control.StatusData) { s.EmployeeStateDir = "" }, true, false},
 	} {
 		s := upStatus()
 		tc.edit(&s)
@@ -912,8 +914,9 @@ func TestRenderGolden(t *testing.T) {
 		"route-prompt": promptView, "outcome-failure": failed, "pending-update": fxView(&pending), "no-color": colorless,
 		"narrow": narrow, "accel-on": fxView(ptr(joinStatus(control.AccelJoinJoined, "加速"))),
 		"accel-fallen-back": fxView(ptr(joinStatus(control.AccelJoinJoining, "普通"))), "accel-off": fxView(&accelOff),
-		"desktop-checking": desktop(func(v *view) { v.waiting = waitingPin }),
-		"desktop-opened":   desktop(func(v *view) { v.done = &outcome{lines: []string{desktopOpened}} }),
+		"desktop-checking":    desktop(func(v *view) { v.waiting = waitingPin }),
+		"desktop-not-started": desktop(func(v *view) { v.done = &outcome{lines: []string{desktopNotStarted}} }),
+		"desktop-opened":      desktop(func(v *view) { v.done = &outcome{lines: []string{desktopOpened}} }),
 		"desktop-pin-failed": desktop(func(v *view) {
 			v.done = &outcome{action: menuDesktop, code: codes.TLSPinFailed}
 		}),

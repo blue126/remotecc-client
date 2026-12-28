@@ -29,7 +29,9 @@ type Deps struct {
 	// Control reaches the daemon; status and verify need it. nil means
 	// they are not available.
 	Control port.ControlDialer
-	// Clock, Fetcher and Procs are the other ports of verify.
+	// Clock, Fetcher and Procs are the other ports of verify. The status
+	// screen checks and starts the desktop of the workspace with the last
+	// two, and does not offer it with one of them nil.
 	Clock   port.Clock
 	Fetcher port.Fetcher
 	Procs   port.ProcRunner

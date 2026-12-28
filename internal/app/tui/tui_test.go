@@ -107,13 +107,14 @@ type screen struct {
 	m      tea.Model
 	msgs   chan tea.Msg
 	quit   bool
-	// fetcher has the certificate that upStatus pins; browser records what
-	// opens.
+	// fetcher has the certificate that upStatus pins; procs is the ssh to
+	// the workspace, which starts the desktop; browser records what opens.
 	fetcher port.Fetcher
+	procs   *fake.ProcRunner
 	browser *fake.Browser
-	// queryTimeout, actionTimeout and pinTimeout, when set before the model
-	// starts, replace those of the package.
-	queryTimeout, actionTimeout, pinTimeout time.Duration
+	// queryTimeout, actionTimeout, pinTimeout and startTimeout, when set
+	// before the model starts, replace those of the package.
+	queryTimeout, actionTimeout, pinTimeout, startTimeout time.Duration
 }
 
 // newScreen starts the model against a daemon that answers statuses,
@@ -130,10 +131,13 @@ func newScreen(t *testing.T, statuses ...control.StatusData) *screen {
 func newScreenWith(t *testing.T, edit func(*screen)) *screen {
 	d := &daemon{statuses: []control.StatusData{upStatus()}, answers: map[string]codes.Code{}, silent: map[string]bool{}, held: map[string]chan struct{}{}}
 	s := &screen{t: t, daemon: d, dialer: &fake.ControlDialer{Handler: d.handle}, clock: fake.NewClock(fxNow), msgs: make(chan tea.Msg, 16),
-		fetcher: &fake.Fetcher{Leaves: map[string][]byte{fxDesktop: fxLeaf}}, browser: &fake.Browser{}}
+		fetcher: &fake.Fetcher{Leaves: map[string][]byte{fxDesktop: fxLeaf}}, procs: &fake.ProcRunner{}, browser: &fake.Browser{}}
 	edit(s)
 	deps := Deps{Control: s.dialer, Clock: s.clock, Location: fxZone, Version: "1.2.3", Fetcher: s.fetcher,
-		queryTimeout: s.queryTimeout, actionTimeout: s.actionTimeout, pinTimeout: s.pinTimeout}
+		queryTimeout: s.queryTimeout, actionTimeout: s.actionTimeout, pinTimeout: s.pinTimeout, startTimeout: s.startTimeout}
+	if s.procs != nil {
+		deps.Procs = s.procs
+	}
 	if s.browser != nil {
 		deps.Browser = s.browser
 	}
@@ -1885,9 +1889,24 @@ func (s *screen) wantOpened(want ...string) {
 	}
 }
 
-// R10: o, or Enter on the item, checks the certificate and then opens the
-// address of the status; the screen says that the warning is expected. The
-// daemon is asked nothing.
+// wantStarted checks how often ssh ran, each time to start the desktop of the
+// workspace of upStatus.
+func (s *screen) wantStarted(n int) {
+	s.t.Helper()
+	if got := len(s.procs.Calls); got != n {
+		s.t.Errorf("%d starts, want %d", got, n)
+	}
+	for _, c := range s.procs.Calls {
+		if c.Path != verify.SSHPath || c.Args[1] != "/Users/alice/EmployeeWorkspace/remotecc/alice/ssh_config" ||
+			!slices.Equal(c.Args[len(c.Args)-3:len(c.Args)-1], []string{"--", "oci-hub-alice"}) || !strings.HasSuffix(c.Args[len(c.Args)-1], "workspace-desktop start") {
+			s.t.Errorf("ran %q %q", c.Path, c.Args)
+		}
+	}
+}
+
+// R10: o, or Enter on the item, checks the certificate, starts the desktop
+// and then opens the address of the status; the screen says that the warning
+// is expected. The daemon is asked nothing.
 func TestScreenDesktop(t *testing.T) {
 	for name, press := range map[string]func(*screen){
 		"o":     func(s *screen) { s.press(key('o')) },
@@ -1905,13 +1924,19 @@ func TestScreenDesktop(t *testing.T) {
 			if msg := nextOf[pinMsg](s); msg.pin != verify.PinMatches {
 				t.Errorf("%+v", msg)
 			}
+			if got := s.view(); !strings.Contains(got, "\n\n正在准备工作区桌面……\n\n") {
+				t.Errorf("starting: screen\n%s", got)
+			}
+			s.wantOpened()
+			nextOf[startedMsg](s)
+			s.wantStarted(1)
 			if got := s.view(); !strings.Contains(got, "\n\n"+waitingBrowser+"\n\n") {
 				t.Errorf("opening: screen\n%s", got)
 			}
 			nextOf[openedMsg](s)
 			s.wantOpened(fxURL)
 			got := s.view()
-			if !strings.Contains(got, "\n\n浏览器会警告自签名证书，指纹已核对，可以继续\n\n") || strings.Contains(got, waitingPin) || strings.Contains(got, waitingBrowser) {
+			if !strings.Contains(got, "\n\n浏览器会警告自签名证书，指纹已核对，可以继续\n\n") || strings.Contains(got, waitingPin) || strings.Contains(got, waitingDesktop) || strings.Contains(got, waitingBrowser) {
 				t.Errorf("screen\n%s", got)
 			}
 			if m := s.model(); m.waiting != "" || m.opening {
@@ -1931,6 +1956,7 @@ func TestScreenDesktopPinDiffers(t *testing.T) {
 	nextOf[statusMsg](s)
 	s.press(key('o'))
 	nextOf[pinMsg](s)
+	s.wantStarted(0)
 	s.wantOpened()
 	if got := s.view(); !strings.Contains(got, "\n打开工作区桌面：证书指纹不符（TLS_PIN_FAILED）\n") || !strings.Contains(got, "不要打开该地址，不要在浏览器里继续访问") {
 		t.Errorf("screen\n%s", got)
@@ -1954,6 +1980,7 @@ func TestScreenDesktopUnreachable(t *testing.T) {
 			nextOf[statusMsg](s)
 			s.press(key('o'))
 			nextOf[pinMsg](s)
+			s.wantStarted(0)
 			s.wantOpened()
 			if got := s.view(); !strings.Contains(got, "\n\n连不上工作区桌面，没有打开浏览器；请稍后再试。\n\n") || strings.Contains(got, "TLS_PIN_FAILED") {
 				t.Errorf("screen\n%s", got)
@@ -1965,12 +1992,61 @@ func TestScreenDesktopUnreachable(t *testing.T) {
 	}
 }
 
+// R10: a desktop that does not start, an ssh that fails, or no answer in
+// time: nothing opens, and the screen says where to look, but nothing that
+// the workspace printed.
+func TestScreenDesktopNotStarted(t *testing.T) {
+	exits := func(code int) func(context.Context, port.Cmd) (port.Result, error) {
+		return func(context.Context, port.Cmd) (port.Result, error) {
+			return port.Result{ExitCode: code, Stdout: []byte("ready"), Stderr: []byte("Desktop start failed")}, nil
+		}
+	}
+	for name, edit := range map[string]func(*screen){
+		"refused": func(s *screen) { s.procs.Handler = exits(1) },
+		"ssh":     func(s *screen) { s.procs.Handler = exits(255) },
+		"no ssh": func(s *screen) {
+			s.procs.Handler = func(context.Context, port.Cmd) (port.Result, error) { return port.Result{}, port.ErrOutputLimit }
+		},
+		"too late": func(s *screen) {
+			s.startTimeout = 20 * time.Millisecond
+			s.procs.Handler = func(ctx context.Context, _ port.Cmd) (port.Result, error) {
+				<-ctx.Done()
+				return port.Result{}, ctx.Err()
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newScreenWith(t, edit)
+			nextOf[statusMsg](s)
+			s.press(key('o'))
+			nextOf[pinMsg](s)
+			nextOf[startedMsg](s)
+			s.wantStarted(1)
+			s.wantOpened()
+			got := s.view()
+			if !strings.Contains(flat(s.raw()), strings.ReplaceAll(desktopNotStarted, " ", "")) || strings.Contains(got, "Desktop") || strings.Contains(got, waitingDesktop) {
+				t.Errorf("screen\n%s", got)
+			}
+			if m := s.model(); m.waiting != "" || m.opening {
+				t.Errorf("waiting %q, opening %v", m.waiting, m.opening)
+			}
+			if !s.press(key('o')) {
+				t.Error("o does nothing after the first has ended")
+			}
+		})
+	}
+	if verify.StartDesktopTimeout != 75*time.Second {
+		t.Errorf("the start may take %v", verify.StartDesktopTimeout)
+	}
+}
+
 // R10: a browser that does not open: the screen says so, with the address.
 func TestScreenDesktopBrowserFails(t *testing.T) {
 	s := newScreenWith(t, func(s *screen) { s.browser.Err = fmt.Errorf("no browser") })
 	nextOf[statusMsg](s)
 	s.press(key('o'))
 	nextOf[pinMsg](s)
+	nextOf[startedMsg](s)
 	nextOf[openedMsg](s)
 	if got := s.view(); !strings.Contains(got, "\n\n"+browserFailed+"\n"+fxURL+"\n\n") || strings.Contains(got, desktopOpened) {
 		t.Errorf("screen\n%s", got)
@@ -1988,6 +2064,7 @@ func TestScreenDesktopNotOffered(t *testing.T) {
 		"no address": status(func(s *control.StatusData) { s.DesktopURL = nil }),
 		"no status":  func(s *screen) { s.mute(control.CmdStatus) },
 		"no browser": func(s *screen) { s.browser = nil },
+		"no ssh":     func(s *screen) { s.procs = nil },
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newScreenWith(t, edit)
@@ -2008,15 +2085,20 @@ func TestScreenDesktopNotOffered(t *testing.T) {
 	}
 }
 
-// R10: while the check runs, and while the browser starts, o starts no
-// second one. The refresh goes on, and the address that opens is the one
-// that was checked, not that of the later status.
+// R10: while the check runs, and while the desktop and the browser start, o
+// starts no second one. The refresh goes on, and the desktop that starts and
+// opens is the one that was checked, not that of the later status.
 func TestScreenDesktopOnce(t *testing.T) {
 	later := upStatus()
 	later.DesktopURL, later.TLSCertificateSHA256 = ptr("https://192.0.2.99:8443/"), ptr(digest([]byte("another")))
-	f := newHeldFetcher()
+	later.VMHostname, later.EmployeeStateDir = ptr("oci-hub-bob"), "/Users/alice/EmployeeWorkspace/remotecc/bob"
+	f, starting := newHeldFetcher(), make(chan struct{})
 	s := newScreenWith(t, func(s *screen) {
 		s.fetcher, s.daemon.statuses = f, []control.StatusData{upStatus(), later}
+		s.procs.Handler = func(context.Context, port.Cmd) (port.Result, error) {
+			<-starting
+			return port.Result{}, nil
+		}
 	})
 	nextOf[statusMsg](s)
 	s.press(key('o'))
@@ -2039,10 +2121,16 @@ func TestScreenDesktopOnce(t *testing.T) {
 	}
 	close(f.held)
 	nextOf[pinMsg](s)
+	if s.press(key('o')) || s.press(enterKey) {
+		t.Error("a second check started while the desktop starts")
+	}
+	close(starting)
+	nextOf[startedMsg](s)
 	if s.press(key('o')) {
 		t.Error("a second check started while the browser starts")
 	}
 	nextOf[openedMsg](s)
+	s.wantStarted(1)
 	s.wantOpened(fxURL)
 	if got := f.LeafRequests; !slices.Equal(got, []string{fxDesktop}) {
 		t.Errorf("certificates of %q", got)
@@ -2050,8 +2138,8 @@ func TestScreenDesktopOnce(t *testing.T) {
 	if !s.press(key('o')) {
 		t.Error("o does nothing after the first has ended")
 	}
-	if msg := nextOf[pinMsg](s); msg.address != *later.DesktopURL {
-		t.Errorf("checked %s", msg.address)
+	if msg := nextOf[pinMsg](s); msg.desktop.address != *later.DesktopURL {
+		t.Errorf("checked %s", msg.desktop.address)
 	}
 }
 
@@ -2065,10 +2153,34 @@ func TestScreenDesktopQuit(t *testing.T) {
 	s.press(key('q'))
 	nextOf[tea.QuitMsg](s)
 	close(f.held)
-	if msg := <-s.msgs; msg != (pinMsg{address: fxURL, pin: verify.PinMatches}) {
+	if msg, ok := (<-s.msgs).(pinMsg); !ok || msg.desktop.address != fxURL || msg.pin != verify.PinMatches {
 		t.Errorf("%+v", msg)
 	}
-	s.wantOpened() // the message reaches no Update any more
+	s.wantStarted(0) // the message reaches no Update any more
+	s.wantOpened()
+}
+
+// R10: q quits while the desktop starts, and nothing opens after that.
+func TestScreenDesktopQuitStarting(t *testing.T) {
+	started, held := make(chan struct{}), make(chan struct{})
+	s := newScreenWith(t, func(s *screen) {
+		s.procs.Handler = func(context.Context, port.Cmd) (port.Result, error) {
+			close(started)
+			<-held
+			return port.Result{}, nil
+		}
+	})
+	nextOf[statusMsg](s)
+	s.press(key('o'))
+	nextOf[pinMsg](s)
+	<-started
+	s.press(key('q'))
+	nextOf[tea.QuitMsg](s)
+	close(held)
+	if msg := <-s.msgs; msg != (startedMsg{address: fxURL}) {
+		t.Errorf("%+v", msg)
+	}
+	s.wantOpened()
 }
 
 // ---- joining 加速 (R3) ----
