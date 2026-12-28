@@ -24,7 +24,7 @@ The same command installs remotecc and later updates it. It downloads the progra
 
 It looks for the device bundle in `~/Downloads`: `remotecc-device-bundle.zip`, the `remotecc-device-bundle` folder Safari unpacks it into, or a `device-bundle.zip` with its `device-bundle.sha256` beside it. An update needs to find it too. If the bundle is elsewhere, give its path (or that of the unpacked folder) after `--json`.
 
-Install registers the system service, brings up the tunnel, waits for the first handshake and then checks the connection; this takes up to about two minutes. Ctrl-C does not interrupt it.
+Install registers the system service, brings up the tunnel, waits up to two minutes for the first handshake and then checks the connection, which can take up to three more minutes. Ctrl-C does not interrupt it.
 
 A result of `INSTALLED` means it is done. Install adds a block managed by remotecc at the top of `~/.ssh/config`; the existing content is left as it was.
 
@@ -33,14 +33,14 @@ A result of `INSTALLED` means it is done. Install adds a block managed by remote
 ```sh
 remotecc verify --json   # checks the daemon, tunnel, handshake, certificate pin and ssh; CONNECTION_VERIFIED when it passes
 remotecc status --json   # tunnel state, latest handshake, remote desktop address
-remotecc                 # status screen (connect, disconnect, turn acceleration on or off with s, open the workspace desktop in the browser with o, automatic update check); Enter enters the workspace (run it in the employee's own terminal window)
+remotecc                 # status screen (connect, disconnect, turn acceleration on or off with s, open the workspace desktop in the browser with o; the automatic update check only stores the setting for now and checks nothing, so update by running the command of step 1 again); Enter enters the workspace (run it in the employee's own terminal window)
 ```
 
 Entering the workspace uses mosh, which keeps the session through network changes and sleep. Install does not install it: `brew install mosh`. Without mosh, `remotecc` says so and offers ssh instead: press Enter to use ssh, or type `q` and press Enter to quit.
 
 `mosh <employee ID>-vm` or `ssh <employee ID>-vm` also log in.
 
-Sign in to personal Claude only inside the VM: run `workspace-login` in the VM, or choose 打开工作区桌面 (the VM's remote desktop, key o) on the status screen, which checks the certificate first and starts the desktop in the VM if it is not running (it does not start with the VM). Do not sign in to personal Claude on the employee's own computer, and do not open Claude's authorization links in a local browser.
+Sign in to personal Claude only inside the VM: run `workspace-login` in the VM; it opens the authorization page in the VM's Firefox and prints the address of the VM's remote desktop. 打开工作区桌面 (key o) on the status screen opens the same desktop after checking the certificate, and starts the desktop first if it is not running; that key alone does not start the sign-in. Do not sign in to personal Claude on the employee's own computer, and do not open Claude's authorization links in a local browser.
 
 ## For the assistant: reading results
 
@@ -56,8 +56,8 @@ Common result codes:
 | `BUNDLE_NOT_FOUND` | Have the employee download the device bundle from "我的工作区" (My workspace), or give its path after install. |
 | `BUNDLE_AMBIGUOUS` | `~/Downloads` holds several device bundles: pick one of those the output lists and give its path after install. |
 | `BUNDLE_SIGNATURE_INVALID` | The device bundle is damaged or was changed: do not use it, download it again; if it still fails, contact the administrator. |
-| `BINARY_SIGNATURE_INVALID` | The program is not in a directory only administrators can change: install again with the command of step 1. |
-| `INSTALL_ROLLED_BACK` | No connection to the Hub within two minutes; install was undone and the computer is as it was: check the network and install again; if it still fails, give the output to the administrator. |
+| `BINARY_SIGNATURE_INVALID` | The program is not in a directory only root can change; standard error names the directory. If step 1 was not used yet, use it. If step 1 itself gives this (possible on an Intel Mac with Homebrew), running it again does not help: give the output to the administrator. |
+| `INSTALL_ROLLED_BACK` | No connection to the Hub within two minutes; install was undone and the connection is as it was before: check the network and install again; if it still fails, give the output to the administrator. |
 | `INSTALLED_VERIFY_FAILED` | Installed, but the check failed: handle the `verify` result code in the output, then install again. |
 | `SSH_CONFIG_UNSAFE` | `~/.ssh/config` is a link or a special file and remotecc left it alone: make it a regular file and install again. |
 | `NO_RECENT_HANDSHAKE` | The tunnel is up but the Hub does not answer: check internet access, try another network; if it persists, contact the administrator. |
@@ -85,6 +85,6 @@ The check line must print `OK`; if it does not, the command stops before anythin
 ## Notes
 
 - Do not turn remotecc off under System Settings → General → Login Items & Extensions (background items); once it is off, the tunnel no longer starts by itself.
-- On a new computer, install again there with the same device bundle.
+- On a new computer, install again there with the same device bundle. Only one computer can be online at a time.
 - Going back to an older version is not supported: an older copy of the program, if it is newer than 0.4.2, hands over to the installed version, `sudo remotecc install` included. A copy of 0.4.2 or earlier does not hand over and can put the old version back, so do not install with it. If a new version has a problem, tell the administrator and wait for the version that fixes it.
-- If the device bundle is lost or replaced, ask the administrator to reissue it.
+- If the device bundle is lost, have the employee download it again from "我的工作区" (My workspace); if there is none to download there, contact the administrator.
