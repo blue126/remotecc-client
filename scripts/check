@@ -4,9 +4,10 @@
 # is no switch to leave a check out.
 #
 # All checks run to the end, also when one fails, and at the same time but for
-# the first, which writes files that the others read. At the end each that
-# failed is listed with the end of its output. The memory check watches an idle
-# daemon for ten minutes; the others fit into that.
+# two: the first writes files that the others read, and the last, the fuzzing,
+# takes every processor, which the time limits of the tests would not survive.
+# At the end each that failed is listed with the end of its output. The memory
+# check watches an idle daemon for ten minutes; the others fit into that.
 #
 # Exit code 0 when all checks passed, else 1. When it is interrupted, it stops
 # what it started.
@@ -44,13 +45,14 @@ run() {
   pids+=($!)
 }
 
-# finish waits for the checks that run and says how each ended.
+# finish [<number>] waits for the checks that run, but for the one with that
+# number, and says how each ended.
 finish() {
   local i status left=1
   while ((left)); do
     left=0
     for i in "${!pids[@]}"; do
-      [[ -n ${pids[$i]} ]] || continue
+      [[ -n ${pids[$i]} && $i != "${1:-}" ]] || continue
       if kill -0 "${pids[$i]}" 2> /dev/null; then left=1; continue; fi
       status=0
       wait "${pids[$i]}" || status=$?
@@ -72,7 +74,7 @@ fakes='TestPortInventoryHasFakes|TestScenariosUseEveryFake'
 commands='TestSystemCommands'
 modules='TestLinkedModules'
 
-# shellcheck disable=SC2329 # run calls these four
+# shellcheck disable=SC2329 # run calls these five
 {
   tests() {
     local packages
@@ -91,6 +93,17 @@ modules='TestLinkedModules'
     done
   }
   dependencies() { go mod verify && go mod tidy -diff; }
+  fuzzing() {
+    local file
+    make fuzz FUZZTIME=60s && return
+    # go test writes an input that fails to a file, and a release is checked in
+    # a checkout that is removed.
+    git ls-files --others --exclude-standard -- '*/testdata/fuzz/*' | while read -r file; do
+      printf '%s:\n' "$file"
+      cat "$file"
+    done
+    return 1
+  }
 }
 
 echo "Checking with $GOTOOLCHAIN; this takes about 12 minutes"
@@ -106,7 +119,10 @@ run "go.mod and go.sum" dependencies
 run "vulnerabilities" scripts/scan-vulnerabilities
 run "builds for the 6 platforms" make cross
 run "memory of an idle daemon" go test -tags memory -count=1 -timeout 20m -v ./test/memory
-memory=$work/$((${#names[@]} - 1))
+watched=$((${#names[@]} - 1))
+memory=$work/$watched
+finish "$watched"
+run "fuzzing of the control protocol" fuzzing
 finish
 
 echo "Memory of an idle daemon, every 10 s: $(awk '$2 == "s" && $4 == "MB" { printf "%s ", $3 }' "$memory")MB"
