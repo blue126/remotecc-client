@@ -17,10 +17,13 @@ import (
 
 // layout is where prepare writes, from core/paths.
 type layout struct {
-	versions, versionDir, binary string
-	current, currentTarget       string
-	logDir                       string
-	files                        paths.StateFileSet
+	versions, versionDir string
+	// binary is the program, and manifest and signature are the release
+	// manifest and its signature beside it.
+	binary, manifest, signature paths.File
+	current, currentTarget      string
+	logDir                      string
+	files                       paths.StateFileSet
 }
 
 func layoutOf(roots paths.Roots, version string) (layout, error) {
@@ -32,9 +35,12 @@ func layoutOf(roots paths.Roots, version string) (layout, error) {
 	if l.versionDir, err = paths.VersionDir(roots, version); err != nil {
 		return l, err
 	}
-	if l.binary, err = paths.VersionBinary(roots, version); err != nil {
+	binary, err := paths.VersionBinary(roots, version)
+	if err != nil {
 		return l, err
 	}
+	l.binary = paths.File{Path: binary, Mode: paths.ProgramMode}
+	l.manifest, l.signature = paths.ReleaseFiles(binary)
 	if l.current, l.currentTarget, err = paths.CurrentLink(roots, version); err != nil {
 		return l, err
 	}
@@ -49,27 +55,33 @@ func layoutOf(roots paths.Roots, version string) (layout, error) {
 
 // prepare writes the install directory for a validated plan:
 //
-//  1. It reads the running binary and checks with PrepareInstall that the
-//     state files can be written. A failure here changes nothing.
+//  1. It checks with PrepareInstall that the state files can be written. A
+//     failure here changes nothing.
 //  2. It takes the install lock, holding it to the end, and checks the
 //     version again under it. Then it removes the temporary configurations
 //     of the legacy tunnel that a run killed during wg-quick left behind
 //     (see removeStaleConfigs), before anything else changes; whatever
 //     becomes of them leaves the result as it is.
-//  3. A running daemon is stopped through the service manager. When it
-//     ran, the version is checked once more: the daemon may have verified a
-//     higher release meanwhile. When it ran, or validate left the check to
-//     here, no interface other than a
-//     confirmed legacy tunnel may hold the workspace or the device address
-//     (ROUTE_CONFLICT). The daemon is started again then, and nothing in
-//     the install directory has changed but the data root and install.log.
-//  4. The binary goes to versions/<version>/remotecc, the record of an
-//     update goes from state.json, and current is switched to the binary; wg.key is created, kept or replaced; Commit writes
-//     antirollback.json, device.json and state.json. state.json keeps the
-//     choices of the employee from the one it replaces, read then, with the
-//     daemon stopped: auto_check, and the route when the new bundle has it
-//     (else its first route); without a valid state.json, auto_check is on
-//     and the route the first of the bundle.
+//  3. A running daemon is stopped through the service manager. Then,
+//     whether it ran or not, the version is checked once more: until it
+//     stopped or ended, the daemon may have verified a higher release, or
+//     switched to one. When it ran, or validate left the check to here, no
+//     interface other than a confirmed legacy tunnel may hold the workspace
+//     or the device address (ROUTE_CONFLICT). After either refusal a daemon
+//     that ran is started again, and nothing in the install directory has
+//     changed but the data root and install.log.
+//  4. The bytes that validate read go to versions/<version>/: the release
+//     manifest, its signature and the program, or for a development build
+//     the program alone. The record of an update goes from state.json, and
+//     current is switched to the version; wg.key is created, kept or
+//     replaced; Commit writes antirollback.json, device.json and state.json.
+//     In antirollback.json, a release build raises the highest release to
+//     its version, if that is higher; nothing takes that back, a rollback
+//     neither. state.json keeps the choices of the employee from the one it
+//     replaces, read then, with the daemon stopped: auto_check, and the
+//     route when the new bundle has it (else its first route); without a
+//     valid state.json, auto_check is on and the route the first of the
+//     bundle.
 //  5. A confirmed legacy tunnel is taken down (see stopLegacy): the
 //     switch-over starts, and from here on every failure rolls back (see
 //     rollback). Nothing before this step touches the legacy tunnel.
@@ -91,10 +103,6 @@ func prepare(deps Deps, p *plan, then func(prior port.ServiceStatus) Result) Res
 	if err != nil {
 		return fail(codes.InternalError, fmt.Sprintf("no place for version %q in the install directory: %v", deps.Version, err))
 	}
-	program, err := deps.PrivFS.ReadFile(deps.Executable)
-	if err != nil {
-		return fail(codes.InternalError, "cannot read the running program: "+err.Error())
-	}
 	routes := p.bundle.Root.Endpoints
 	st := state.State{Route: routes[0].Name, AutoCheck: true, Employee: employee(p.user), EmployeeStateDir: p.stateDir}
 	prepared, err := p.store.PrepareInstall(p.bundle, st)
@@ -102,6 +110,9 @@ func prepare(deps Deps, p *plan, then func(prior port.ServiceStatus) Result) Res
 		return p.stateFailure(err)
 	}
 	prepared.KeepChoices()
+	if !p.devBuild {
+		prepared.RaiseHighestRelease(deps.Version, update.Higher)
+	}
 
 	// From here on the install directory changes.
 	if err := deps.PrivFS.MkdirAll(deps.Roots.Data, paths.ProgramDirMode); err != nil {
@@ -115,12 +126,12 @@ func prepare(deps Deps, p *plan, then func(prior port.ServiceStatus) Result) Res
 		return fail(codes.InternalError, "cannot take the install lock: "+err.Error())
 	}
 	defer release()
-	// The record may have grown since validate read it.
+	// The record may have grown, or current changed, since validate read them.
 	record, err := p.store.AntiRollback()
 	if err != nil {
 		return *p.recordError(err)
 	}
-	if code, d := versionProblem(deps.Version, record.HighestRelease); code != "" {
+	if code, d := versionProblem(deps, record.HighestRelease); code != "" {
 		return fail(code, d)
 	}
 	p.removeStaleConfigs(deps)
@@ -148,16 +159,14 @@ func prepare(deps Deps, p *plan, then func(prior port.ServiceStatus) Result) Res
 		}
 		return fail(code, d)
 	}
-	// The daemon that ran may have verified a higher release since the check
-	// under the lock. It has stopped, so the record is final now.
-	if running {
-		record, err := p.store.AntiRollback()
-		if err != nil {
-			return restore(recordCode(err))
-		}
-		if code, d := versionProblem(deps.Version, record.HighestRelease); code != "" {
-			return restore(code, d)
-		}
+	// The daemon may have verified a higher release since the check under the
+	// lock, or switched to one. A status other than running does not rule that
+	// out: after a switch the daemon ends by itself to be restarted.
+	if record, err = p.store.AntiRollback(); err != nil {
+		return restore(recordCode(err))
+	}
+	if code, d := versionProblem(deps, record.HighestRelease); code != "" {
+		return restore(code, d)
 	}
 	// The interface of a daemon that ran is gone now: what still holds the
 	// workspace or the device address is someone else. A check validate
@@ -176,12 +185,17 @@ func prepare(deps Deps, p *plan, then func(prior port.ServiceStatus) Result) Res
 			return restore(codes.InternalError, "cannot create "+d.dir+": "+err.Error())
 		}
 	}
-	previous := ""
-	if target, err := deps.PrivFS.Readlink(l.current); err == nil {
-		previous, _ = paths.LinkVersion(deps.Roots, target)
-	}
-	if err := deps.PrivFS.WriteFileAtomic(l.binary, program, paths.ProgramMode); err != nil {
-		return restore(codes.InternalError, "cannot write "+l.binary+": "+err.Error())
+	previous := currentVersion(deps)
+	for _, f := range []struct {
+		paths.File
+		data []byte
+	}{{l.manifest, p.own.manifest}, {l.signature, p.own.signature}, {l.binary, p.own.program}} {
+		if f.data == nil {
+			continue // a development build has no manifest
+		}
+		if err := deps.PrivFS.WriteFileAtomic(f.Path, f.data, f.Mode); err != nil {
+			return restore(codes.InternalError, "cannot write "+f.Path+": "+err.Error())
+		}
 	}
 	// A record of an update is about what current was until now. If this run
 	// is interrupted before Commit, the next start must not act on it. A

@@ -134,9 +134,9 @@ func (e *updateEnv) program(version string) {
 	e.env.updates = append(e.env.updates, bin) // tree reads it
 }
 
-// The writes of a switch: the directory, the program, the record, current,
-// and the three files of staged/.
-const switchingWrites = 7
+// The writes of a switch: the directory and its three files, the record,
+// current, and the three files of staged/.
+const switchingWrites = 9
 
 // wantRestart checks that the daemon has ended to be restarted.
 func (e *env) wantRestart() {

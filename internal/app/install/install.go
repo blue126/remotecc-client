@@ -12,6 +12,7 @@ import (
 	"github.com/blue126/remotecc-client/internal/core/codes"
 	"github.com/blue126/remotecc-client/internal/core/paths"
 	"github.com/blue126/remotecc-client/internal/core/state"
+	"github.com/blue126/remotecc-client/internal/core/trust"
 	"github.com/blue126/remotecc-client/internal/core/update"
 	"github.com/blue126/remotecc-client/internal/port"
 )
@@ -52,7 +53,8 @@ type Result struct {
 	// NextStep, when set, replaces the next step of the result code for a
 	// person. Install sets it when what other devices left on this Mac
 	// could not be cleaned up (see cleanOtherDevices): it says which device,
-	// what is wrong, and to run install again once that is fixed. Uninstall
+	// what is wrong, and to run install again once that is fixed; and when
+	// the program did not pass its signature check (see readProgram). Uninstall
 	// sets it when it is complete but left the state directory that
 	// state.json named, which is not the device's (story 3.8): a note names
 	// that directory, and the next step says to check it.
@@ -76,11 +78,17 @@ type LegacyAdvice struct {
 type Deps struct {
 	// Version is the semver of this build.
 	Version string
+	// OS and Arch are the platform of this build, as Go names it.
+	OS, Arch string
+	// UpdateKeys verify the release manifest beside the running binary, as
+	// they verify that of an update.
+	UpdateKeys trust.ReleaseKeys
 	// Roots are the install directory.
 	Roots paths.Roots
 	Env   port.Env
-	// PrivFS reaches the install directory and the running binary, never a
-	// path of the employee.
+	// PrivFS reaches the install directory, and the running binary with the
+	// release manifest and signature beside it, which may be anywhere. It
+	// reads no other path of the employee.
 	PrivFS port.PrivFS
 	// UserFS returns the UserFS that acts as u. Every file of the employee,
 	// the device bundle included, is read through it.
@@ -94,8 +102,8 @@ type Deps struct {
 	// Lock is the lock of paths.InstallLockFile, which install and
 	// uninstall hold while they change the install directory.
 	Lock port.InstanceLock
-	// Executable is the absolute path of the running binary, which is
-	// copied into the install directory.
+	// Executable is the absolute path of the running binary, without
+	// symbolic links. It is copied into the install directory.
 	Executable string
 	// Control reaches the daemon as root, to wait for its tunnel.
 	Control port.ControlDialer
@@ -116,6 +124,8 @@ type plan struct {
 	stateDir string
 	store    *state.Store
 	devBuild bool
+	// own is what prepare installs as the program.
+	own ownFiles
 	// fields are those of every result from here on.
 	fields map[string]any
 	// warnings are the notes of every result from here on, in English like
@@ -261,8 +271,9 @@ func (p *plan) checks(deps Deps, req Request) (*plan, *Result) {
 		p.fields["dev_build"] = true
 		p.warnings = append(p.warnings, DevBuildWarning)
 	}
-	// 3b. The program can be copied as it is (see unsafeProgram).
-	if res := checkProgram(deps, p); res != nil {
+	// 3b. The program itself, read once. Only the bytes in memory count from
+	// here on.
+	if res := p.readProgram(deps); res != nil {
 		return nil, res
 	}
 	// 4. The device bundle, read once through the employee.
@@ -371,24 +382,45 @@ func (p *plan) checkRecord(deps Deps) *Result {
 		return p.fail(codes.BundleSuperseded, fmt.Sprintf("the bundle of %s was issued at %s, before the one already seen, issued at %s",
 			p.bundle.DeviceID, p.bundle.IssuedAt.UTC().Format("2006-01-02T15:04:05Z"), at.UTC().Format("2006-01-02T15:04:05Z")))
 	}
-	if code, d := versionProblem(deps.Version, record.HighestRelease); code != "" {
+	if code, d := versionProblem(deps, record.HighestRelease); code != "" {
 		return p.fail(code, d)
 	}
 	return nil
 }
 
-// versionProblem is step 7. The code is empty when version may be installed.
-func versionProblem(version, highest string) (codes.Code, string) {
+// versionProblem is step 7: a version lower than highest, the highest
+// verified release, is refused, unless it is the very one current points at.
+// After an update that was undone, that is the version that works, and a new
+// device bundle has to be installed with it (AD-15). current is read each
+// time: the daemon may switch it. The code is empty when this version may be
+// installed.
+func versionProblem(deps Deps, highest string) (codes.Code, string) {
+	version := deps.Version
 	down, err := update.IsDowngrade(version, highest)
 	switch {
 	case errors.Is(err, update.ErrVersion):
 		return codes.InternalError, fmt.Sprintf("cannot compare the version %q with the highest verified release %q", version, highest)
 	case err != nil:
 		return codes.InternalError, err.Error()
-	case down:
+	case down && currentVersion(deps) != version:
 		return codes.InstallDowngradeRejected, fmt.Sprintf("this is version %s; this machine has already verified %s", version, highest)
 	}
 	return "", ""
+}
+
+// currentVersion returns the version that current points at, or "" when there
+// is none or it cannot be told.
+func currentVersion(deps Deps) string {
+	link, _, err := paths.CurrentLink(deps.Roots, deps.Version)
+	if err != nil {
+		return ""
+	}
+	target, err := deps.PrivFS.Readlink(link)
+	if err != nil {
+		return ""
+	}
+	version, _ := paths.LinkVersion(deps.Roots, target)
+	return version
 }
 
 // recordError is the result for antirollback.json that cannot be used. It

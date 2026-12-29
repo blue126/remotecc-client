@@ -332,3 +332,76 @@ func TestContractSample(t *testing.T) {
 		}
 	}
 }
+
+// Everything has to match before the bytes are returned, and the program is
+// read only when all that comes before it does.
+func TestVerifyProgram(t *testing.T) {
+	const code = "program 1.2.3"
+	mine, other := newSigner(1, 1), newSigner(2, 2)
+	r := fakerelease.Release{Version: "1.2.3", Issued: at("2020-01-01T00:00:00Z"), Expires: at("2020-01-02T00:00:00Z"),
+		OS: "darwin", Arch: "arm64", Program: []byte(code)} // it has expired
+	signed := func(r fakerelease.Release) (manifest, signature []byte) { return r.Manifest(), mine.sign(r.Manifest()) }
+	unreadable := errors.New("unreadable")
+
+	for name, tc := range map[string]struct {
+		edit                  func(manifest, signature []byte) (m, s []byte)
+		version, os, arch, in string
+		readErr               error
+		want                  codes.Code
+		reads                 int
+	}{
+		"good":        {in: code, reads: 1},
+		"another key": {edit: func(m, _ []byte) ([]byte, []byte) { return m, other.sign(m) }, in: code, want: codes.UpdateSignatureInvalid},
+		"signature changed": {edit: func(m, s []byte) ([]byte, []byte) {
+			return m, bytes.Replace(s, []byte("comment: c"), []byte("comment: d"), 1)
+		}, in: code, want: codes.UpdateSignatureInvalid},
+		"no signature":     {edit: func(m, _ []byte) ([]byte, []byte) { return m, nil }, in: code, want: codes.UpdateSignatureInvalid},
+		"manifest changed": {edit: func(m, s []byte) ([]byte, []byte) { return append(m, ' '), s }, in: code, want: codes.UpdateSignatureInvalid},
+		"not a manifest":   {edit: func([]byte, []byte) ([]byte, []byte) { return []byte("{}"), mine.sign([]byte("{}")) }, in: code, want: codes.UpdateManifestInvalid},
+		"higher version":   {version: "1.2.4", in: code, want: codes.UpdateManifestInvalid},
+		"build metadata":   {version: "1.2.3+1", in: code, want: codes.UpdateManifestInvalid},
+		"another system":   {os: "linux", in: code, want: codes.UpdateManifestInvalid},
+		"another chip":     {arch: "amd64", in: code, want: codes.UpdateManifestInvalid},
+		"a byte changed":   {in: "Program 1.2.3", want: codes.UpdateHashMismatch, reads: 1},
+		"a byte less":      {in: "program 1.2.", want: codes.UpdateHashMismatch, reads: 1},
+		"cannot be read":   {readErr: unreadable, reads: 1},
+		"empty":            {in: "", want: codes.UpdateHashMismatch, reads: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			manifest, signature := signed(r)
+			if tc.edit != nil {
+				manifest, signature = tc.edit(manifest, signature)
+			}
+			or := func(s, otherwise string) string {
+				if s == "" {
+					return otherwise
+				}
+				return s
+			}
+			reads := 0
+			got, err := VerifyProgram(mine.keys(t), manifest, signature, or(tc.version, "1.2.3"), or(tc.os, "darwin"), or(tc.arch, "arm64"),
+				func(limit int64) ([]byte, error) {
+					reads++
+					if limit != int64(len(code)) {
+						t.Errorf("limit %d", limit)
+					}
+					return []byte(tc.in), tc.readErr
+				})
+			if reads != tc.reads {
+				t.Errorf("read %d times", reads)
+			}
+			switch {
+			case tc.readErr != nil:
+				if err != tc.readErr || got != nil {
+					t.Errorf("%q, %v", got, err)
+				}
+			case codeOf(t, err) != tc.want || (err == nil) != (string(got) == code):
+				t.Errorf("%q, %v", got, err)
+			}
+		})
+	}
+	manifest, signature := signed(r)
+	if _, err := VerifyProgram(trust.ReleaseKeys{}, manifest, signature, "1.2.3", "darwin", "arm64", nil); codeOf(t, err) != codes.UpdateSignatureInvalid {
+		t.Errorf("no key: %v", err)
+	}
+}

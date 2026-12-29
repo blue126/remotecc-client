@@ -3,8 +3,12 @@
 #
 #   curl -fsSL https://github.com/blue126/remotecc-client/releases/latest/download/install.sh | sh
 #
-# It downloads the program for the chip of this Mac, checks it against the
-# SHA-256 below, puts it in /usr/local/bin and runs "sudo remotecc install".
+# It downloads the program for the chip of this Mac and the signed release
+# manifest of this version, checks the program against the SHA-256 below, puts
+# the files in /usr/local/bin and runs "sudo remotecc install". The SHA-256
+# finds a damaged download; the signature is checked by install, with the key
+# built into the program.
+#
 # Arguments go to install: "| sh -s -- --json /path/to/bundle.zip".
 # Its own messages go to stderr, so that stdout is the output of install.
 #
@@ -21,6 +25,13 @@ say() { printf '%s\n' "$*" >&2; }
 fail() {
 	say "error: $*"
 	exit 1
+}
+
+# download <asset> <name> puts an asset of this version into $tmp.
+download() {
+	curl -fsSL --proto '=https' --retry 2 -o "$tmp/$2" \
+		"https://github.com/blue126/remotecc-client/releases/download/v$version/$1" ||
+		fail "the download of $1 failed; nothing was changed. Check the network and run the command again."
 }
 
 main() {
@@ -44,15 +55,19 @@ main() {
 	trap 'exit 143' TERM
 
 	say "Downloading remotecc $version ($arch)..."
-	curl -fsSL --proto '=https' --retry 2 -o "$tmp/remotecc" \
-		"https://github.com/blue126/remotecc-client/releases/download/v$version/remotecc_darwin_$arch" ||
-		fail "the download failed; nothing was changed. Check the network and run the command again."
+	download "remotecc_darwin_$arch" remotecc
+	download remotecc-release.json remotecc-release.json
+	download remotecc-release.json.minisig remotecc-release.json.minisig
 	got=$(shasum -a 256 "$tmp/remotecc")
 	[ "${got%% *}" = "$sum" ] ||
 		fail "the download does not match its SHA-256; nothing was changed. Do not install it by hand; tell the administrator."
 
 	say "Installing; enter the password of this Mac if asked."
 	sudo mkdir -p /usr/local/bin
+	# install looks for both beside the program, which comes last: a run cut
+	# short before that leaves the old program, or none.
+	sudo install -m 0644 "$tmp/remotecc-release.json" /usr/local/bin/remotecc-release.json
+	sudo install -m 0644 "$tmp/remotecc-release.json.minisig" /usr/local/bin/remotecc-release.json.minisig
 	sudo install -m 0755 "$tmp/remotecc" /usr/local/bin/remotecc
 	# Not the rest of this script as its input.
 	sudo /usr/local/bin/remotecc install "$@" </dev/null

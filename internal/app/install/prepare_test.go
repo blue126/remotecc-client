@@ -3,6 +3,7 @@ package install
 import (
 	"errors"
 	"io/fs"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -37,6 +38,26 @@ func wantPrepared(t *testing.T, e *testEnv, version string) {
 	if info, err := e.priv.Lstat(bin); err != nil || info.Mode() != 0o755 {
 		t.Errorf("%s: %v, %v", bin, info.Mode(), err)
 	}
+	// The manifest and its signature are beside it, but not those of a
+	// development build, which has none.
+	want, highest := []string{"remotecc", "remotecc-release.json", "remotecc-release.json.minisig"}, version
+	if version == buildinfo.DevVersion {
+		want, highest = want[:1], ""
+	} else {
+		manifest := e.release(version).Manifest()
+		for f, data := range map[string]string{want[1]: string(manifest), want[2]: string(e.signer.Sign(manifest))} {
+			p := path.Dir(bin) + "/" + f
+			if e.read(p) != data {
+				t.Errorf("%s is not that of the release", p)
+			}
+			if info, err := e.priv.Lstat(p); err != nil || info.Mode() != 0o644 {
+				t.Errorf("%s: %v, %v", p, info, err)
+			}
+		}
+	}
+	if got := e.list(path.Dir(bin)); !slices.Equal(got, want) {
+		t.Errorf("%s holds %q, want %q", path.Dir(bin), got, want)
+	}
 	if target, err := e.priv.Readlink(root + "/current"); err != nil || target != "versions/"+version {
 		t.Errorf("current -> %q, %v", target, err)
 	}
@@ -63,7 +84,7 @@ func wantPrepared(t *testing.T, e *testEnv, version string) {
 		t.Errorf("state %+v, %v", st, err)
 	}
 	a, err := s.AntiRollback()
-	if err != nil || a.IssuedAt[deviceID] != issuedAt || a.HighestRelease != "" {
+	if err != nil || a.IssuedAt[deviceID] != issuedAt || a.HighestRelease != highest {
 		t.Errorf("antirollback %+v, %v", a, err)
 	}
 	if info, err := e.priv.Lstat(root + "/logs"); err != nil || info.Mode().Perm() != 0o700 {
@@ -81,6 +102,7 @@ func wantPrepared(t *testing.T, e *testEnv, version string) {
 // R4 and R1: a clean system, the bundle in the downloads directory.
 func TestPrepare(t *testing.T) {
 	e := newTestEnv(t)
+	before := len(e.priv.Writes()) // of the setup
 	zip := downloads + "/device-bundle.zip"
 	// Once read, the file on the disk is replaced: only the bytes read
 	// count.
@@ -108,7 +130,7 @@ func TestPrepare(t *testing.T) {
 		t.Errorf("versions %q", got)
 	}
 	// Nothing was written outside the install directory through PrivFS.
-	for _, w := range e.priv.Writes()[2:] { // the setup wrote the program
+	for _, w := range e.priv.Writes()[before:] {
 		if !strings.HasPrefix(w.Path, root) {
 			t.Errorf("wrote %s %s", w.Op, w.Path)
 		}
@@ -207,13 +229,13 @@ func TestPrepareReplacesOtherKey(t *testing.T) {
 // it after, and keeps two versions.
 func TestReinstall(t *testing.T) {
 	e := newTestEnv(t)
-	e.deps.Version = "1.0.0"
+	e.setVersion("1.0.0")
 	wantCode(t, Run(e.deps, Request{}), codes.Installed)
 
 	for i, v := range []string{"1.1.0", "1.2.0"} {
 		e.svc = fake.NewInstalledService(true)
 		e.deps.Service = e.svc
-		e.deps.Version = v
+		e.setVersion(v)
 		res := Run(e.deps, Request{})
 		wantCode(t, res, codes.Installed)
 		wantCalls(t, e.svc, "Status", "Status", "Stop", "Start")
@@ -230,7 +252,7 @@ func TestReinstall(t *testing.T) {
 	// A stopped daemon is not stopped again; finish starts it.
 	e.svc = fake.NewInstalledService(false)
 	e.deps.Service = e.svc
-	e.deps.Version = "1.3.0"
+	e.setVersion("1.3.0")
 	wantCode(t, Run(e.deps, Request{}), codes.Installed)
 	wantCalls(t, e.svc, "Status", "Status", "Start")
 
@@ -265,11 +287,12 @@ func TestReinstallCannotTrim(t *testing.T) {
 func TestReinstallRemovesSwitchRecord(t *testing.T) {
 	setUp := func() *testEnv {
 		e := newTestEnv(t)
-		e.deps.Version = "1.0.0"
+		e.setVersion("1.0.0")
 		wantCode(t, Run(e.deps, Request{}), codes.Installed)
 		must(t, e.store().SetSwitch(&state.Switch{Phase: state.SwitchReturned, From: "1.0.0", To: "1.1.0", Starts: 1, Judged: true}))
 		e.svc = fake.NewInstalledService(true)
-		e.deps.Service, e.deps.Version = e.svc, "1.1.0"
+		e.deps.Service = e.svc
+		e.setVersion("1.1.0")
 		return e
 	}
 	check := func(e *testEnv, current string, record bool) {
@@ -299,14 +322,15 @@ func TestReinstallRemovesSwitchRecord(t *testing.T) {
 // an update before it stops, and needs no way of its own to end one (AD-5).
 func TestReinstallWritesAfterTheDaemonHasStopped(t *testing.T) {
 	e := newTestEnv(t)
-	e.deps.Version = "1.0.0"
+	e.setVersion("1.0.0")
 	wantCode(t, Run(e.deps, Request{}), codes.Installed)
 
 	// A daemon that does not stop: nothing is written but the data root,
 	// which is there already, and the log.
 	e.svc = fake.NewInstalledService(true)
 	e.svc.Errs = map[string]error{"Stop": errors.New("injected")}
-	e.deps.Service, e.deps.Version = e.svc, "1.1.0"
+	e.deps.Service = e.svc
+	e.setVersion("1.1.0")
 	before := len(e.priv.Writes())
 	wantCode(t, Run(e.deps, Request{}), codes.InternalError)
 	for _, w := range e.priv.Writes()[before:] {
@@ -365,11 +389,11 @@ func TestReinstallKeepsChoices(t *testing.T) {
 // current and the highest other version.
 func TestResumeTrimsVersions(t *testing.T) {
 	e := newTestEnv(t)
-	e.deps.Version = "1.0.0"
+	e.setVersion("1.0.0")
 	wantCode(t, Run(e.deps, Request{}), codes.Installed)
-	e.deps.Version = "1.1.0"
+	e.setVersion("1.1.0")
 	wantCode(t, Run(e.deps, Request{}), codes.Installed)
-	e.deps.Version = "1.2.0"
+	e.setVersion("1.2.0")
 	e.priv.FailWrite(root+"/device.json", errors.New("disk full"), false)
 	wantCode(t, Run(e.deps, Request{}), codes.InternalError)
 	if target, _ := e.priv.Readlink(root + "/current"); target != "versions/1.2.0" {
@@ -389,7 +413,7 @@ func TestPrepareFailureRestartsDaemon(t *testing.T) {
 	wantCode(t, Run(e.deps, Request{}), codes.Installed)
 	e.svc = fake.NewInstalledService(true)
 	e.deps.Service = e.svc
-	e.deps.Version = "2.0.0"
+	e.setVersion("2.0.0")
 	e.priv.FailWrite(root+"/versions/2.0.0/remotecc", errors.New("disk full"), false)
 	res := Run(e.deps, Request{})
 	wantCode(t, res, codes.InternalError)
@@ -412,7 +436,7 @@ func TestPrepareFailureAfterSwitchKeepsDaemonStopped(t *testing.T) {
 		must(t, e.priv.WriteFileAtomic(root+"/wg.key", []byte("old key\n"), 0o600)) // forces a rewrite
 		e.svc = fake.NewInstalledService(true)
 		e.deps.Service = e.svc
-		e.deps.Version = "2.0.0"
+		e.setVersion("2.0.0")
 		e.priv.FailWrite(root+failing, errors.New("disk full"), false)
 		res := Run(e.deps, Request{})
 		wantCode(t, res, codes.InternalError)
@@ -435,10 +459,8 @@ func TestPrepareFailureAfterSwitchKeepsDaemonStopped(t *testing.T) {
 // Before anything is written, a failure changes nothing.
 func TestPrepareFailsWithoutChange(t *testing.T) {
 	e := newTestEnv(t)
-	e.deps.Executable = "/nowhere/remotecc"
-	e.startMark()
-	wantCode(t, Run(e.deps, Request{}), codes.InternalError)
-	e.noChange("unreadable program")
+	e.deps.Executable, e.deps.Version = "/nowhere/remotecc", buildinfo.DevVersion
+	wantCode(t, e.runFailing(Request{AllowDevBuild: true}), codes.InternalError)
 
 	// PrepareInstall refuses state files of a newer schema.
 	e = newTestEnv(t)
@@ -522,7 +544,7 @@ func TestPrepareRechecksVersionAfterStop(t *testing.T) {
 				store := e.store()
 				must(t, store.RaiseHighestRelease(tc.highest, func(string, string) (bool, error) { return true, nil }))
 			}}
-			e.deps.Version = "2.0.0"
+			e.setVersion("2.0.0")
 			res := Run(e.deps, Request{})
 			wantCode(t, res, tc.want)
 			if tc.want == codes.Installed {
@@ -573,11 +595,11 @@ func TestPrepareRemovesStaleConfigs(t *testing.T) {
 
 	t.Run("reinstall: before the daemon is stopped", func(t *testing.T) {
 		e := newTestEnv(t)
-		e.deps.Version = "1.0.0"
+		e.setVersion("1.0.0")
 		wantCode(t, Run(e.deps, Request{}), codes.Installed)
 		e.svc = fake.NewInstalledService(true)
 		e.deps.Service = e.svc
-		e.deps.Version = "1.1.0"
+		e.setVersion("1.1.0")
 		e.legacy.Stale = []string{stale}
 		n := 0
 		atRemoval(e, func() {

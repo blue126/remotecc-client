@@ -36,8 +36,8 @@ func (c UninstallContent) Matches(name string, m fs.FileMode) bool {
 
 // UninstallEntries returns, in the order uninstall removes them, the entries
 // of the install directory below roots that uninstall removes (AD-5, AD-14,
-// AD-15): current, versions/ with each version directory and its binary,
-// staged/ and the files in it, logs/ and the files in it, the directory of
+// AD-15): current, versions/ with each version directory, its binary and the
+// release manifest and signature beside that, staged/ and the files in it, logs/ and the files in it, the directory of
 // the control endpoint with the endpoint where it is in the install
 // directory (run/ on macOS), wg.key, and last state.json and then
 // device.json. antirollback.json, the lock files of install and of the
@@ -66,7 +66,11 @@ func uninstallEntries(goos string, roots Roots) ([]UninstallEntry, error) {
 		// and which would stop the next uninstall and install alike.
 		{Path: prog("current"), Kind: KindSymlink},
 		{Path: prog(versionsDirName), Kind: KindDir, Contents: []UninstallContent{
-			{Kind: KindDir, Contents: []UninstallContent{{Name: "remotecc", Kind: KindFile}}},
+			{Kind: KindDir, Contents: []UninstallContent{
+				{Name: programName(goos), Kind: KindFile},
+				{Name: manifestName, Kind: KindFile},
+				{Name: signatureName, Kind: KindFile},
+			}},
 		}},
 		{Path: prog(stagedDirName), Kind: KindDir, Contents: anyFile},
 		{Path: path.Dir(logs.Path), Kind: KindDir, Contents: anyFile},

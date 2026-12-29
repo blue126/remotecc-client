@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -64,6 +65,53 @@ func (*PrivFS) ReadFile(path string) ([]byte, error) {
 		return nil, err
 	}
 	return os.ReadFile(path)
+}
+
+// ReadRegular implements port.PrivFS. O_NONBLOCK keeps a pipe without a
+// writer from blocking the open, and O_NOCTTY a terminal from becoming that of
+// this process.
+func (*PrivFS) ReadRegular(path string, limit int64) ([]byte, error) {
+	if err := abs("read", path); err != nil {
+		return nil, err
+	}
+	fail := func(err error) ([]byte, error) { return nil, &fs.PathError{Op: "read", Path: path, Err: err} }
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
+	switch {
+	case errors.Is(err, syscall.ELOOP):
+		return fail(port.ErrSymlink)
+	case errors.Is(err, syscall.EOPNOTSUPP): // a socket
+		return fail(port.ErrNotRegular)
+	case err != nil:
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	switch {
+	case err != nil:
+		return nil, err
+	case !info.Mode().IsRegular():
+		return fail(port.ErrNotRegular)
+	case info.Size() > limit:
+		return fail(port.ErrFileTooLarge)
+	}
+	data, err := readAtMost(f, limit) // it may have grown since
+	if err == port.ErrFileTooLarge {
+		return fail(err)
+	}
+	return data, err
+}
+
+// readAtMost reads r to its end, but no more than limit bytes and one: with
+// that one it is port.ErrFileTooLarge.
+func readAtMost(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	switch {
+	case err != nil:
+		return nil, err
+	case int64(len(data)) > limit:
+		return nil, port.ErrFileTooLarge
+	}
+	return data, nil
 }
 
 // ReadDir implements port.PrivFS with os.ReadDir.

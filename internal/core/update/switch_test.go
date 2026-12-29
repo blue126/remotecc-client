@@ -157,29 +157,56 @@ func TestApplySwitches(t *testing.T) {
 	for _, w := range b.fs.Writes()[before:] {
 		got = append(got, w.Op+" "+w.Path)
 	}
+	manifest, signature := paths.ReleaseFiles(b.binary(newVersion).Path)
 	want := []string{
-		"MkdirAll " + path.Dir(b.binary(newVersion).Path), "WriteFileAtomic " + b.binary(newVersion).Path,
+		"MkdirAll " + path.Dir(b.binary(newVersion).Path),
+		"WriteFileAtomic " + manifest.Path, "WriteFileAtomic " + signature.Path, "WriteFileAtomic " + b.binary(newVersion).Path,
 		"WriteFileAtomic " + b.stateFile(), "SymlinkAtomic " + b.link(),
 		"Remove " + b.files.Signature.Path, "Remove " + b.files.Program.Path, "Remove " + b.files.Manifest.Path,
 	}
-	slices.Sort(got[5:])
-	slices.Sort(want[5:])
+	slices.Sort(got[7:])
+	slices.Sort(want[7:])
 	if !slices.Equal(got, want) {
 		t.Errorf("writes %q\nwant %q", got, want)
 	}
 	if info, err := b.fs.Lstat(b.binary(newVersion).Path); err != nil || info.Mode() != paths.ProgramMode {
 		t.Errorf("%v, %v", info, err)
 	}
+	for _, f := range []paths.File{manifest, signature} {
+		if info, err := b.fs.Lstat(f.Path); err != nil || info.Mode() != 0o644 {
+			t.Errorf("%s: %v, %v", f.Path, info, err)
+		}
+	}
 	b.wantRunning(newVersion)
+	b.wantVerified(newVersion)
 	b.wantRecord(trying(0))
 	b.wantNothing()
 	b.check(codes.UpdateBusy)
 	b.apply(codes.UpdateBusy, passed)
 }
 
+// wantVerified checks that install, run from the directory of version, accepts
+// the files that the switch left there.
+func (b *bench) wantVerified(version string) {
+	b.t.Helper()
+	bin := b.binary(version).Path
+	manifest, signature := paths.ReleaseFiles(bin)
+	if _, err := VerifyProgram(b.cfg.Keys, []byte(b.raw(manifest.Path)), []byte(b.raw(signature.Path)), version, b.cfg.OS, b.cfg.Arch,
+		func(limit int64) ([]byte, error) { return b.fs.ReadRegular(bin, limit) }); err != nil {
+		b.t.Errorf("%s: %v", version, err)
+	}
+}
+
 // R5.9: this version stays, and the update waits.
 func TestApplyCannotSwitch(t *testing.T) {
+	releaseFiles := func(b *bench) (manifest, signature string) {
+		m, s := paths.ReleaseFiles(b.binary(newVersion).Path)
+		return m.Path, s.Path
+	}
 	for name, edit := range map[string]func(b *bench){
+		"manifest":           func(b *bench) { m, _ := releaseFiles(b); b.fs.FailWrite(m, errInjected, false) },
+		"manifest, replaced": func(b *bench) { m, _ := releaseFiles(b); b.fs.FailWrite(m, errInjected, true) },
+		"signature":          func(b *bench) { _, s := releaseFiles(b); b.fs.FailWrite(s, errInjected, false) },
 		"program":            func(b *bench) { b.fs.FailWrite(b.binary(newVersion).Path, errInjected, false) },
 		"program, replaced":  func(b *bench) { b.fs.FailWrite(b.binary(newVersion).Path, errInjected, true) },
 		"record":             func(b *bench) { b.fs.FailWrite(b.stateFile(), errInjected, false) },
@@ -342,8 +369,8 @@ func TestCrashDuringSwitch(t *testing.T) {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			b := passing(t)
 			over = b.crash(n, func() { _ = b.u.Apply(t.Context(), passed) })
-			// The directory, the program and the record come before current.
-			if n < 4 {
+			// The directory, its three files and the record come before current.
+			if n < 6 {
 				b.wantRunning(oldVersion)
 				b.resume(DutyNone)
 				b.wantRecord(nil)
@@ -353,9 +380,11 @@ func TestCrashDuringSwitch(t *testing.T) {
 				b.wantStaged(release(newVersion))
 				b.apply("", passed) // and again
 				b.wantRunning(newVersion)
+				b.wantVerified(newVersion)
 				return
 			}
 			b.wantRunning(newVersion)
+			b.wantVerified(newVersion)
 			b.resume(DutyCheck)
 			b.wantRecord(trying(1))
 			if err := b.u.Load(); err != nil && !errors.Is(err, ErrNotNeeded) && codeOf(t, err) != codes.UpdateHashMismatch {

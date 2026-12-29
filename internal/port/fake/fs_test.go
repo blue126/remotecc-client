@@ -213,3 +213,41 @@ func TestPrivFSOwnersAndLinks(t *testing.T) {
 		t.Errorf("%d writes recorded: the setup is not to be recorded", n)
 	}
 }
+
+func TestPrivFSReadRegular(t *testing.T) {
+	f := NewPrivFS()
+	for _, err := range []error{
+		f.MkdirAll("/d", 0o755),
+		f.WriteFileAtomic("/d/file", []byte("1234"), 0o644),
+		f.Symlink("file", "/d/link"),
+		f.Symlink("d", "/dirlink"),
+		f.Mknod("/d/pipe", fs.ModeNamedPipe|0o644),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		path  string
+		limit int64
+		data  string
+		err   error
+	}{
+		{"/d/file", 4, "1234", nil}, {"/dirlink/file", 4, "1234", nil},
+		{"/d/file", 3, "", port.ErrFileTooLarge},
+		{"/d/link", 4, "", port.ErrSymlink},
+		{"/d", 4, "", port.ErrNotRegular}, {"/d/pipe", 4, "", port.ErrNotRegular},
+		{"/d/missing", 4, "", fs.ErrNotExist}, {"d/file", 4, "", fs.ErrInvalid},
+	} {
+		if data, err := f.ReadRegular(tc.path, tc.limit); string(data) != tc.data || !errors.Is(err, tc.err) {
+			t.Errorf("%s, %d bytes: %q, %v", tc.path, tc.limit, data, err)
+		}
+	}
+	if r := f.Reads()[0]; r.Op != "ReadRegular" || r.Path != "/d/file" {
+		t.Errorf("recorded %+v", r)
+	}
+	f.FailRead("/d/file", fs.ErrPermission)
+	if _, err := f.ReadRegular("/d/file", 4); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("injected: %v", err)
+	}
+}

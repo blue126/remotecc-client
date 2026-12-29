@@ -42,11 +42,20 @@ func TestUninstallEntries(t *testing.T) {
 			}
 		}
 	}
-	// versions/<v>/remotecc, files in staged/ and logs/, the socket in run/.
+	// versions/<v>/ with the program, its manifest and signature, files in staged/ and logs/, the socket in run/.
 	versions := got[1].Contents
-	if len(versions) != 1 || !versions[0].Matches("1.2.3", fs.ModeDir|0o755) || versions[0].Matches("1.2.3", 0o755) ||
-		len(versions[0].Contents) != 1 || !versions[0].Contents[0].Matches("remotecc", 0o755) || versions[0].Contents[0].Matches("other", 0o755) {
-		t.Errorf("versions %+v", versions)
+	if len(versions) != 1 || !versions[0].Matches("1.2.3", fs.ModeDir|0o755) || versions[0].Matches("1.2.3", 0o755) {
+		t.Fatalf("versions %+v", versions)
+	}
+	var names []string
+	for _, c := range versions[0].Contents {
+		names = append(names, c.Name)
+		if !c.Matches(c.Name, 0o644) || c.Matches("other", 0o644) || c.Matches(c.Name, fs.ModeSymlink) {
+			t.Errorf("%+v", c)
+		}
+	}
+	if !reflect.DeepEqual(names, []string{"remotecc", "remotecc-release.json", "remotecc-release.json.minisig"}) {
+		t.Errorf("versions/<v>/ %q", names)
 	}
 	for _, i := range []int{2, 3} {
 		c := got[i].Contents

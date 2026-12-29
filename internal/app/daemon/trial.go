@@ -308,6 +308,7 @@ func watchParent(ctx context.Context, clock port.Clock, parent func() int, gone 
 // privReader is the part of port.PrivFS that changes nothing.
 type privReader interface {
 	ReadFile(path string) ([]byte, error)
+	ReadRegular(path string, limit int64) ([]byte, error)
 	ReadDir(path string) ([]fs.DirEntry, error)
 	Lstat(path string) (fs.FileInfo, error)
 	Owner(path string) (uid, gid uint32, err error)

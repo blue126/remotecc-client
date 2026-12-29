@@ -141,16 +141,17 @@ func (s *Store) changeState(change func(st State, fields object) (changed bool, 
 func (s *Store) RaiseIssuedAt(deviceID string, at time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	data, err := s.raised(deviceID, at)
+	data, err := s.raised(deviceID, at, "", nil)
 	if err != nil {
 		return err
 	}
 	return s.write(s.files.AntiRollback, data)
 }
 
-// raised returns antirollback.json with a raised issue time. The caller holds
-// the lock.
-func (s *Store) raised(deviceID string, at time.Time) ([]byte, error) {
+// raised returns antirollback.json with a raised issue time, and with the
+// highest release raised to release as RaiseHighestRelease does, unless
+// release is empty. The caller holds the lock.
+func (s *Store) raised(deviceID string, at time.Time, release string, above func(version, recorded string) (bool, error)) ([]byte, error) {
 	d, err := s.loadAntiRollback()
 	if err != nil {
 		return nil, err
@@ -172,8 +173,28 @@ func (s *Store) raised(deviceID string, at time.Time) ([]byte, error) {
 	}
 	times[deviceID] = quote(formatted)
 	d.fields["issued_at"] = times.encode()
+	if release != "" {
+		if _, err := raiseRelease(d, record, release, above); err != nil {
+			return nil, err
+		}
+	}
 	data := d.fields.encode()
 	return data, checkSize(data)
+}
+
+// raiseRelease sets the highest release in d, whose value is record, when
+// version is above it, and reports whether it did.
+func raiseRelease(d document, record AntiRollback, version string, above func(version, recorded string) (bool, error)) (bool, error) {
+	if version == "" || !utf8.ValidString(version) {
+		return false, ErrInvalid
+	}
+	if record.HighestRelease != "" {
+		if higher, err := above(version, record.HighestRelease); err != nil || !higher {
+			return false, err
+		}
+	}
+	d.fields["highest_release"] = quote(version)
+	return true, nil
 }
 
 // RaiseHighestRelease records version as the highest verified release in
@@ -191,15 +212,9 @@ func (s *Store) RaiseHighestRelease(version string, above func(version, recorded
 	if err != nil {
 		return err
 	}
-	if version == "" || !utf8.ValidString(version) {
-		return ErrInvalid
+	if raised, err := raiseRelease(d, record, version, above); err != nil || !raised {
+		return err
 	}
-	if record.HighestRelease != "" {
-		if higher, err := above(version, record.HighestRelease); err != nil || !higher {
-			return err
-		}
-	}
-	d.fields["highest_release"] = quote(version)
 	data := d.fields.encode()
 	if err := checkSize(data); err != nil {
 		return err
@@ -247,6 +262,16 @@ type Prepared struct {
 	state    State
 	routes   []string // the names of the routes of the bundle
 	keep     bool     // Commit keeps the choices of the employee
+	// release is what Commit raises the highest release to, or empty.
+	release string
+	above   func(version, recorded string) (bool, error)
+}
+
+// RaiseHighestRelease makes Commit also raise the highest verified release in
+// antirollback.json to version, in the same write, by the rules of
+// Store.RaiseHighestRelease. Without it that field stays as it is.
+func (p *Prepared) RaiseHighestRelease(version string, above func(version, recorded string) (bool, error)) {
+	p.release, p.above = version, above
 }
 
 // KeepChoices makes Commit keep the choices of the employee from the
@@ -329,7 +354,7 @@ func (p *Prepared) check() ([]byte, error) {
 			return nil, ErrNewerSchema
 		}
 	}
-	return p.store.raised(p.deviceID, p.issuedAt)
+	return p.store.raised(p.deviceID, p.issuedAt, p.release, p.above)
 }
 
 // Commit repeats the checks and writes antirollback.json, device.json and

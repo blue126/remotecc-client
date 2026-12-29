@@ -7,15 +7,33 @@ import (
 )
 
 // ErrSymlink is returned by UserFS when a component of a path, the last one
-// included, is a symbolic link. The link is not followed.
+// included, is a symbolic link, and by PrivFS.ReadRegular when the last one
+// is. The link is not followed.
 var ErrSymlink = errors.New("path holds a symbolic link")
+
+// Errors of PrivFS.ReadRegular.
+var (
+	// ErrNotRegular reports a directory, a pipe, a device or a socket.
+	ErrNotRegular = errors.New("not a regular file")
+	// ErrFileTooLarge reports a file of more bytes than allowed.
+	ErrFileTooLarge = errors.New("the file is larger than allowed")
+)
 
 // PrivFS is file-system access performed with the daemon's or installer's
 // own (root/SYSTEM) privileges. It is used for the root-owned install
-// directory only, never for employee-controlled paths.
+// directory only, never for employee-controlled paths. The one exception is
+// ReadRegular, with which install reads its own program and the two files
+// beside it, wherever they are.
 type PrivFS interface {
 	// ReadFile returns the contents of path.
 	ReadFile(path string) ([]byte, error)
+	// ReadRegular returns the contents of the regular file at path, which
+	// another account may change at any time. It opens path once, without
+	// following a final symbolic link (ErrSymlink) and without waiting for
+	// the other end of a pipe, and decides by what it has opened: anything
+	// but a regular file is ErrNotRegular. It reads limit bytes and one more
+	// at most; a file that has that one is ErrFileTooLarge.
+	ReadRegular(path string, limit int64) ([]byte, error)
 	// WriteFileAtomic replaces the file at path: it writes data to a
 	// temporary file in the same directory, created with its final
 	// permissions perm, renames it over path, and returns after the rename

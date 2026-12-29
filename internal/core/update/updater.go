@@ -24,11 +24,11 @@ const releasesURL = "https://github.com/blue126/remotecc-client/releases/"
 // redirectHosts are where GitHub may redirect a download to.
 var redirectHosts = []string{"github.com", ".githubusercontent.com"}
 
-// Limits of the files that are downloaded before anything about them is
-// known. The size of the program is in the signed manifest.
+// Limits of the two files that are read before anything about them is known,
+// here and by install. The size of the program is in the signed manifest.
 const (
-	maxManifestSize  = 64 << 10
-	maxSignatureSize = 4 << 10
+	MaxManifestSize  = 64 << 10
+	MaxSignatureSize = 4 << 10
 )
 
 // Time limits of a download: of the manifest and the signature each, and of
@@ -201,11 +201,11 @@ func (u *Updater) Load() error {
 // verifyStaged returns the update in staged/ if it is complete and still to
 // be installed.
 func (u *Updater) verifyStaged() (*pending, *Error) {
-	manifest, err := u.readStaged(u.files.Manifest, maxManifestSize)
+	manifest, err := u.readStaged(u.files.Manifest, MaxManifestSize)
 	if err != nil {
 		return nil, err
 	}
-	signature, err := u.readStaged(u.files.Signature, maxSignatureSize)
+	signature, err := u.readStaged(u.files.Signature, MaxSignatureSize)
 	if err != nil {
 		return nil, err
 	}
@@ -343,11 +343,11 @@ func (u *Updater) apply(ctx context.Context, trial func(ctx context.Context, pro
 
 func (u *Updater) check(ctx context.Context) *Error {
 	latest := releasesURL + "latest/download/"
-	manifest, err := u.fetch(ctx, latest+ManifestAsset, ManifestAsset, maxManifestSize, metaTimeout)
+	manifest, err := u.fetch(ctx, latest+ManifestAsset, ManifestAsset, MaxManifestSize, metaTimeout)
 	if err != nil {
 		return err
 	}
-	signature, err := u.fetch(ctx, latest+SignatureAsset, SignatureAsset, maxSignatureSize, metaTimeout)
+	signature, err := u.fetch(ctx, latest+SignatureAsset, SignatureAsset, MaxSignatureSize, metaTimeout)
 	if err != nil {
 		return err
 	}
@@ -400,7 +400,7 @@ func (u *Updater) record(r *Release) (state.AntiRollback, *Error) {
 	if readErr != nil {
 		return record, internal(whereRecord, "cannot be used", readErr)
 	}
-	if err := u.cfg.Store.RaiseHighestRelease(r.Version, higher); err != nil {
+	if err := u.cfg.Store.RaiseHighestRelease(r.Version, Higher); err != nil {
 		// It may have been written all the same.
 		if now, readErr := u.cfg.Store.AntiRollback(); readErr == nil {
 			if err := u.supersede(now.HighestRelease); err != nil {
@@ -422,7 +422,7 @@ func (u *Updater) supersede(highest string) *Error {
 	if p == nil {
 		return nil
 	}
-	if above, err := higher(highest, p.release.Version); err != nil || !above {
+	if above, err := Higher(highest, p.release.Version); err != nil || !above {
 		return nil
 	}
 	return u.clear()
@@ -432,7 +432,7 @@ func (u *Updater) supersede(highest string) *Error {
 // higher than the running version, has a program for this platform, which is
 // returned, and was not rejected.
 func (u *Updater) needed(r *Release, record state.AntiRollback) (Artifact, bool) {
-	if above, err := higher(r.Version, u.cfg.Current); err != nil || !above {
+	if above, err := Higher(r.Version, u.cfg.Current); err != nil || !above {
 		return Artifact{}, false
 	}
 	if slices.ContainsFunc(record.RejectedReleases, func(v string) bool {
@@ -441,11 +441,7 @@ func (u *Updater) needed(r *Release, record state.AntiRollback) (Artifact, bool)
 	}) {
 		return Artifact{}, false
 	}
-	i := slices.IndexFunc(r.Artifacts, func(a Artifact) bool { return a.OS == u.cfg.OS && a.Arch == u.cfg.Arch })
-	if i < 0 {
-		return Artifact{}, false
-	}
-	return r.Artifacts[i], true
+	return r.artifact(u.cfg.OS, u.cfg.Arch)
 }
 
 // renew replaces the manifest and the signature of the pending update p by
@@ -575,8 +571,8 @@ func checkProgram(a Artifact, program []byte) *Error {
 	return nil
 }
 
-// higher reports whether version is higher than base.
-func higher(version, base string) (bool, error) {
+// Higher reports whether version is higher than base.
+func Higher(version, base string) (bool, error) {
 	c, err := CompareVersions(version, base)
 	return c > 0, err
 }

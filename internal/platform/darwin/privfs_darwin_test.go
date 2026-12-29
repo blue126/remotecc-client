@@ -4,14 +4,17 @@ import (
 	"bytes"
 	"errors"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/blue126/remotecc-client/internal/core/paths"
+	"github.com/blue126/remotecc-client/internal/port"
 )
 
 // withUmask sets the umask of the process for the rest of the test. Tests
@@ -340,7 +343,8 @@ func TestPrivFSRefusesRelativePaths(t *testing.T) {
 		_, err6 := p.Lstat(rel)
 		err7 := p.SymlinkAtomic("t", rel)
 		err8 := p.CreateExclusive(rel, []byte("y"), 0o600)
-		for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8} {
+		_, err9 := p.ReadRegular(rel, 1)
+		for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8, err9} {
 			if !errors.Is(err, fs.ErrInvalid) {
 				t.Errorf("%q, method %d: %v", rel, i+1, err)
 			}
@@ -355,5 +359,93 @@ func TestPrivFSRefusesRelativePaths(t *testing.T) {
 	wantOnly(t, filepath.Join(work, "dir"))
 	if names := names(t, filepath.Dir(work)); slices.ContainsFunc(names, func(n string) bool { return strings.HasPrefix(n, "x") }) {
 		t.Errorf("something was made above the working directory: %q", names)
+	}
+}
+
+// ReadRegular reads a regular file up to the limit, and nothing else: no link
+// is followed, a pipe does not block, and no more than the limit is read.
+func TestPrivFSReadRegular(t *testing.T) {
+	p := NewPrivFS()
+	dir := t.TempDir()
+	at := func(name string) string { return filepath.Join(dir, name) }
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(os.WriteFile(at("file"), []byte("12345678"), 0o600))
+	must(os.WriteFile(at("empty"), nil, 0o600))
+	must(os.Symlink("file", at("link")))
+	must(os.Symlink("missing", at("dangling")))
+	must(os.Mkdir(at("dir"), 0o700))
+	must(os.WriteFile(at("dir/file"), []byte("x"), 0o600))
+	must(os.Symlink("dir", at("linkdir")))
+	must(syscall.Mkfifo(at("pipe"), 0o600))
+	// A socket path is short; that of the test may be too long.
+	sockDir, err := os.MkdirTemp("/tmp", "rr")
+	must(err)
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sock := filepath.Join(sockDir, "s")
+	l, err := net.Listen("unix", sock)
+	must(err)
+	defer l.Close()
+
+	for _, tc := range []struct {
+		path  string
+		limit int64
+		data  string
+		err   error
+	}{
+		{at("file"), 8, "12345678", nil},
+		{at("file"), 1 << 40, "12345678", nil},
+		{at("file"), 7, "", port.ErrFileTooLarge},
+		{at("file"), 0, "", port.ErrFileTooLarge},
+		{at("empty"), 0, "", nil},
+		{at("linkdir/file"), 8, "x", nil}, // only a final link is refused
+		{at("link"), 8, "", port.ErrSymlink},
+		{at("dangling"), 8, "", port.ErrSymlink},
+		{at("linkdir"), 8, "", port.ErrSymlink},
+		{at("dir"), 1 << 20, "", port.ErrNotRegular},
+		{at("pipe"), 8, "", port.ErrNotRegular},
+		{sock, 8, "", port.ErrNotRegular},
+		{"/dev/zero", 8, "", port.ErrNotRegular},
+		{at("missing"), 8, "", fs.ErrNotExist},
+		{"file", 8, "", fs.ErrInvalid},
+	} {
+		type result struct {
+			data []byte
+			err  error
+		}
+		done := make(chan result, 1)
+		go func() {
+			data, err := p.ReadRegular(tc.path, tc.limit)
+			done <- result{data, err}
+		}()
+		select {
+		case r := <-done:
+			if string(r.data) != tc.data || !errors.Is(r.err, tc.err) {
+				t.Errorf("%s, %d bytes: %q, %v; want %q, %v", tc.path, tc.limit, r.data, r.err, tc.data, tc.err)
+			}
+			if r.err != nil && !strings.Contains(r.err.Error(), tc.path) {
+				t.Errorf("the error does not name %s: %v", tc.path, r.err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s blocks", tc.path)
+		}
+	}
+}
+
+// A file that grows after its size was looked at is not read past the limit.
+func TestReadAtMost(t *testing.T) {
+	for _, tc := range []struct {
+		size, left int
+		err        error
+	}{{7, 0, nil}, {8, 0, nil}, {9, 0, port.ErrFileTooLarge}, {100, 91, port.ErrFileTooLarge}} {
+		r := strings.NewReader(strings.Repeat("x", tc.size))
+		data, err := readAtMost(r, 8)
+		if err != tc.err || r.Len() != tc.left || err == nil && len(data) != tc.size || err != nil && data != nil {
+			t.Errorf("%d bytes: %d read, %v, %d left; want %v, %d left", tc.size, len(data), err, r.Len(), tc.err, tc.left)
+		}
 	}
 }

@@ -367,7 +367,7 @@ func (e *testEnv) reinstall() {
 	wantCode(e.t, Run(e.deps, Request{}), codes.Installed)
 	e.svc = fake.NewInstalledService(true)
 	e.deps.Service = e.svc
-	e.deps.Version = "1.3.0"
+	e.setVersion("1.3.0")
 	e.ufs.writes = nil
 	e.legacy.Asked, e.legacy.Found = nil, nil
 	e.startMark()

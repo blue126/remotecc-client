@@ -16,6 +16,7 @@ import (
 	"github.com/blue126/remotecc-client/internal/core/paths"
 	"github.com/blue126/remotecc-client/internal/core/state"
 	"github.com/blue126/remotecc-client/internal/core/trust"
+	"github.com/blue126/remotecc-client/internal/core/update"
 	"github.com/blue126/remotecc-client/internal/port"
 	"github.com/blue126/remotecc-client/internal/port/fake"
 	"github.com/blue126/remotecc-client/test/e2e/fakehub"
@@ -384,6 +385,20 @@ func TestDaemonUpdates(t *testing.T) {
 	}
 	if got, err := m.fs.ReadFile(program); err != nil || !slices.Equal(got, u.release.Program) {
 		t.Errorf("the program is %q, %v", got, err)
+	}
+	// install, run from there, accepts what the switch has left (R1.15).
+	manifest, signature := paths.ReleaseFiles(program)
+	read := func(f paths.File, limit int64) []byte {
+		t.Helper()
+		data, err := m.fs.ReadRegular(f.Path, limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	if _, err := update.VerifyProgram(u.keys, read(manifest, update.MaxManifestSize), read(signature, update.MaxSignatureSize),
+		"1.3.0", runtime.GOOS, runtime.GOARCH, func(limit int64) ([]byte, error) { return m.fs.ReadRegular(program, limit) }); err != nil {
+		t.Errorf("the installed version is not what was signed: %v", err)
 	}
 	if sw := record(); sw == nil || *sw != (state.Switch{Phase: state.SwitchTrying, From: "1.2.3", To: "1.3.0"}) {
 		t.Errorf("record %+v", sw)

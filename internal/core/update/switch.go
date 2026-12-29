@@ -46,10 +46,12 @@ const (
 )
 
 // commit installs the pending update p, whose trial passed: it puts the
-// program into versions/, records the switch, points current at it and clears
-// staged/. After an error current is as it was, there is no record as far as
-// it can be removed, and p stays pending. Once ctx is done no write begins; a
-// record that was written then goes with the next start.
+// program into versions/, with the manifest and the signature that were
+// verified beside it, so that install run from there can check it; records the
+// switch, points current at the version and clears staged/. After an error
+// current is as it was, there is no record as far as it can be removed, and p
+// stays pending. Once ctx is done no write begins; a record that was written
+// then goes with the next start.
 func (u *Updater) commit(ctx context.Context, p *pending) *Error {
 	version := p.release.Version
 	if v, err := u.current(); err != nil || v != u.cfg.Current {
@@ -77,8 +79,17 @@ func (u *Updater) commit(ctx context.Context, p *pending) *Error {
 	if err := u.cfg.FS.MkdirAll(dir, paths.ProgramDirMode); err != nil {
 		return internal(whereVersions, "cannot be written", err)
 	}
-	if err := u.cfg.FS.WriteFileAtomic(binary, program, paths.ProgramMode); err != nil {
-		return internal(whereVersions, "cannot be written", err)
+	manifest, signature := paths.ReleaseFiles(binary)
+	for _, f := range []struct {
+		paths.File
+		data []byte
+	}{{manifest, p.manifest}, {signature, p.signature}, {paths.File{Path: binary, Mode: paths.ProgramMode}, program}} {
+		if ctx.Err() != nil {
+			return internal(whereUpdater, "stopped", ctx.Err())
+		}
+		if err := u.cfg.FS.WriteFileAtomic(f.Path, f.data, f.Mode); err != nil {
+			return internal(whereVersions, "cannot be written", err)
+		}
 	}
 	if ctx.Err() != nil {
 		return internal(whereUpdater, "stopped", ctx.Err())
@@ -299,7 +310,8 @@ func (u *Updater) dropSwitch() error {
 
 // TrimVersions removes every version directory in versions, which is
 // versions/, but keep and previous. It removes only what a version directory
-// holds, the binary and files beside it; anything else stays and is reported.
+// holds, the binary and the files beside it; anything else stays and is
+// reported.
 // It returns an error for each that it could not remove: the installation
 // stands without that.
 func TrimVersions(privFS port.PrivFS, versions, keep, previous string) []error {

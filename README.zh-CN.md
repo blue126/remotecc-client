@@ -20,7 +20,7 @@ remotecc 把你的电脑接入 RemoteCC 工作区：用管理员发给你的设�
 curl -fsSL https://github.com/blue126/remotecc-client/releases/latest/download/install.sh | sh -s -- --json
 ```
 
-首次安装和以后更新都用这一条。员工自己运行时用“我的工作区”第 2 步里的写法：结尾是 `| sh`，不带 `-s -- --json`，做的事一样，结果写成给人看的文字。它从 [GitHub Releases](https://github.com/blue126/remotecc-client/releases/latest) 下载与芯片对应的程序，核对 SHA-256，放进只有管理员能改的 `/usr/local/bin`，再运行 `sudo remotecc install`。不要在前面加 `sudo`：需要时它会提示输入电脑的管理员密码。下载失败或核对不对时，它会在改动电脑之前停下，你也停下。更新会重启 remotecc 的后台服务，隧道短暂断开。
+首次安装和以后更新都用这一条。员工自己运行时用“我的工作区”第 2 步里的写法：结尾是 `| sh`，不带 `-s -- --json`，做的事一样，结果写成给人看的文字。它从 [GitHub Releases](https://github.com/blue126/remotecc-client/releases/latest) 下载与芯片对应的程序，核对 SHA-256，连同签名的发布清单放进 `/usr/local/bin`，再运行 `sudo remotecc install`；install 在改动电脑之前先用这份清单核对程序。不要在前面加 `sudo`：需要时它会提示输入电脑的管理员密码。下载失败或核对不对时，它会在改动电脑之前停下，你也停下。更新会重启 remotecc 的后台服务，隧道短暂断开。
 
 它在 `~/Downloads` 里找设备包：`remotecc-device-bundle.zip`、Safari 解压出的 `remotecc-device-bundle` 文件夹，或旁边带 `device-bundle.sha256` 的 `device-bundle.zip`。更新时也要能找到它。设备包在别处时，把路径（或解压后的文件夹）放在 `--json` 后面。
 
@@ -56,7 +56,7 @@ remotecc                 # 状态界面（连接、断开、按 s 打开或关�
 | `BUNDLE_NOT_FOUND` | 让员工从“我的工作区”下载设备包，或把路径放在 install 后面。 |
 | `BUNDLE_AMBIGUOUS` | `~/Downloads` 里有多个设备包：选输出列出的其中一个，把路径放在 install 后面。 |
 | `BUNDLE_SIGNATURE_INVALID` | 设备包损坏或被改动：不要用它，重新下载；仍然失败就联系管理员。 |
-| `BINARY_SIGNATURE_INVALID` | 程序不在只有 root 能改的目录，标准错误里写了是哪个目录：还没按第 1 步装过就按第 1 步装。第 1 步本身报这个时（可能出现在装了 Homebrew 的 Intel Mac 上），重跑没有用，把输出交给管理员。 |
+| `BINARY_SIGNATURE_INVALID` | 程序与签名的发布清单不符，或旁边缺清单或签名；电脑没有改动。重新运行第 1 步的命令，它会把这几个文件都重新下载。不要删安装目录（`/Library/Application Support/remotecc`）里的文件。仍然失败就把输出交给管理员。 |
 | `INSTALL_ROLLED_BACK` | 两分钟内没连上 Hub，安装已撤销，连接和安装前一样：检查网络后重装，仍然失败把输出交给管理员。 |
 | `INSTALLED_VERIFY_FAILED` | 已装好但检查没过：看输出里 `verify` 的结果码处理，然后重装。 |
 | `SSH_CONFIG_UNSAFE` | `~/.ssh/config` 是链接或特殊文件，remotecc 没动它：换成普通文件后重装。 |
@@ -73,18 +73,22 @@ remotecc                 # 状态界面（连接、断开、按 s 打开或关�
   arch=$(uname -m); [ "$arch" = x86_64 ] && arch=amd64
   cd "$(mktemp -d)"
   curl -fsSLO "https://github.com/blue126/remotecc-client/releases/latest/download/remotecc_darwin_${arch}"
+  curl -fsSLO "https://github.com/blue126/remotecc-client/releases/latest/download/remotecc-release.json"
+  curl -fsSLO "https://github.com/blue126/remotecc-client/releases/latest/download/remotecc-release.json.minisig"
   curl -fsSLO "https://github.com/blue126/remotecc-client/releases/latest/download/SHA256SUMS"
   grep " remotecc_darwin_${arch}\$" SHA256SUMS | shasum -a 256 -c -
   sudo mkdir -p /usr/local/bin
+  sudo install -m 0644 remotecc-release.json remotecc-release.json.minisig /usr/local/bin/
   sudo install -m 0755 "remotecc_darwin_${arch}" /usr/local/bin/remotecc
 )
 ```
 
-核对那一行必须输出 `OK`；不是 `OK` 时整段会在放置程序之前停下，你也停下，不要继续。程序必须从只有 root 能改的目录运行，放在别处安装会拒绝（`BINARY_SIGNATURE_INVALID`）。
+核对那一行必须输出 `OK`；不是 `OK` 时整段会在放置程序之前停下，你也停下，不要继续。三个文件要放在同一个目录：程序旁边没有发布清单和签名时，安装会拒绝（`BINARY_SIGNATURE_INVALID`）。
 
 ## 注意
 
 - 不要在“系统设置 → 通用 → 登录项与扩展”的后台项目里关掉 remotecc，关掉后隧道不再自动启动。
 - 换了电脑，就在新电脑上用同一个设备包再装一次。同一时间只能有一台电脑在线。
 - 不支持退回旧版本：0.4.2 之后的旧版程序运行时会转交给已安装的版本，`sudo remotecc install` 也一样。0.4.2 及更早的程序不会转交，可能把旧版本装回去，不要用它安装。新版本有问题就告诉管理员，等修复版。
+- `remotecc status` 显示 `UPDATE_ROLLED_BACK` 时，说明自动更新失败，已换回上一版本。这时换新设备包用 `sudo remotecc install --json`，不要用第 1 步的命令，它会装上刚失败的版本。
 - 设备包丢了，让员工登录“我的工作区”重新下载；那里没有可下载的设备包时，再找管理员。

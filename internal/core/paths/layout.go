@@ -67,6 +67,32 @@ func versionBinary(goos string, roots Roots, version string) (string, error) {
 	return join(goos, dir, programName(goos)), nil
 }
 
+// Names of the release manifest and its signature, wherever a program has
+// them beside it. core/update has the same names for the release assets.
+const (
+	manifestName  = "remotecc-release.json"
+	signatureName = manifestName + ".minisig"
+)
+
+// releaseFileMode is the mode of both, which are public.
+const releaseFileMode fs.FileMode = 0o644
+
+// ReleaseFiles returns where the release manifest of the program at the path
+// program and its signature are: beside it, whether that is a version
+// directory, staged/ or the directory install.sh puts it in.
+func ReleaseFiles(program string) (manifest, signature File) {
+	return releaseFiles(runtime.GOOS, program)
+}
+
+func releaseFiles(goos, program string) (manifest, signature File) {
+	seps := "/"
+	if goos == "windows" {
+		seps = `\/`
+	}
+	dir := program[:strings.LastIndexAny(program, seps)+1]
+	return File{Path: dir + manifestName, Mode: releaseFileMode}, File{Path: dir + signatureName, Mode: releaseFileMode}
+}
+
 // programName is the file name of the program.
 func programName(goos string) string {
 	if goos == "windows" {
@@ -95,10 +121,6 @@ type StagedSet struct {
 	Signature File
 }
 
-// stagedMetaMode is the mode of the manifest and its signature, which are
-// public.
-const stagedMetaMode fs.FileMode = 0o644
-
 // Staged returns staged/ in the program root and its files, or ErrRoots.
 func Staged(roots Roots) (StagedSet, error) { return staged(runtime.GOOS, roots) }
 
@@ -107,12 +129,9 @@ func staged(goos string, roots Roots) (StagedSet, error) {
 		return StagedSet{}, ErrRoots
 	}
 	dir := join(goos, roots.Program, stagedDirName)
-	return StagedSet{
-		Dir:       dir,
-		Program:   File{Path: join(goos, dir, programName(goos)), Mode: ProgramMode},
-		Manifest:  File{Path: join(goos, dir, "remotecc-release.json"), Mode: stagedMetaMode},
-		Signature: File{Path: join(goos, dir, "remotecc-release.json.minisig"), Mode: stagedMetaMode},
-	}, nil
+	program := File{Path: join(goos, dir, programName(goos)), Mode: ProgramMode}
+	manifest, signature := releaseFiles(goos, program.Path)
+	return StagedSet{Dir: dir, Program: program, Manifest: manifest, Signature: signature}, nil
 }
 
 // Entry returns the path of the entry of staged/ called name, one of those

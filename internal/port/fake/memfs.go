@@ -136,6 +136,23 @@ func (m *memFS) readFile(p string) ([]byte, error) {
 	return append([]byte(nil), n.data...), nil
 }
 
+// readRegular reads the regular file p of at most limit bytes, without
+// following a final link.
+func (m *memFS) readRegular(p string, limit int64) ([]byte, error) {
+	_, n, err := m.node("read", p)
+	switch {
+	case err != nil:
+		return nil, err
+	case n.mode&fs.ModeSymlink != 0:
+		return nil, m.pathErr("read", p, port.ErrSymlink)
+	case !n.mode.IsRegular():
+		return nil, m.pathErr("read", p, port.ErrNotRegular)
+	case int64(len(n.data)) > limit:
+		return nil, m.pathErr("read", p, port.ErrFileTooLarge)
+	}
+	return append([]byte(nil), n.data...), nil
+}
+
 func (m *memFS) writeFileAtomic(p string, data []byte, perm fs.FileMode) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

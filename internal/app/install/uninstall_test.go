@@ -1001,7 +1001,7 @@ func TestUninstallKeepsHighestRelease(t *testing.T) {
 	if rec, err := e.store().AntiRollback(); err != nil || rec.HighestRelease != "1.2.3" {
 		t.Errorf("record %+v, %v", rec, err)
 	}
-	e.deps.Version = "1.2.2"
+	e.setVersion("1.2.2")
 	e.ufs.writes = nil
 	res = e.runFailing(Request{})
 	wantCode(t, res, codes.InstallDowngradeRejected)

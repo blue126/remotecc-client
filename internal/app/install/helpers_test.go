@@ -18,8 +18,10 @@ import (
 	"github.com/blue126/remotecc-client/internal/core/control"
 	"github.com/blue126/remotecc-client/internal/core/paths"
 	"github.com/blue126/remotecc-client/internal/core/state"
+	"github.com/blue126/remotecc-client/internal/core/trust"
 	"github.com/blue126/remotecc-client/internal/port"
 	"github.com/blue126/remotecc-client/internal/port/fake"
+	"github.com/blue126/remotecc-client/test/e2e/fakerelease"
 )
 
 const (
@@ -168,6 +170,8 @@ type testEnv struct {
 	daemon *daemonStub
 	procs  *fake.ProcRunner
 	clock  *fake.Clock
+	// signer signs the release that the program is from; see setVersion.
+	signer fakerelease.Signer
 	deps   Deps
 	// userFSFor records whom UserFS was made for.
 	userFSFor []port.User
@@ -198,8 +202,8 @@ func newTestEnv(t *testing.T) *testEnv {
 	e.procs = &fake.ProcRunner{Handler: verifyAnswer(codes.ConnectionVerified)}
 	e.clock = fake.NewClock(time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC))
 	e.daemon.now = e.clock.Now
+	e.signer = fakerelease.NewSigner(1, 1)
 	must(t, e.priv.MkdirAll("/usr/local/bin", 0o755))
-	must(t, e.priv.WriteFileAtomic(exePath, []byte(program), 0o755))
 	must(t, e.home.MkdirAll(downloads, 0o700))
 	must(t, e.home.Chown(home, 501, 20))
 	must(t, e.home.Chown(downloads, 501, 20))
@@ -208,10 +212,12 @@ func newTestEnv(t *testing.T) *testEnv {
 	// acting as her makes it.
 	e.home.CreateAs(501, 20)
 	e.deps = Deps{
-		Version: "1.2.3",
-		Roots:   roots,
-		Env:     e.env,
-		PrivFS:  e.priv,
+		OS:         "darwin",
+		Arch:       "arm64",
+		UpdateKeys: keysOf(t, e.signer),
+		Roots:      roots,
+		Env:        e.env,
+		PrivFS:     e.priv,
 		UserFS: func(u port.User) (port.UserFS, error) {
 			e.userFSFor = append(e.userFSFor, u)
 			return e.ufs, nil
@@ -224,7 +230,42 @@ func newTestEnv(t *testing.T) *testEnv {
 		Procs:      e.procs,
 		Clock:      e.clock,
 	}
+	e.setVersion("1.2.3")
 	return e
+}
+
+func keysOf(t *testing.T, s fakerelease.Signer) trust.ReleaseKeys {
+	t.Helper()
+	key, err := trust.ParsePublicKey(s.Public())
+	must(t, err)
+	keys, err := trust.NewReleaseKeys(key)
+	must(t, err)
+	return keys
+}
+
+// release is the release of a version for the platform of the fixture.
+func (e *testEnv) release(version string) fakerelease.Release {
+	now := e.clock.Now()
+	return fakerelease.Release{Version: version, Issued: now.Add(-time.Hour), Expires: now.Add(180 * 24 * time.Hour),
+		OS: "darwin", Arch: "arm64", Program: []byte(program)}
+}
+
+// setVersion makes the running program the one of a release: it is of that
+// version, and its signed manifest is beside it.
+func (e *testEnv) setVersion(version string) {
+	e.t.Helper()
+	e.deps.Version, e.deps.Executable = version, exePath
+	e.place(e.release(version), e.signer)
+}
+
+// place puts the program of r, its manifest and the signature by s where the
+// running program is.
+func (e *testEnv) place(r fakerelease.Release, s fakerelease.Signer) {
+	e.t.Helper()
+	manifest, signature := paths.ReleaseFiles(e.deps.Executable)
+	must(e.t, e.priv.WriteFileAtomic(e.deps.Executable, r.Program, 0o755))
+	must(e.t, e.priv.WriteFileAtomic(manifest.Path, r.Manifest(), 0o644))
+	must(e.t, e.priv.WriteFileAtomic(signature.Path, s.Sign(r.Manifest()), 0o644))
 }
 
 // daemonStub is a daemon on the control channel that answers status with

@@ -58,8 +58,8 @@ func (f *PrivFS) mem() *memFS {
 	return f.fs
 }
 
-// Reads returns the calls of ReadFile, ReadDir, Lstat, Owner and Readlink so
-// far.
+// Reads returns the calls of ReadFile, ReadRegular, ReadDir, Lstat, Owner and
+// Readlink so far.
 func (f *PrivFS) Reads() []PrivFSCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -79,7 +79,7 @@ func (f *PrivFS) Writes() []PrivFSCall {
 	return out
 }
 
-// FailRead makes ReadFile of path return err. A nil err ends that.
+// FailRead makes ReadFile and ReadRegular of path return err. A nil err ends that.
 func (f *PrivFS) FailRead(path string, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -126,16 +126,28 @@ func (f *PrivFS) write(c PrivFSCall) error {
 
 // ReadFile implements port.PrivFS.
 func (f *PrivFS) ReadFile(path string) ([]byte, error) {
-	if err := f.read("ReadFile", path); err != nil {
-		return nil, err
-	}
-	f.mu.Lock()
-	err := f.readErrs[cleanKey(path)]
-	f.mu.Unlock()
-	if err != nil {
+	if err := f.readContent("ReadFile", path); err != nil {
 		return nil, err
 	}
 	return f.mem().readFile(path)
+}
+
+// ReadRegular implements port.PrivFS.
+func (f *PrivFS) ReadRegular(path string, limit int64) ([]byte, error) {
+	if err := f.readContent("ReadRegular", path); err != nil {
+		return nil, err
+	}
+	return f.mem().readRegular(path, limit)
+}
+
+// readContent is read with the errors of FailRead.
+func (f *PrivFS) readContent(op, path string) error {
+	if err := f.read(op, path); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.readErrs[cleanKey(path)]
 }
 
 // WriteFileAtomic implements port.PrivFS.

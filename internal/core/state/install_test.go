@@ -566,3 +566,57 @@ func TestDeviceFromBundle(t *testing.T) {
 		t.Errorf("%+v, %v", d, err)
 	}
 }
+
+// RaiseHighestRelease raises the highest release in the write that raises the
+// issue time, and never lowers it. Without it the field stays.
+func TestInstallRaisesHighestRelease(t *testing.T) {
+	marker := errors.New("marker")
+	for name, tc := range map[string]struct {
+		recorded, version string
+		above             bool
+		failed            error
+		want              string
+	}{
+		"higher":          {"1.2.3", "1.10.0", true, nil, "1.10.0"},
+		"not higher":      {"1.2.3", "1.2.2", false, nil, "1.2.3"},
+		"none recorded":   {"", "0.1.0", false, nil, "0.1.0"},
+		"not asked for":   {"1.2.3", "", false, nil, "1.2.3"},
+		"cannot compare":  {"1.2.3", "x", false, marker, "1.2.3"},
+		"not valid UTF-8": {"1.2.3", "\xff", true, ErrInvalid, "1.2.3"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := installed(t)
+			e.put(e.files.AntiRollback, withField(t, withField(t, baseRecord, "highest_release", fmt.Sprintf("%q", tc.recorded)), "later", "1"))
+			p, err := e.s.PrepareInstall(testBundle(), testState())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.version != "" {
+				p.RaiseHighestRelease(tc.version, func(version, recorded string) (bool, error) {
+					if version != tc.version || recorded != tc.recorded {
+						t.Errorf("compared %q with %q", version, recorded)
+					}
+					if tc.failed == marker {
+						return false, marker
+					}
+					return tc.above, nil
+				})
+			}
+			want := e.order()
+			if tc.failed != nil {
+				want = nil
+			}
+			if w := e.written(func() {
+				if err := p.Commit(); !errors.Is(err, tc.failed) {
+					t.Errorf("%v", err)
+				}
+			}); !slices.Equal(w, want) {
+				t.Errorf("wrote %v", w)
+			}
+			a, err := e.s.AntiRollback()
+			if err != nil || a.HighestRelease != tc.want || len(a.RejectedReleases) != 2 || field(t, e.raw(e.files.AntiRollback), "later") != "1" {
+				t.Errorf("%+v, %v", a, err)
+			}
+		})
+	}
+}

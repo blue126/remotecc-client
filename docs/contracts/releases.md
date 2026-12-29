@@ -27,7 +27,7 @@ A program that has another size or digest than the manifest says is `UPDATE_HASH
 | --- | --- |
 | `remotecc_<os>_<arch>` | The program for one platform, with `.exe` appended on Windows. `<os>` and `<arch>` are Go's names (`darwin`, `arm64`) |
 | `SHA256SUMS` | sha256 of the macOS programs, in the format of `shasum -a 256`. Not signed |
-| `install.sh` | The install script of this version, which carries its version and the sums of the macOS programs. Not signed |
+| `install.sh` | The install script of this version, which carries its version and the sums of the macOS programs. It places the program, the manifest and the signature, see [Install](#install). Not signed |
 | `remotecc-release.json` | The release manifest, see below |
 | `remotecc-release.json.minisig` | The signature of the raw bytes of `remotecc-release.json` |
 
@@ -79,6 +79,29 @@ A manifest that passes steps 1 to 3 raises the highest version recorded on this 
 The same version is not a downgrade. Nothing is downloaded for it, nor for a version that has no program for this platform or that failed on this computer before; the result is `OK`. When the running version or the recorded highest one cannot be read as a version, step 4 cannot be decided and the update is refused with `INTERNAL_ERROR`.
 
 The bytes that were verified in step 1 are the bytes that are parsed in step 2.
+
+## Install
+
+`remotecc install` copies the running program into the install directory, for root to run. Before it changes anything, a release build checks itself against the manifest and the signature that lie beside it, in the same directory and under the names of the assets. It reads each of the three files once, writes only the bytes that it checked, and writes all three into `versions/<version>/`, so that install can be run from there too. `install.sh` puts them in `/usr/local/bin`: it downloads all three before its first `sudo`, and places the program last.
+
+The checks, in this order:
+
+1. The manifest and the signature are there, are regular files (a symbolic link is not followed) and are within the limits under [Assets](#assets).
+2. Signature and content, as steps 1 and 2 above.
+3. `version` is exactly the version built into the program, so that an older program with its own manifest cannot take its place.
+4. The manifest has the platform of the program.
+5. The program is a regular file with the size and the digest of the manifest. No more than that size is read.
+
+Every failure is `BINARY_SIGNATURE_INVALID`, and nothing has changed. No argument, environment variable or place of the program skips a check. Once the program has started, it does not matter who may write in its directory.
+
+What differs from an automatic update:
+
+- **Expiry does not count.** A new computer may install a version whose manifest has expired; the next automatic update replaces it.
+- **Downgrade:** a version lower than the highest one recorded on this computer is `INSTALL_DOWNGRADE_REJECTED`, except the very version that `current` points at. After an update that was undone, that is the one that works, and a new device bundle is installed with it. The recorded version stays as it is then; otherwise install raises it to its own version.
+
+A development build (`0.0.0-dev`) has no manifest. It installs only with `--allow-dev-build`, which means nothing to any other build, and records no version.
+
+**What this does not protect from.** The program checks itself. That finds files that are damaged or do not belong together, a program that was swapped after its start, and an older signed release in the place of this one. A program that was replaced as a whole checks nothing: whoever can write in its directory can replace it before `sudo` starts it. And a first install, and an update by hand, depend on GitHub and HTTPS: `install.sh` is not signed, and its SHA-256 finds only a damaged download. An automatic update does not depend on them, because the installed version checks the new one.
 
 ## Trial run
 
@@ -134,7 +157,7 @@ After a trial run that passed, the new version takes the place of the running on
 **The switch.** The running version, in this order:
 
 1. checks that `current` points at itself, and the program in `staged/` once more against the manifest;
-2. writes the program to `versions/<version>/`;
+2. writes the manifest, its signature and the program to `versions/<version>/`, which [install](#install) needs when it is run from there;
 3. writes the record with `trying`;
 4. points `current` at the new version, by one rename;
 5. clears `staged/`;
@@ -185,7 +208,7 @@ When no new version appears within the 180 days, the owner makes the manifest of
 - The programs are not built again: the old manifest, which the owner signed, says what they are. It may have expired.
 - A client that has downloaded this version already takes over the two new files and does not download the program again.
 
-GitHub deletes the old files before it takes the new ones. In the meantime a client may get one old and one new file, which is `UPDATE_SIGNATURE_INVALID`, or find one missing, which is `UPDATE_FETCH_FAILED`. Its next check succeeds.
+GitHub deletes the old files before it takes the new ones. In the meantime a client may get one old and one new file, which is `UPDATE_SIGNATURE_INVALID`, or find one missing, which is `UPDATE_FETCH_FAILED`. Its next check succeeds. `install.sh` stops at a missing file before it changes anything; with one old and one new file, install refuses with `BINARY_SIGNATURE_INVALID`. Running the command again helps.
 
 ## Worked sample
 

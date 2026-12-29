@@ -5,11 +5,13 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
 
 	"github.com/blue126/remotecc-client/internal/core/codes"
 	"github.com/blue126/remotecc-client/internal/core/paths"
+	"github.com/blue126/remotecc-client/internal/core/trust"
 	"github.com/blue126/remotecc-client/internal/platform/darwin"
 	"github.com/blue126/remotecc-client/internal/port"
 )
@@ -66,7 +68,8 @@ func systemDeps(version string) (Deps, *Result) {
 	}
 	exe, err := os.Executable()
 	if err == nil {
-		// The file itself, not a link to it: that is what is checked and read.
+		// The file itself, not a link to it: that is what is checked and
+		// read, and its release manifest is beside it.
 		exe, err = filepath.EvalSymlinks(exe)
 	}
 	if err != nil {
@@ -90,10 +93,13 @@ func systemDeps(version string) (Deps, *Result) {
 		return internal(err.Error())
 	}
 	return Deps{
-		Version: version,
-		Roots:   roots,
-		Env:     darwin.NewEnv(),
-		PrivFS:  darwin.NewPrivFS(),
+		Version:    version,
+		OS:         runtime.GOOS,
+		Arch:       runtime.GOARCH,
+		UpdateKeys: trust.EmbeddedReleaseKeys(),
+		Roots:      roots,
+		Env:        darwin.NewEnv(),
+		PrivFS:     darwin.NewPrivFS(),
 		UserFS: func(u port.User) (port.UserFS, error) {
 			return darwin.NewUserFS(run, exe, u.UID, u.GID)
 		},

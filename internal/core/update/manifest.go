@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -127,6 +128,49 @@ func OpenRelease(keys trust.ReleaseKeys, manifest, signature []byte) (*Release, 
 		return nil, err
 	}
 	return r, nil
+}
+
+// artifact returns the program of the release for a platform, if it has one.
+func (r *Release) artifact(goos, arch string) (Artifact, bool) {
+	i := slices.IndexFunc(r.Artifacts, func(a Artifact) bool { return a.OS == goos && a.Arch == arch })
+	if i < 0 {
+		return Artifact{}, false
+	}
+	return r.Artifacts[i], true
+}
+
+// VerifyProgram checks that a program is the one of version for a platform
+// that a release manifest names, and returns its bytes, which are the only
+// ones that were checked. manifest and signature are as for OpenRelease. The
+// checks are, in this order: the signature, the content of the manifest, its
+// version, which has to be exactly version, the platform, and the size and
+// digest of the program. The expiry is not one of them, nor is a downgrade.
+//
+// read returns the program. It is called once, and only when the checks before
+// have passed; limit is the size in the manifest, and read must fail for a
+// program that is larger, without reading all of it.
+//
+// An error is an *Error or that of read.
+func VerifyProgram(keys trust.ReleaseKeys, manifest, signature []byte, version, goos, arch string, read func(limit int64) ([]byte, error)) ([]byte, error) {
+	r, err := OpenRelease(keys, manifest, signature)
+	if err != nil {
+		return nil, err
+	}
+	if r.Version != version {
+		return nil, invalid("version", "not that of the program")
+	}
+	a, ok := r.artifact(goos, arch)
+	if !ok {
+		return nil, invalid("artifacts", "no program for "+goos+"/"+arch)
+	}
+	program, err := read(int64(a.Size))
+	if err != nil {
+		return nil, err
+	}
+	if err := checkProgram(a, program); err != nil {
+		return nil, err
+	}
+	return program, nil
 }
 
 func parseRelease(manifest []byte) (*Release, *Error) {

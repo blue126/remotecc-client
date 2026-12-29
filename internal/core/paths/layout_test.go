@@ -56,6 +56,22 @@ func TestVersionPaths(t *testing.T) {
 	}
 }
 
+// The manifest and the signature are beside the program, wherever that is.
+func TestReleaseFiles(t *testing.T) {
+	for _, tc := range []struct{ goos, program, dir string }{
+		{"darwin", "/usr/local/bin/remotecc", "/usr/local/bin/"},
+		{"darwin", `/Users/a/x\y/remotecc-1.2.3`, `/Users/a/x\y/`},
+		{"linux", "/remotecc", "/"},
+		{"windows", `C:\p\versions\1.2.3\remotecc.exe`, `C:\p\versions\1.2.3\`},
+		{"windows", `C:/p/remotecc.exe`, `C:/p/`},
+	} {
+		manifest, signature := releaseFiles(tc.goos, tc.program)
+		if manifest != (File{tc.dir + "remotecc-release.json", 0o644}) || signature != (File{tc.dir + "remotecc-release.json.minisig", 0o644}) {
+			t.Errorf("%s: %+v, %+v", tc.program, manifest, signature)
+		}
+	}
+}
+
 func TestStaged(t *testing.T) {
 	r := installRoot + "/staged"
 	got, err := staged("darwin", darwinRoots)

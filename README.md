@@ -20,7 +20,7 @@ Only macOS is supported for now (Apple silicon and Intel).
 curl -fsSL https://github.com/blue126/remotecc-client/releases/latest/download/install.sh | sh -s -- --json
 ```
 
-The same command installs remotecc and later updates it. An employee who runs it without an assistant uses the form in step 2 of "我的工作区": it ends in `| sh`, without `-s -- --json`, does the same and prints its result for people. It downloads the program for the Mac's chip from [GitHub Releases](https://github.com/blue126/remotecc-client/releases/latest), checks its SHA-256, puts it in `/usr/local/bin`, a directory only administrators can change, and runs `sudo remotecc install`. Do not put `sudo` in front: it asks for the administrator password when it needs it. If the download fails or does not match, it stops before anything is changed, and you stop too. An update restarts the background service of remotecc, so the tunnel drops for a moment.
+The same command installs remotecc and later updates it. An employee who runs it without an assistant uses the form in step 2 of "我的工作区": it ends in `| sh`, without `-s -- --json`, does the same and prints its result for people. It downloads the program for the Mac's chip from [GitHub Releases](https://github.com/blue126/remotecc-client/releases/latest), checks its SHA-256, puts it in `/usr/local/bin` together with its signed release manifest, and runs `sudo remotecc install`, which checks the program against that manifest before it changes anything. Do not put `sudo` in front: it asks for the administrator password when it needs it. If the download fails or does not match, it stops before anything is changed, and you stop too. An update restarts the background service of remotecc, so the tunnel drops for a moment.
 
 It looks for the device bundle in `~/Downloads`: `remotecc-device-bundle.zip`, the `remotecc-device-bundle` folder Safari unpacks it into, or a `device-bundle.zip` with its `device-bundle.sha256` beside it. An update needs to find it too. If the bundle is elsewhere, give its path (or that of the unpacked folder) after `--json`.
 
@@ -56,7 +56,7 @@ Common result codes:
 | `BUNDLE_NOT_FOUND` | Have the employee download the device bundle from "我的工作区" (My workspace), or give its path after install. |
 | `BUNDLE_AMBIGUOUS` | `~/Downloads` holds several device bundles: pick one of those the output lists and give its path after install. |
 | `BUNDLE_SIGNATURE_INVALID` | The device bundle is damaged or was changed: do not use it, download it again; if it still fails, contact the administrator. |
-| `BINARY_SIGNATURE_INVALID` | The program is not in a directory only root can change; standard error names the directory. If step 1 was not used yet, use it. If step 1 itself gives this (possible on an Intel Mac with Homebrew), running it again does not help: give the output to the administrator. |
+| `BINARY_SIGNATURE_INVALID` | The program does not match its signed release manifest, or the manifest or its signature is missing; nothing was changed. Run the command of step 1 again, which downloads all of them. Do not delete anything in the install directory (`/Library/Application Support/remotecc`). If it still fails, give the output to the administrator. |
 | `INSTALL_ROLLED_BACK` | No connection to the Hub within two minutes; install was undone and the connection is as it was before: check the network and install again; if it still fails, give the output to the administrator. |
 | `INSTALLED_VERIFY_FAILED` | Installed, but the check failed: handle the `verify` result code in the output, then install again. |
 | `SSH_CONFIG_UNSAFE` | `~/.ssh/config` is a link or a special file and remotecc left it alone: make it a regular file and install again. |
@@ -73,18 +73,22 @@ For when you do not want to run a script from the network: this takes the place 
   arch=$(uname -m); [ "$arch" = x86_64 ] && arch=amd64
   cd "$(mktemp -d)"
   curl -fsSLO "https://github.com/blue126/remotecc-client/releases/latest/download/remotecc_darwin_${arch}"
+  curl -fsSLO "https://github.com/blue126/remotecc-client/releases/latest/download/remotecc-release.json"
+  curl -fsSLO "https://github.com/blue126/remotecc-client/releases/latest/download/remotecc-release.json.minisig"
   curl -fsSLO "https://github.com/blue126/remotecc-client/releases/latest/download/SHA256SUMS"
   grep " remotecc_darwin_${arch}\$" SHA256SUMS | shasum -a 256 -c -
   sudo mkdir -p /usr/local/bin
+  sudo install -m 0644 remotecc-release.json remotecc-release.json.minisig /usr/local/bin/
   sudo install -m 0755 "remotecc_darwin_${arch}" /usr/local/bin/remotecc
 )
 ```
 
-The check line must print `OK`; if it does not, the command stops before anything is placed, and you stop too. The program has to run from a directory only root can change; from anywhere else install refuses (`BINARY_SIGNATURE_INVALID`).
+The check line must print `OK`; if it does not, the command stops before anything is placed, and you stop too. Keep the three files in one directory: install refuses a program without its release manifest and signature beside it (`BINARY_SIGNATURE_INVALID`).
 
 ## Notes
 
 - Do not turn remotecc off under System Settings → General → Login Items & Extensions (background items); once it is off, the tunnel no longer starts by itself.
 - On a new computer, install again there with the same device bundle. Only one computer can be online at a time.
 - Going back to an older version is not supported: an older copy of the program, if it is newer than 0.4.2, hands over to the installed version, `sudo remotecc install` included. A copy of 0.4.2 or earlier does not hand over and can put the old version back, so do not install with it. If a new version has a problem, tell the administrator and wait for the version that fixes it.
+- When `remotecc status` shows `UPDATE_ROLLED_BACK`, an automatic update failed and the previous version is running again. Install a new device bundle with `sudo remotecc install --json` then, not with the command of step 1, which would install the version that failed.
 - If the device bundle is lost, have the employee download it again from "我的工作区" (My workspace); if there is none to download there, contact the administrator.
