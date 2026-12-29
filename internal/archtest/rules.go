@@ -306,6 +306,15 @@ func checkImport(module, file, imp string) string {
 		case !internal && !std:
 			return "genschema must not import third-party modules"
 		}
+
+	case under(pkgDir, "internal/tools/releasemanifest"):
+		// It judges a manifest by the client's own code and nothing else.
+		switch {
+		case internal && target != trustPkg && target != updatePkg:
+			return "releasemanifest may import only the standard library, internal/core/trust and internal/core/update"
+		case !internal && !std:
+			return "releasemanifest must not import third-party modules"
+		}
 	}
 
 	// Rules for every package; a layer rule above takes precedence.

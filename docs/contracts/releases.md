@@ -2,7 +2,7 @@
 
 What a release of the remotecc client consists of, and how the client decides whether to trust one. The machine-readable definition of the manifest is [release-v1.schema.json](release-v1.schema.json), generated from the Go types and constraint table of `internal/core/update`; the signature format is in [signing.md](signing.md); the sample below is also a test vector in [testdata/release-v1](testdata/release-v1/README.md).
 
-Releases up to now have neither a manifest nor a signature: the client already contains the key and the checks, and the steps under [Publishing](#publishing) that make, sign and upload the manifest come with Story 4.9.
+Releases up to 0.5.1 have neither a manifest nor a signature. Every later one is made as described under [Publishing](#publishing).
 
 ## Assets
 
@@ -167,10 +167,12 @@ A version does not raise the `schema_version` of a state file before it has pass
 
 ## Publishing
 
-In two stages, so that the signing key is never where the build runs:
+In two stages. The signing key never gets to GitHub, and what is signed has been built and compared on the computer of the owner:
 
-1. **Draft.** The build creates a draft release with the programs, `SHA256SUMS`, `install.sh` and the unsigned `remotecc-release.json`. A draft is not public, and `latest` still names the previous release.
-2. **Sign and publish.** The owner checks the draft, signs the manifest on their own computer, uploads `remotecc-release.json.minisig` and publishes the release.
+1. **Draft.** The programs, `SHA256SUMS` and `install.sh` are built from the tag `vX.Y.Z` and uploaded to a draft release. A draft has no manifest, it is not public, and `latest` still names the previous release.
+2. **Sign and publish.** On their own computer, the owner builds the tag again and compares every file of the draft with the result, byte for byte. The owner looks at the commit and the changes, and confirms. Only then is the manifest made, with the 180 days counted from now, and signed. The signature is verified with the public key built into this version; then the manifest and the signature are uploaded and the release is made public. At the end all ten files are downloaded from their public addresses and checked. If they are not the ones just built and signed, the release becomes a draft again.
+
+A build is reproducible: the same tag and the same Go version give the same bytes.
 
 Before the first stage, `scripts/check-release-key` compares the release public key in the source with that of the previous release and stops the release when it differs or is missing. There is no switch to skip it.
 
@@ -179,10 +181,11 @@ Before the first stage, `scripts/check-release-key` compares the release public 
 When no new version appears within the 180 days, the owner makes the manifest of the current version again and signs it:
 
 - `version` and every item of `artifacts` (platform, digest and size) stay the same; only `issued_at` and `expires_at` change.
-- `remotecc-release.json` and `remotecc-release.json.minisig` are replaced together.
+- `remotecc-release.json` and `remotecc-release.json.minisig` are replaced together, and nothing else is.
+- The programs are not built again: the old manifest, which the owner signed, says what they are. It may have expired.
 - A client that has downloaded this version already takes over the two new files and does not download the program again.
 
-While they are being replaced, a client may get one old and one new file. That is `UPDATE_SIGNATURE_INVALID`, and its next check succeeds.
+GitHub deletes the old files before it takes the new ones. In the meantime a client may get one old and one new file, which is `UPDATE_SIGNATURE_INVALID`, or find one missing, which is `UPDATE_FETCH_FAILED`. Its next check succeeds.
 
 ## Worked sample
 

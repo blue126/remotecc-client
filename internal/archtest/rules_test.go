@@ -56,6 +56,7 @@ func TestRepositoryConformsToDependencyRules(t *testing.T) {
 		"internal/tools/gencodes/main.go",
 		"internal/tools/genschema/main.go",
 		"internal/tools/genvectors/main.go",
+		"internal/tools/releasemanifest/main.go",
 		"internal/core/tunnel/tunnel.go",
 		"test/e2e/fakehub/hub.go",
 	} {
@@ -147,6 +148,10 @@ func TestSyntheticViolationsAreReported(t *testing.T) {
 	bad("internal/tools/genschema/server.go", "main", "", mod+"/internal/core/control/sub", "genschema may import only")
 	bad("internal/tools/genschema/update.go", "main", "", mod+"/internal/core/update/sub", "genschema may import only")
 	bad("internal/tools/genschema/tunnel.go", "main", "", mod+"/internal/core/tunnel", "genschema may import only")
+	// releasemanifest
+	bad("internal/tools/releasemanifest/codes.go", "main", "", mod+"/internal/core/codes", "releasemanifest may import only")
+	bad("internal/tools/releasemanifest/sub.go", "main", "", mod+"/internal/core/trust/sub", "releasemanifest may import only")
+	bad("internal/tools/releasemanifest/third.go", "main", "", "github.com/other/lib", "releasemanifest must not import third-party")
 
 	// core/state
 	const stateReason = "may import core/state"
@@ -214,6 +219,7 @@ func TestSyntheticViolationsAreReported(t *testing.T) {
 		"test/e2e/fakehub/ok.go":                        "package fakehub\n\nimport (\n\t\"golang.zx2c4.com/wireguard/tun/netstack\"\n\t\"gvisor.dev/gvisor/pkg/tcpip\"\n)\n",
 		"internal/tools/gencodes/ok.go":                 "package main\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/core/codes\"\n)\n",
 		"internal/tools/genschema/ok.go":                "package main\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/core/bundle\"\n\t\"" + mod + "/internal/core/control\"\n\t\"" + mod + "/internal/core/state\"\n\t\"" + mod + "/internal/core/update\"\n)\n",
+		"internal/tools/releasemanifest/ok.go":          "package main\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/core/trust\"\n\t\"" + mod + "/internal/core/update\"\n)\n",
 		"internal/app/daemon/state.go":                  "package daemon\n\nimport \"" + mod + "/internal/core/state\"\n",
 		"internal/app/daemon/sub/st.go":                 "package sub\n\nimport \"" + mod + "/internal/core/state\"\n",
 		"internal/app/install/state.go":                 "package install\n\nimport \"" + mod + "/internal/core/state\"\n",
