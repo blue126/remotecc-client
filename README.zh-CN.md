@@ -10,7 +10,7 @@ remotecc 把你的电脑接入 RemoteCC 工作区：用管理员发给你的设�
 
 ## 开始之前
 
-- 员工已从“我的工作区”（https://remotecc.net/me）下载了设备包：一个文件 `remotecc-device-bundle.zip`，通常在 `~/Downloads`。不用解压；Safari 已自动解压成 `remotecc-device-bundle` 文件夹也可以。
+- 员工已从“我的工作区”（https://remotecc.net/me）下载了设备包（页面第 1 步，那里叫“接入包”）：一个文件 `remotecc-device-bundle.zip`，通常在 `~/Downloads`。不用解压；Safari 已自动解压成 `remotecc-device-bundle` 文件夹也可以。
 - 员工的账号是这台 Mac 的管理员（能用 `sudo`）。
 - 不要让员工把设备包、私钥、验证码或授权链接发给任何人，也不要把它们贴进聊天。
 
@@ -20,7 +20,7 @@ remotecc 把你的电脑接入 RemoteCC 工作区：用管理员发给你的设�
 curl -fsSL https://github.com/blue126/remotecc-client/releases/latest/download/install.sh | sh -s -- --json
 ```
 
-首次安装和以后更新都用这一条。它从 [GitHub Releases](https://github.com/blue126/remotecc-client/releases/latest) 下载与芯片对应的程序，核对 SHA-256，放进只有管理员能改的 `/usr/local/bin`，再运行 `sudo remotecc install`。不要在前面加 `sudo`：需要时它会提示输入电脑的管理员密码。下载失败或核对不对时，它会在改动电脑之前停下，你也停下。更新会重启 remotecc 的后台服务，隧道短暂断开。
+首次安装和以后更新都用这一条。员工自己运行时用“我的工作区”第 2 步里的写法：结尾是 `| sh`，不带 `-s -- --json`，做的事一样，结果写成给人看的文字。它从 [GitHub Releases](https://github.com/blue126/remotecc-client/releases/latest) 下载与芯片对应的程序，核对 SHA-256，放进只有管理员能改的 `/usr/local/bin`，再运行 `sudo remotecc install`。不要在前面加 `sudo`：需要时它会提示输入电脑的管理员密码。下载失败或核对不对时，它会在改动电脑之前停下，你也停下。更新会重启 remotecc 的后台服务，隧道短暂断开。
 
 它在 `~/Downloads` 里找设备包：`remotecc-device-bundle.zip`、Safari 解压出的 `remotecc-device-bundle` 文件夹，或旁边带 `device-bundle.sha256` 的 `device-bundle.zip`。更新时也要能找到它。设备包在别处时，把路径（或解压后的文件夹）放在 `--json` 后面。
 

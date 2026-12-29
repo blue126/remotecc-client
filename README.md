@@ -10,7 +10,7 @@ Only macOS is supported for now (Apple silicon and Intel).
 
 ## Before you start
 
-- The employee has downloaded the device bundle from "我的工作区" (My workspace, https://remotecc.net/me): one file, `remotecc-device-bundle.zip`, usually in `~/Downloads`. Leave it as it is; if Safari has unpacked it into a `remotecc-device-bundle` folder, that works too.
+- The employee has downloaded the device bundle (step 1 on the page, where it is called 接入包) from "我的工作区" (My workspace, https://remotecc.net/me): one file, `remotecc-device-bundle.zip`, usually in `~/Downloads`. Leave it as it is; if Safari has unpacked it into a `remotecc-device-bundle` folder, that works too.
 - The employee's account is an administrator of this Mac (can use `sudo`).
 - Do not let the employee send the device bundle, private keys, verification codes or authorization links to anyone, and do not paste them into a chat.
 
@@ -20,7 +20,7 @@ Only macOS is supported for now (Apple silicon and Intel).
 curl -fsSL https://github.com/blue126/remotecc-client/releases/latest/download/install.sh | sh -s -- --json
 ```
 
-The same command installs remotecc and later updates it. It downloads the program for the Mac's chip from [GitHub Releases](https://github.com/blue126/remotecc-client/releases/latest), checks its SHA-256, puts it in `/usr/local/bin`, a directory only administrators can change, and runs `sudo remotecc install`. Do not put `sudo` in front: it asks for the administrator password when it needs it. If the download fails or does not match, it stops before anything is changed, and you stop too. An update restarts the background service of remotecc, so the tunnel drops for a moment.
+The same command installs remotecc and later updates it. An employee who runs it without an assistant uses the form in step 2 of "我的工作区": it ends in `| sh`, without `-s -- --json`, does the same and prints its result for people. It downloads the program for the Mac's chip from [GitHub Releases](https://github.com/blue126/remotecc-client/releases/latest), checks its SHA-256, puts it in `/usr/local/bin`, a directory only administrators can change, and runs `sudo remotecc install`. Do not put `sudo` in front: it asks for the administrator password when it needs it. If the download fails or does not match, it stops before anything is changed, and you stop too. An update restarts the background service of remotecc, so the tunnel drops for a moment.
 
 It looks for the device bundle in `~/Downloads`: `remotecc-device-bundle.zip`, the `remotecc-device-bundle` folder Safari unpacks it into, or a `device-bundle.zip` with its `device-bundle.sha256` beside it. An update needs to find it too. If the bundle is elsewhere, give its path (or that of the unpacked folder) after `--json`.
 
