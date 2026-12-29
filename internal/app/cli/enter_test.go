@@ -147,11 +147,12 @@ func aliceStatus() control.StatusData {
 // the ssh_config of the device, in the foreground and with an environment of
 // its own.
 func TestEnterRunsMosh(t *testing.T) {
+	needsSSH(t)
 	schema := loadSchema(t)
 	s := aliceStatus()
 	files, err := paths.EmployeeFiles(s.EmployeeStateDir)
 	if err != nil {
-		t.Skip("the fixture state directory is not absolute here")
+		t.Fatal(err)
 	}
 	e := newEnterCase(s, 7)
 	stdout, stderr, exit := e.run()
@@ -164,7 +165,7 @@ func TestEnterRunsMosh(t *testing.T) {
 	}
 	want := port.Cmd{
 		Path:        "/opt/homebrew/bin/mosh",
-		Args:        []string{"--ssh=/usr/bin/ssh -F \"" + files.SSHConfig + "\"", "--", "alice-vm"},
+		Args:        []string{"--ssh=/usr/bin/ssh -F " + moshQuote(files.SSHConfig), "--", "alice-vm"},
 		Env:         fxMoshEnv,
 		Interactive: true,
 	}
@@ -193,6 +194,7 @@ func TestEnterRunsMosh(t *testing.T) {
 }
 
 func TestEnterMoshOfIntelHomebrew(t *testing.T) {
+	needsSSH(t)
 	e := newEnterCase(aliceStatus(), 0)
 	e.env.Tools = []string{"/usr/local/bin/mosh"}
 	stdout, _, exit := e.run()
@@ -235,8 +237,11 @@ func TestMoshQuoteSurvivesShellwords(t *testing.T) {
 		`/Users/o"brien\x/ssh_config`,
 	} {
 		value := "/usr/bin/ssh -F " + moshQuote(p)
-		out, err := exec.Command(perl, "-MText::ParseWords", "-e",
-			`print join("\0", shellwords($ARGV[0]))`, value).Output()
+		// On standard input: Windows has a command line in place of arguments,
+		// and the perl of Git takes the backslashes in it in its own way.
+		cmd := exec.Command(perl, "-MText::ParseWords", "-e", `print join("\0", shellwords(<STDIN>))`)
+		cmd.Stdin = strings.NewReader(value)
+		out, err := cmd.Output()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -271,10 +276,11 @@ func newNoMoshCase(input string, exitCode int) *enterCase {
 // with the ssh_config of the device, in the foreground and with the
 // environment that mosh would get.
 func TestEnterWithoutMoshRunsSSH(t *testing.T) {
+	needsSSH(t)
 	schema := loadSchema(t)
 	files, err := paths.EmployeeFiles(aliceStatus().EmployeeStateDir)
 	if err != nil {
-		t.Skip("the fixture state directory is not absolute here")
+		t.Fatal(err)
 	}
 	for name, tc := range map[string]struct {
 		input   string
@@ -397,6 +403,9 @@ func TestEnterQuit(t *testing.T) {
 				t.Errorf("stdout %q, runs %d, screens %d", stdout, len(e.c.procs.Calls), len(e.screens))
 			}
 
+			if name == "no daemon" {
+				needsSSH(t) // with a daemon, it runs mosh
+			}
 			// In a terminal nothing follows the screen.
 			e = newEnterCase(aliceStatus(), 0)
 			e.stdin = strings.NewReader(input)

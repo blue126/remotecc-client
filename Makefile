@@ -10,6 +10,12 @@
 MODULE  := github.com/blue126/remotecc-client
 VERSION ?= 0.0.0-dev
 GO      ?= go
+# The Go version of go.mod, on every computer: without this, a newer Go that is
+# installed would be used as it is. The go command fetches it when needed.
+export GOTOOLCHAIN := $(shell awk '$$1 == "toolchain" { print $$2 }' go.mod)
+ifneq ($(shell GOTOOLCHAIN=$(GOTOOLCHAIN) $(GO) env GOVERSION),$(or $(GOTOOLCHAIN),none))
+$(error $(GO) does not run the toolchain that go.mod names ($(or $(GOTOOLCHAIN),there is none)))
+endif
 DEV_BUNDLE_KEYS ?=
 LDFLAGS := -X $(MODULE)/internal/buildinfo.Version=$(VERSION)
 ifneq ($(strip $(DEV_BUNDLE_KEYS)),)
@@ -31,7 +37,7 @@ GENERATED := docs/contracts/result-codes.md docs/contracts/tui-copy.md docs/cont
 FUZZTIME ?= 60s
 FUZZPKG  := ./internal/core/control
 
-.PHONY: build test fuzz cross installer clean check-version generate check-generated vectors checkbundle
+.PHONY: build test check fuzz cross installer clean check-version generate check-generated vectors checkbundle
 
 check-version:
 	@if [ -z "$(strip $(VERSION))" ]; then \
@@ -53,6 +59,10 @@ build: check-version
 test:
 	$(GO) vet ./...
 	$(GO) test -race ./...
+
+# Everything that must pass before a release; it takes about 12 minutes.
+check:
+	@scripts/check
 
 # Fuzzes every target of the package; go test takes one at a time. The limit on
 # minimizing is there because the coverage of a server with several goroutines

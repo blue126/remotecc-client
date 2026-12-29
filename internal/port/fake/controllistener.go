@@ -131,9 +131,19 @@ func (l *ControlListener) Dial(ctx context.Context, peer port.Identity) (client 
 type ControlConn struct {
 	net.Conn
 	// Peer is the account that dialed.
-	Peer  port.Identity
-	reads atomic.Int64
+	Peer   port.Identity
+	reads  atomic.Int64
+	closed atomic.Bool
 }
+
+// Close implements net.Conn.
+func (c *ControlConn) Close() error {
+	c.closed.Store(true)
+	return c.Conn.Close()
+}
+
+// Closed reports whether the server has closed its end.
+func (c *ControlConn) Closed() bool { return c.closed.Load() }
 
 // Read implements net.Conn.
 func (c *ControlConn) Read(p []byte) (int, error) {

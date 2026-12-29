@@ -4,17 +4,21 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"runtime"
 	"syscall"
 	"testing"
 
 	"github.com/blue126/remotecc-client/internal/port"
 )
 
+// cat is an absolute path on this system.
+var cat = map[bool]string{true: `C:\bin\cat`, false: "/bin/cat"}[runtime.GOOS == "windows"]
+
 func TestProcRunnerRecordsCredAndStdin(t *testing.T) {
 	var p ProcRunner
 	cred := &port.Cred{UID: 501, GID: 20}
 	in := []byte("data")
-	if _, err := p.Run(context.Background(), port.Cmd{Path: "/bin/cat", Cred: cred, Stdin: in}); err != nil {
+	if _, err := p.Run(context.Background(), port.Cmd{Path: cat, Cred: cred, Stdin: in}); err != nil {
 		t.Fatal(err)
 	}
 	cred.UID, in[0] = 0, 'x'
@@ -22,7 +26,7 @@ func TestProcRunnerRecordsCredAndStdin(t *testing.T) {
 	if *got.Cred != (port.Cred{UID: 501, GID: 20}) || string(got.Stdin) != "data" {
 		t.Errorf("recorded %+v %q", got.Cred, got.Stdin)
 	}
-	_, err := p.Run(context.Background(), port.Cmd{Path: "/bin/cat", Cred: cred, InheritEnv: true})
+	_, err := p.Run(context.Background(), port.Cmd{Path: cat, Cred: cred, InheritEnv: true})
 	if err != port.ErrCredInheritEnv || len(p.Calls) != 1 {
 		t.Errorf("credentials with the parent environment: %v", err)
 	}

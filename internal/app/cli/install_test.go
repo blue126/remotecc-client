@@ -29,11 +29,11 @@ func TestParseInstall(t *testing.T) {
 		want install.Request
 	}{
 		{nil, install.Request{}},
-		{[]string{"/a/device-bundle.zip"}, install.Request{BundlePath: "/a/device-bundle.zip"}},
+		{[]string{absolute("a", "device-bundle.zip")}, install.Request{BundlePath: absolute("a", "device-bundle.zip")}},
 		{[]string{"rel/device-bundle (1).zip"}, install.Request{BundlePath: filepath.Join(wd, "rel/device-bundle (1).zip")}},
 		{[]string{"--user", "alice"}, install.Request{User: "alice"}},
-		{[]string{"--user=alice", "--allow-dev-build", "/b.zip"}, install.Request{User: "alice", AllowDevBuild: true, BundlePath: "/b.zip"}},
-		{[]string{"/x/../b.zip", "--allow-dev-build", "--allow-dev-build"}, install.Request{AllowDevBuild: true, BundlePath: "/b.zip"}},
+		{[]string{"--user=alice", "--allow-dev-build", absolute("b.zip")}, install.Request{User: "alice", AllowDevBuild: true, BundlePath: absolute("b.zip")}},
+		{[]string{absolute("x") + "/../b.zip", "--allow-dev-build", "--allow-dev-build"}, install.Request{AllowDevBuild: true, BundlePath: absolute("b.zip")}},
 	} {
 		got, detail := parseInstall(tc.args)
 		tc.want.Args = append([]string{}, tc.args...)
@@ -68,8 +68,8 @@ func TestInstallCommand(t *testing.T) {
 			"version": "1.2.3", "verify": codes.ConnectionVerified, "dev_build": true,
 		}, Detail: install.DevBuildWarning + "\n" + install.LoginItemsReminder}
 	}}
-	stdout, stderr, exit := runCLI(Commands(), deps, "install", "/d/device-bundle.zip", "--user", "alice", "--allow-dev-build")
-	if exit != 0 || len(got) != 1 || got[0].BundlePath != "/d/device-bundle.zip" || got[0].User != "alice" || !got[0].AllowDevBuild {
+	stdout, stderr, exit := runCLI(Commands(), deps, "install", absolute("d", "device-bundle.zip"), "--user", "alice", "--allow-dev-build")
+	if exit != 0 || len(got) != 1 || got[0].BundlePath != absolute("d", "device-bundle.zip") || got[0].User != "alice" || !got[0].AllowDevBuild {
 		t.Fatalf("exit %d, requests %+v", exit, got)
 	}
 	var line map[string]any

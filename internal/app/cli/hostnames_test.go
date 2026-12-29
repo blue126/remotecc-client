@@ -17,7 +17,8 @@ import (
 // workspace (1.14) name the workspace by their own rules. Both names have to
 // be on the Host line install writes, or ssh finds no entry.
 func TestWorkspaceNamesMatchTheDeviceSSHConfig(t *testing.T) {
-	const dir = "/Users/alice/EmployeeWorkspace/remotecc/demo"
+	needsSSH(t)
+	dir := absolute("Users", "alice", "EmployeeWorkspace", "remotecc", "demo")
 	part := bundle.EmployeePart{
 		DeviceID: "demo", SSHAlias: "oci-hub-demo", SSHUser: "employee",
 		Gateway: netip.MustParseAddr("192.0.2.10"), VMHostname: "oci-hub-alice", MoshPorts: "60000:61000",

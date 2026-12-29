@@ -1,0 +1,50 @@
+# The tests on Linux and Windows; those on macOS run on the owner's Mac
+# (make check). A release is signed only when both jobs passed for the commit
+# of its tag: scripts/release-client of the private repository looks for this
+# file and for the names of the jobs.
+name: test
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux
+            runner: ubuntu-latest
+          - name: windows
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The Go of the runner fetches the version that go.mod names.
+      - name: Go version
+        run: |
+          version=$(awk '$1 == "toolchain" { print $2 }' go.mod | tr -d '\r')
+          echo "GOTOOLCHAIN=${version:?go.mod names no toolchain}" >> "$GITHUB_ENV"
+          [ "$(GOTOOLCHAIN=$version go env GOVERSION)" = "$version" ]
+      - name: Vet
+        run: go vet ./...
+      # The tool judges the results as well: go test alone does not fail when a
+      # test is skipped. Both have to succeed: "shell: bash" sets pipefail. The
+      # tool is outside the checkout, whose files the tests look at.
+      - name: Test
+        run: |
+          go build -o "$RUNNER_TEMP/checktests.exe" ./internal/tools/checktests
+          go test -timeout 30m -json ./... | "$RUNNER_TEMP/checktests.exe" test/skips.txt

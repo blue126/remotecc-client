@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Checks the client before a release: "make check" runs it, and so does
+# scripts/release-client of the private repository before it makes a tag. There
+# is no switch to leave a check out.
+#
+# All checks run to the end, also when one fails, and at the same time but for
+# the first, which writes files that the others read. At the end each that
+# failed is listed with the end of its output. The memory check watches an idle
+# daemon for ten minutes; the others fit into that.
+#
+# Exit code 0 when all checks passed, else 1. When it is interrupted, it stops
+# what it started.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+GOTOOLCHAIN=$(awk '$1 == "toolchain" { print $2 }' go.mod)
+[[ -n $GOTOOLCHAIN ]] || { echo "error: go.mod names no toolchain" >&2; exit 1; }
+export GOTOOLCHAIN
+[[ $(go env GOVERSION) == "$GOTOOLCHAIN" ]] || { echo "error: there is no $GOTOOLCHAIN" >&2; exit 1; }
+
+work=$(mktemp -d)
+names=() pids=() failed=()
+
+# shellcheck disable=SC2329 # the trap calls it
+stop() {
+  local p
+  trap '' INT TERM HUP
+  # Each check is a process group of its own (set -m).
+  for p in ${pids[@]+"${pids[@]}"}; do [[ -z $p ]] || kill -TERM -- "-$p" 2> /dev/null || true; done
+  for p in ${pids[@]+"${pids[@]}"}; do [[ -z $p ]] || wait "$p" 2> /dev/null || true; done
+  rm -rf "$work"
+}
+trap stop EXIT
+trap 'echo "error: interrupted; the checks are not complete" >&2; exit 1' INT TERM HUP
+
+# run <name> <command...> starts a check.
+run() {
+  local name=$1 log=$work/${#names[@]}
+  shift
+  names+=("$name")
+  set -m
+  "$@" > "$log" 2>&1 < /dev/null &
+  set +m
+  pids+=($!)
+}
+
+# finish waits for the checks that run and says how each ended.
+finish() {
+  local i status left=1
+  while ((left)); do
+    left=0
+    for i in "${!pids[@]}"; do
+      [[ -n ${pids[$i]} ]] || continue
+      if kill -0 "${pids[$i]}" 2> /dev/null; then left=1; continue; fi
+      status=0
+      wait "${pids[$i]}" || status=$?
+      pids[i]=
+      if ((status == 0)); then
+        echo "ok      ${names[$i]} (${SECONDS}s)"
+      else
+        echo "FAILED  ${names[$i]} (${SECONDS}s, exit code $status)"
+        failed+=("$i")
+      fi
+    done
+    ((!left)) || sleep 1
+  done
+}
+
+# The tests of internal/archtest that are checks of their own.
+published='TestRepositoryIsPublishable|TestContractsUseReservedAddressesOnly'
+fakes='TestPortInventoryHasFakes|TestScenariosUseEveryFake'
+commands='TestSystemCommands'
+modules='TestLinkedModules'
+
+# shellcheck disable=SC2329 # run calls these four
+{
+  tests() {
+    local packages
+    go vet ./... || return
+    packages=$(go list ./...) || return
+    # shellcheck disable=SC2046 # one word for each package
+    REMOTECC_REQUIRE_UDP=1 go test -race -count=1 -timeout 20m $(grep -v '/internal/archtest$' <<< "$packages")
+  }
+  architecture() { go test -count=1 -skip "^($published|$fakes|$commands|$modules)\$" ./internal/archtest; }
+  # named <tests> runs these tests, each of which has to exist.
+  named() {
+    local out name
+    out=$(go test -count=1 -v -run "^($1)\$" ./internal/archtest) || { echo "$out"; return 1; }
+    for name in ${1//|/ }; do
+      grep -q "^--- PASS: $name " <<< "$out" || { echo "$name did not run"; return 1; }
+    done
+  }
+  dependencies() { go mod verify && go mod tidy -diff; }
+}
+
+echo "Checking with $GOTOOLCHAIN; this takes about 12 minutes"
+run "generated files" make check-generated
+finish
+run "tests on this platform, unit and end-to-end" tests
+run "architecture" architecture
+run "secrets and addresses" named "$published"
+run "fakes of the ports" named "$fakes"
+run "system commands" named "$commands"
+run "linked modules" named "$modules"
+run "go.mod and go.sum" dependencies
+run "vulnerabilities" scripts/scan-vulnerabilities
+run "builds for the 6 platforms" make cross
+run "memory of an idle daemon" go test -tags memory -count=1 -timeout 20m -v ./test/memory
+memory=$work/$((${#names[@]} - 1))
+finish
+
+echo "Memory of an idle daemon, every 10 s: $(awk '$2 == "s" && $4 == "MB" { printf "%s ", $3 }' "$memory")MB"
+if ((${#failed[@]} == 0)); then
+  echo "All ${#names[@]} checks passed"
+  exit 0
+fi
+for i in "${failed[@]}"; do
+  printf '\n== FAILED: %s\n' "${names[$i]}"
+  # A failure among many packages is not at the end.
+  grep -E '^ *--- FAIL|^FAIL|^panic:|_test\.go:[0-9]+:' "$work/$i" | head -40 || true
+  printf -- '-- the end of the output:\n'
+  tail -40 "$work/$i"
+done
+printf '\n%d of %d checks failed:\n' "${#failed[@]}" "${#names[@]}"
+for i in "${failed[@]}"; do echo "  ${names[$i]}"; done
+exit 1

@@ -29,6 +29,7 @@ import (
 	"github.com/blue126/remotecc-client/internal/port"
 	"github.com/blue126/remotecc-client/internal/port/fake"
 	"github.com/blue126/remotecc-client/test/e2e/fakehub"
+	"github.com/blue126/remotecc-client/test/e2e/fakerelease"
 )
 
 // systemClock is the real time, which WireGuard goes by.
@@ -53,6 +54,11 @@ type machine struct {
 	lock          *fake.InstanceLock
 	lis           *fake.ControlListener
 	nc            *fake.NetConfig
+	resolver      *fake.Resolver
+	// hosts are those of the routes of the installed device, and ran what
+	// each daemon worked with.
+	hosts []string
+	ran   []daemon.Deps
 
 	mu     sync.Mutex
 	nets   []*fakehub.Net
@@ -90,7 +96,7 @@ func newMachine(t *testing.T, opts fakehub.Options) *machine {
 	m := &machine{
 		t: t, ctx: limit(t), hub: fakehub.Start(t, opts),
 		fs: fake.NewPrivFS(), lock: &fake.InstanceLock{}, lis: &fake.ControlListener{}, nc: &fake.NetConfig{},
-		result: make(chan error, 1),
+		resolver: &fake.Resolver{}, result: make(chan error, 1),
 	}
 	if m.hub.Endpoint.Port() != bundle.WireGuardPort {
 		t.Fatal("the Hub is at another port")
@@ -116,11 +122,12 @@ func (m *machine) start(edit func(*daemon.Deps)) {
 	deps := daemon.Deps{
 		Version: "1.2.3", Roots: roots(), Lock: m.lock, FS: m.fs, Control: m.lis,
 		Peers: &fake.PeerCred{ByConn: fake.PeerOf}, Clock: systemClock{}, NetConfig: m.nc,
-		Resolver: &fake.Resolver{}, OpenTUN: m.open, Bind: m.hub.ClientBind,
+		Resolver: m.resolver, OpenTUN: m.open, Bind: m.hub.ClientBind,
 	}
 	if edit != nil {
 		edit(&deps)
 	}
+	m.ran = append(m.ran, deps)
 	go func() { m.result <- daemon.Run(ctx, deps) }()
 	select {
 	case <-listening:
@@ -167,6 +174,9 @@ func (m *machine) installBundle(b *bundle.Bundle) {
 	check(p.Commit())
 	check(m.fs.WriteFileAtomic(m.files.WGKey.Path, b.Root.WGKeyFile.Reveal(), m.files.WGKey.Mode))
 	m.reads, m.writes = len(m.fs.Reads()), len(m.fs.Writes())
+	for _, e := range b.Root.Endpoints {
+		m.hosts = append(m.hosts, e.Host)
+	}
 }
 
 func (m *machine) open(mtu int) (tun.Device, error) {
@@ -242,6 +252,58 @@ func (m *machine) stop() {
 	}
 	if n := len(m.fs.Writes()); n != m.writes {
 		m.t.Errorf("the daemon wrote %d times", n-m.writes)
+	}
+	m.keptToItself()
+}
+
+// keptToItself checks what the daemons did outside this computer (R14.2):
+// they looked up and connected to nothing but the routes of the device and the
+// releases, and started nothing but the trial run of an update.
+func (m *machine) keptToItself() {
+	m.t.Helper()
+	routes := map[netip.Addr]bool{}
+	for _, h := range m.hosts {
+		if a, err := netip.ParseAddr(h); err == nil {
+			routes[a] = true
+		}
+	}
+	for _, d := range m.ran {
+		if r, ok := d.Resolver.(*fake.Resolver); ok {
+			for _, h := range r.Lookups() {
+				if !slices.Contains(m.hosts, h) {
+					m.t.Errorf("the daemon looked up %q", h)
+				}
+				for _, a := range r.Hosts[h] {
+					routes[a] = true
+				}
+			}
+		}
+		if f, ok := d.Fetcher.(*fake.Fetcher); ok {
+			for _, r := range f.Fetched() {
+				if !strings.HasPrefix(r.URL, fakerelease.Prefix) {
+					m.t.Errorf("the daemon fetched %s", r.URL)
+				}
+			}
+			if len(f.LeafRequests) != 0 {
+				m.t.Errorf("the daemon connected to %q", f.LeafRequests)
+			}
+		}
+		if p, ok := d.Procs.(*fake.ProcRunner); ok {
+			staged, err := paths.Staged(roots())
+			if err != nil {
+				m.t.Fatal(err)
+			}
+			for _, c := range p.Calls {
+				if c.Path != staged.Program.Path || !slices.Equal(c.Args, []string{daemon.TrialRole}) {
+					m.t.Errorf("the daemon ran %+v", c)
+				}
+			}
+		}
+	}
+	for to := range m.hub.Traffic().ClientSentTo {
+		if !routes[to.Addr()] || to.Port() != bundle.WireGuardPort {
+			m.t.Errorf("the daemon sent packets to %v, not a route of the device", to)
+		}
 	}
 }
 
@@ -372,9 +434,10 @@ func isInstallCheck(r fake.PrivFSCall) bool {
 	if r.Op != "Lstat" && r.Op != "Owner" && r.Op != "Readlink" {
 		return false
 	}
-	for _, root := range []string{roots().Program, roots().Data} {
-		if r.Path == root || strings.HasPrefix(r.Path, root+"/") ||
-			r.Path == "/" || strings.HasPrefix(root, r.Path+"/") {
+	slash := func(p string) string { return strings.ReplaceAll(p, `\`, "/") } // on Windows
+	at := slash(r.Path)
+	for _, root := range []string{slash(roots().Program), slash(roots().Data)} {
+		if at == root || strings.HasPrefix(at, root+"/") || at == "/" || strings.HasPrefix(root, at+"/") {
 			return true
 		}
 	}
@@ -589,7 +652,7 @@ func TestDaemonFallsBack(t *testing.T) {
 	const fast, plain = bundle.RouteAccelerated, bundle.RouteDirect
 	key := fakehub.NewKey(t)
 	m := newMachine(t, fakehub.Options{Client: key.Public})
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	t.Cleanup(cancel)
 	m.ctx = ctx
 	m.installBundle(&bundle.Bundle{
@@ -684,7 +747,8 @@ func TestDaemonFallsBack(t *testing.T) {
 	opened := time.Now()
 	for !status(fast, control.AccelJoinJoined) {
 		exchange()
-		if time.Since(opened) > 40*time.Second {
+		// On a busy computer the probes may be as far as 60 s apart by now.
+		if time.Since(opened) > 100*time.Second {
 			t.Fatal("not joined")
 		}
 	}

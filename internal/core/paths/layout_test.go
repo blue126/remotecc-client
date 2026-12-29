@@ -4,6 +4,7 @@ import (
 	"errors"
 	"path"
 	"reflect"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -226,10 +227,10 @@ func TestLegacyPaths(t *testing.T) {
 			t.Errorf("archive target of %q: %v", id, err)
 		}
 	}
-	if got, err := LegacyArchiveTarget("/Users/alice", "demo", at); err != nil || got == "" {
+	if got, err := LegacyArchiveTarget(home(), "demo", at); err != nil || got == "" {
 		t.Errorf("LegacyArchiveTarget: %q, %v", got, err)
 	}
-	if got, err := LegacyArchiveDir("/Users/alice"); err != nil || got == "" {
+	if got, err := LegacyArchiveDir(home()); err != nil || got == "" {
 		t.Errorf("LegacyArchiveDir: %q, %v", got, err)
 	}
 	for name, want := range map[string]bool{
@@ -251,13 +252,21 @@ func TestLegacyPaths(t *testing.T) {
 	if IsLegacyArchiveOf("..-20250101-120000", "..") {
 		t.Error("a device ID that is not a component")
 	}
-	if got, err := LegacyConf("/Users/alice", "demo", "wh-1"); err != nil || got == "" {
+	if got, err := LegacyConf(home(), "demo", "wh-1"); err != nil || got == "" {
 		t.Errorf("LegacyConf: %q, %v", got, err)
 	}
 	// The public functions are those of this system.
-	if got, err := LegacyManifest("/Users/alice", "demo"); err != nil || got == "" {
+	if got, err := LegacyManifest(home(), "demo"); err != nil || got == "" {
 		t.Errorf("LegacyManifest: %q, %v", got, err)
 	}
+}
+
+// home is a home directory on this system, for the public functions.
+func home() string {
+	if runtime.GOOS == "windows" {
+		return `C:\Users\alice`
+	}
+	return "/Users/alice"
 }
 
 func TestIsTemp(t *testing.T) {

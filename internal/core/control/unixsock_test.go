@@ -245,8 +245,11 @@ func (s *unixServer) refused(o order, code codes.Code, path phase) (writeErr err
 		}
 	}
 	got, err := readToEnd(client)
-	if want := failure(nil, code); !bytes.Equal(got, want) || !errors.Is(err, io.EOF) {
-		s.t.Fatalf("read %q, %v\nwant %q, then EOF", got, err, want)
+	// Linux ends the connection with ECONNRESET when the server closed it with
+	// the client's line unread. What the server wrote arrives before that.
+	ended := errors.Is(err, io.EOF) || o == clientFirst && errors.Is(err, syscall.ECONNRESET)
+	if want := failure(nil, code); !bytes.Equal(got, want) || !ended {
+		s.t.Fatalf("read %q, %v\nwant %q, then the end", got, err, want)
 	}
 	s.await(server, phaseEnded, 1)
 	if n := s.rec.count(server, path); n != 1 {

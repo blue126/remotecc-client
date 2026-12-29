@@ -249,7 +249,7 @@ func TestProcRunnerRejectsRelativePath(t *testing.T) {
 
 func TestProcRunnerRejectsEnvNUL(t *testing.T) {
 	var p ProcRunner
-	_, err := p.Run(context.Background(), port.Cmd{Path: "/bin/true", Env: []string{"A=1", "B=x\x00y"}})
+	_, err := p.Run(context.Background(), port.Cmd{Path: cat, Env: []string{"A=1", "B=x\x00y"}})
 	if err != port.ErrEnvNUL {
 		t.Fatalf("err = %v, want ErrEnvNUL", err)
 	}

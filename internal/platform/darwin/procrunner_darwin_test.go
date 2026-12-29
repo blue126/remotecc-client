@@ -390,17 +390,24 @@ func TestProcRunnerCancelDuringGrace(t *testing.T) {
 }
 
 func TestKillGroupTreatsGoneAsDone(t *testing.T) {
-	res, err := NewProcRunner().Run(context.Background(), sh(`echo $$`))
-	if err != nil {
-		t.Fatal(err)
+	var got error
+	for range 3 {
+		res, err := NewProcRunner().Run(context.Background(), sh(`echo $$`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(res.Stdout)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The child is reaped and its group is empty. On a busy Mac a process
+		// of the system can have the number already: then once more.
+		if got = killGroup(pid); got != syscall.EPERM {
+			break
+		}
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(res.Stdout)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The child is reaped and its group is empty.
-	if err := killGroup(pid); err != os.ErrProcessDone {
-		t.Errorf("killGroup = %v, want os.ErrProcessDone", err)
+	if got != os.ErrProcessDone {
+		t.Errorf("killGroup = %v, want os.ErrProcessDone", got)
 	}
 }
 

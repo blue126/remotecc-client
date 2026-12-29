@@ -49,7 +49,7 @@ func upStatus() control.StatusData {
 	return control.StatusData{
 		Version: "1.2.3", DeviceID: ptr("alice"), AutoCheck: true, Tunnel: control.TunnelStateUp,
 		Route: ptr("加速"), LastHandshake: ptr(fxNow.Add(-35 * time.Second).Format(time.RFC3339)),
-		EmployeeStateDir: "/Users/alice/EmployeeWorkspace/remotecc/alice", VMHostname: ptr("oci-hub-alice"),
+		EmployeeStateDir: stateDirOf("alice"), VMHostname: ptr("oci-hub-alice"),
 		TLSCertificateSHA256: ptr(digest(fxLeaf)), DesktopURL: ptr("https://192.0.2.10:8443/"),
 		Routes: &[]string{"加速", "普通"},
 	}

@@ -630,9 +630,10 @@ func isInstallCheck(r fake.PrivFSCall, roots paths.Roots) bool {
 	if r.Op != "Lstat" && r.Op != "Owner" && r.Op != "Readlink" {
 		return false
 	}
-	for _, root := range []string{roots.Program, roots.Data} {
-		if r.Path == root || strings.HasPrefix(r.Path, root+"/") ||
-			r.Path == "/" || strings.HasPrefix(root, r.Path+"/") {
+	slash := func(p string) string { return strings.ReplaceAll(p, `\`, "/") } // on Windows
+	at := slash(r.Path)
+	for _, root := range []string{slash(roots.Program), slash(roots.Data)} {
+		if at == root || strings.HasPrefix(at, root+"/") || at == "/" || strings.HasPrefix(root, at+"/") {
 			return true
 		}
 	}

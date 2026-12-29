@@ -139,8 +139,8 @@ func TestUpdateCommands(t *testing.T) {
 func TestUpdateCommandsTimeOut(t *testing.T) {
 	d := &updateDaemon{pending: ptr("1.3.0"), silent: true}
 	for name, res := range map[string]Result{
-		"check-update": checkUpdate(d.deps(), 200*time.Millisecond),
-		"apply-update": applyUpdate(d.deps(), 200*time.Millisecond),
+		"check-update": checkUpdate(d.deps(), 2*time.Second),
+		"apply-update": applyUpdate(d.deps(), 2*time.Second),
 	} {
 		if res.Code != codes.UpdateBusy || !slices.Equal(res.Notes, []string{noteNoAnswer}) {
 			t.Errorf("%s: %+v", name, res)

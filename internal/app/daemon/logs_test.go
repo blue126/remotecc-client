@@ -160,6 +160,7 @@ func TestLogsTail(t *testing.T) {
 
 // TestLogsRotatedMeanwhile rotates the log between pages.
 func TestLogsRotatedMeanwhile(t *testing.T) {
+	needsRotation(t)
 	for name, rotations := range map[string]int{"once": 1, "twice": 2} {
 		t.Run(name, func(t *testing.T) {
 			text := numbered(0, 300)
@@ -218,10 +219,13 @@ func TestLogsChangedByHand(t *testing.T) {
 		"emptied": {func(l *rotatingLog) error { return os.Truncate(l.path(0), 0) }, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if name != "emptied" {
+				needsRotation(t)
+			}
 			l := newTestLog(t, paths.LogMaxSize, "one\ntwo\n")
 			withLog(t, l, func(cl *client) {
 				if err := tc.change(l); err != nil {
-					t.Skip(err) // not while it is open, on Windows
+					t.Fatal(err)
 				}
 				for _, want := range []string{tc.left, tc.left + "new\n"} {
 					lines, last := cl.pages(nil)

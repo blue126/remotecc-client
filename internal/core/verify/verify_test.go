@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -22,12 +24,14 @@ import (
 )
 
 const (
-	device   = "demo"
-	stateDir = "/Users/e/EmployeeWorkspace/remotecc/" + device
-	vm       = "oci-hub-vm1"
-	gateway  = "192.0.2.10"
-	desktop  = "https://" + gateway + ":8443/"
+	device  = "demo"
+	vm      = "oci-hub-vm1"
+	gateway = "192.0.2.10"
+	desktop = "https://" + gateway + ":8443/"
 )
+
+// stateDir is an absolute path on this system.
+var stateDir = filepath.Join(map[bool]string{true: `C:\`, false: "/"}[runtime.GOOS == "windows"], "Users", "e", "EmployeeWorkspace", "remotecc", device)
 
 var (
 	now  = time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
@@ -119,6 +123,14 @@ type counts struct{ dials, tls, ssh int }
 
 func (e *env) counts() counts {
 	return counts{e.dialer.Dials(), e.fetcher.Calls(), len(e.procs.Calls)}
+}
+
+// needsSSH skips a test that runs ssh where SSHPath is not a path.
+func needsSSH(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("no ssh on Windows")
+	}
 }
 
 func TestMatrix(t *testing.T) {
@@ -218,6 +230,9 @@ func TestMatrix(t *testing.T) {
 			want: codes.WorkspaceIDMismatch, states: "ok ok ok ok ok failed", counts: counts{1, 1, 1}},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if tc.counts.ssh > 0 {
+				needsSSH(t)
+			}
 			s := goodStatus()
 			if tc.status != nil {
 				tc.status(&s)
@@ -290,6 +305,7 @@ func TestCheckDesktopPin(t *testing.T) {
 }
 
 func TestSSHCommand(t *testing.T) {
+	needsSSH(t)
 	e := newEnv(t, goodStatus())
 	if r := e.run(); r.Code != codes.ConnectionVerified {
 		t.Fatal(r.Code)
@@ -298,7 +314,7 @@ func TestSSHCommand(t *testing.T) {
 		t.Fatalf("%d runs", len(e.procs.Calls))
 	}
 	cmd := e.procs.Calls[0]
-	want := []string{"-F", stateDir + "/ssh_config", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+	want := []string{"-F", filepath.Join(stateDir, "ssh_config"), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
 		"-o", "ConnectTimeout=10", "--", vm, "hostname"}
 	if cmd.Path != "/usr/bin/ssh" || !slices.Equal(cmd.Args, want) || cmd.InheritEnv || cmd.Cred != nil || cmd.Stdin != nil {
 		t.Errorf("%+v", cmd)
@@ -314,6 +330,7 @@ func TestSSHCommand(t *testing.T) {
 // TestStartDesktop runs the program of the workspace over the same ssh as
 // verify, and tells apart who failed.
 func TestStartDesktop(t *testing.T) {
+	needsSSH(t)
 	for name, tc := range map[string]struct {
 		res  port.Result
 		err  error
@@ -368,6 +385,9 @@ func TestRealServerRefusal(t *testing.T) {
 		{stranger, codes.NotAuthorized},
 		{employee, codes.ConnectionVerified},
 	} {
+		if tc.want == codes.ConnectionVerified {
+			needsSSH(t)
+		}
 		lis := &fake.ControlListener{}
 		srv, err := control.NewServer(control.Config{
 			Employee: employee, Peers: &fake.PeerCred{ByConn: fake.PeerOf}, Clock: fake.NewClock(now),

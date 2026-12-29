@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -361,6 +362,9 @@ func (b *bench) crash(n int, f func()) bool {
 
 // R5.11: a crash after any write of a switch.
 func TestCrashDuringSwitch(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no current on Windows")
+	}
 	over := false
 	for n := 0; !over; n++ {
 		if n > 20 {
@@ -397,6 +401,9 @@ func TestCrashDuringSwitch(t *testing.T) {
 
 // R5.11: a crash after any write of a return.
 func TestCrashDuringReturn(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no current on Windows")
+	}
 	over := false
 	for n := 0; !over; n++ {
 		if n > 20 {
@@ -683,6 +690,9 @@ func TestJudgement(t *testing.T) {
 	}
 }
 
+// top is the root of an absolute path on this system.
+var top = map[bool]string{true: `C:\`, false: "/"}[runtime.GOOS == "windows"]
+
 func TestTrimVersions(t *testing.T) {
 	must := func(err error) {
 		t.Helper()
@@ -690,7 +700,7 @@ func TestTrimVersions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	const versions = "/p/versions"
+	versions := top + "p/versions"
 	f := fake.NewPrivFS()
 	for _, v := range []string{"0.8.0", "0.9.0", "1.0.0"} {
 		must(f.MkdirAll(versions+"/"+v, 0o755))
@@ -708,10 +718,10 @@ func TestTrimVersions(t *testing.T) {
 	if !slices.Equal(left, []string{"0.7.0", "0.9.0", "1.0.0"}) {
 		t.Errorf("versions %q", left)
 	}
-	if len(failed) != 1 || failed[0].Error() != "cannot remove the old version /p/versions/0.7.0: holds the directory nested" {
+	if len(failed) != 1 || failed[0].Error() != "cannot remove the old version "+paths.EntryOf(versions, "0.7.0")+": holds the directory nested" {
 		t.Errorf("%q", failed)
 	}
-	if failed := TrimVersions(f, "/p/missing", "1.0.0", ""); len(failed) != 1 || !strings.HasPrefix(failed[0].Error(), "cannot list /p/missing to remove old versions: ") {
+	if failed := TrimVersions(f, top+"p/missing", "1.0.0", ""); len(failed) != 1 || !strings.HasPrefix(failed[0].Error(), "cannot list "+top+"p/missing to remove old versions: ") {
 		t.Errorf("missing versions/: %q", failed)
 	}
 }
@@ -719,7 +729,7 @@ func TestTrimVersions(t *testing.T) {
 // R5.12.
 func TestRemoveTemps(t *testing.T) {
 	const suffix = ".tmp-0123456789abcdef"
-	for _, roots := range []paths.Roots{{Program: "/p", Data: "/d"}, {Program: "/p", Data: "/p"}} {
+	for _, roots := range []paths.Roots{{Program: top + "p", Data: top + "d"}, {Program: top + "p", Data: top + "p"}} {
 		f := fake.NewPrivFS()
 		must := func(err error) {
 			t.Helper()
@@ -733,21 +743,21 @@ func TestRemoveTemps(t *testing.T) {
 			keep = append(keep, dir+"/state.json", dir+"/.hidden", dir+"/.x.tmp-1", dir+"/logs/.daemon.log"+suffix)
 			temps = append(temps, dir+"/.state.json"+suffix, dir+"/.wg.key"+suffix)
 		}
-		keep = append(keep, "/p/versions/1.2.3/remotecc", "/p/staged/.remotecc"+suffix, "/p/other/.remotecc"+suffix)
-		temps = append(temps, "/p/versions/1.2.3/.remotecc"+suffix, "/p/versions/1.3.0/.remotecc"+suffix)
+		keep = append(keep, top+"p/versions/1.2.3/remotecc", top+"p/staged/.remotecc"+suffix, top+"p/other/.remotecc"+suffix)
+		temps = append(temps, top+"p/versions/1.2.3/.remotecc"+suffix, top+"p/versions/1.3.0/.remotecc"+suffix)
 		for _, p := range slices.Concat(keep, temps) {
 			must(f.MkdirAll(path.Dir(p), 0o755))
 			must(f.WriteFileAtomic(p, []byte("x"), 0o600))
 		}
-		must(f.MkdirAll("/p/.dir"+suffix, 0o755))
-		must(f.Symlink("versions/1.2.3", "/p/.current"+suffix))
+		must(f.MkdirAll(top+"p/.dir"+suffix, 0o755))
+		must(f.Symlink("versions/1.2.3", top+"p/.current"+suffix))
 		must(RemoveTemps(f, roots))
-		for _, p := range append(temps, "/p/.current"+suffix) {
+		for _, p := range append(temps, top+"p/.current"+suffix) {
 			if _, err := f.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("%s: %v", p, err)
 			}
 		}
-		for _, p := range append(keep, "/p/.dir"+suffix) {
+		for _, p := range append(keep, top+"p/.dir"+suffix) {
 			if _, err := f.Lstat(p); err != nil {
 				t.Errorf("%s: %v", p, err)
 			}

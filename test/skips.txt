@@ -1,0 +1,26 @@
+# The tests that may be skipped on GitHub, where the skip of any other test makes
+# the job fail (.github/workflows/test.yml, internal/tools/checktests).
+#
+#   <os> | <package> | <message given to Skip> | <reason>
+#
+# Only a test that needs an adapter that its system does not have yet may be
+# here, with the epic that brings it: 5 is Linux, 6 is Windows. Then the line
+# goes. A test that fails for any other reason is to be repaired. "any" is for
+# tests that are no tests: another one runs them in a process of its own.
+
+any | internal/app/install | runs in the build of TestInjectedBundleKeysLeaveReleaseKeys | helper: does its work in that build
+
+windows | cmd/remotecc | no current link | epic 6: the pointer to the running version
+windows | internal/app/cli | Windows has no current link | epic 6: the pointer to the running version
+windows | internal/app/cli | no ssh on Windows | epic 6: the paths of ssh and mosh
+windows | internal/app/daemon | no current on Windows | epic 6: the pointer to the running version
+windows | internal/app/daemon | no fixed roots on windows | epic 6: the install directory
+windows | internal/app/daemon | no log rotation on Windows | epic 6: opening the log so that it can be renamed
+windows | internal/app/daemon | the check reads modes, which Windows does not use | epic 6: the check of the install directory
+windows | internal/app/install | no install on Windows | epic 6: install
+windows | internal/app/tui | no ssh on Windows | epic 6: the path of ssh
+windows | internal/app/tui | the screen does not run on Windows yet | epic 6: the status screen
+windows | internal/core/update | no current on Windows | epic 6: the pointer to the running version
+windows | internal/core/verify | no ssh on Windows | epic 6: the path of ssh
+windows | test/e2e | no current on Windows | epic 6: the pointer to the running version
+windows | test/e2e | no install on Windows | epic 6: install

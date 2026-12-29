@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -193,7 +192,7 @@ func TestScreenUpdateWithoutAnswer(t *testing.T) {
 		s := newScreenWith(t, func(s *screen) {
 			s.daemon.statuses = []control.StatusData{pendingStatus("1.3.0")}
 			if late {
-				s.actionTimeout = 50 * time.Millisecond
+				s.actionTimeout = unanswered
 				s.daemon.held[control.CmdApplyUpdate] = held
 			} else {
 				s.daemon.silent[control.CmdApplyUpdate] = true

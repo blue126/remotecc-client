@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
@@ -422,6 +423,20 @@ func TestScreenDaemonUnreachable(t *testing.T) {
 	}
 }
 
+// stateDirOf is the employee state directory of a device, absolute on this
+// system.
+func stateDirOf(device string) string {
+	root := "/"
+	if runtime.GOOS == "windows" {
+		root = `C:\`
+	}
+	return filepath.Join(root, "Users", "alice", "EmployeeWorkspace", "remotecc", device)
+}
+
+// unanswered bounds a command that gets no answer. It is long enough to
+// connect and send it on a busy computer.
+const unanswered = time.Second
+
 // R7: a daemon that takes the connection and does not answer in time is no
 // sign that none runs: no DAEMON_NOT_RUNNING, no recovery step.
 func TestScreenStatusTimeout(t *testing.T) {
@@ -558,7 +573,7 @@ func TestScreenActionWithoutAnswer(t *testing.T) {
 			held := make(chan struct{})
 			defer close(held)
 			s := newScreenWith(t, func(s *screen) {
-				s.actionTimeout = 50 * time.Millisecond
+				s.actionTimeout = unanswered
 				tc.edit(s, held)
 			})
 			nextOf[statusMsg](s)
@@ -1169,7 +1184,7 @@ func TestScreenRouteWithoutDaemon(t *testing.T) {
 	wantRecovery(t, got)
 
 	s = newScreenWith(t, func(s *screen) {
-		s.actionTimeout = 50 * time.Millisecond
+		s.actionTimeout = unanswered
 		s.daemon.silent[control.CmdRoute] = true
 	})
 	nextOf[statusMsg](s)
@@ -1185,7 +1200,7 @@ func TestScreenRouteWithoutDaemon(t *testing.T) {
 	held := make(chan struct{})
 	defer close(held)
 	s = newScreenWith(t, func(s *screen) {
-		s.actionTimeout = 50 * time.Millisecond
+		s.actionTimeout = unanswered
 		var n atomic.Int32
 		s.dialer.Handler = func(conn net.Conn) {
 			if n.Add(1) != 2 {
@@ -1897,6 +1912,14 @@ func (s *screen) wantOpened(want ...string) {
 	}
 }
 
+// needsSSH skips a test in which ssh starts the desktop.
+func needsSSH(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("no ssh on Windows")
+	}
+}
+
 // wantStarted checks how often ssh ran, each time to start the desktop of the
 // workspace of upStatus.
 func (s *screen) wantStarted(n int) {
@@ -1905,7 +1928,7 @@ func (s *screen) wantStarted(n int) {
 		s.t.Errorf("%d starts, want %d", got, n)
 	}
 	for _, c := range s.procs.Calls {
-		if c.Path != verify.SSHPath || c.Args[1] != "/Users/alice/EmployeeWorkspace/remotecc/alice/ssh_config" ||
+		if c.Path != verify.SSHPath || c.Args[1] != filepath.Join(stateDirOf("alice"), "ssh_config") ||
 			!slices.Equal(c.Args[len(c.Args)-3:len(c.Args)-1], []string{"--", "oci-hub-alice"}) || !strings.HasSuffix(c.Args[len(c.Args)-1], "workspace-desktop start") {
 			s.t.Errorf("ran %q %q", c.Path, c.Args)
 		}
@@ -1916,6 +1939,7 @@ func (s *screen) wantStarted(n int) {
 // and then opens the address of the status; the screen says that the warning
 // is expected. The daemon is asked nothing.
 func TestScreenDesktop(t *testing.T) {
+	needsSSH(t)
 	for name, press := range map[string]func(*screen){
 		"o":     func(s *screen) { s.press(key('o')) },
 		"ime":   func(s *screen) { s.press(imeKey("哦", 'o')) },
@@ -2004,6 +2028,7 @@ func TestScreenDesktopUnreachable(t *testing.T) {
 // the screen says where to look. An ssh that fails itself has the copy of its
 // result code. Nothing shows that the workspace printed.
 func TestScreenDesktopNotStarted(t *testing.T) {
+	needsSSH(t)
 	exits := func(code int, stderr string) func(*screen) {
 		return func(s *screen) {
 			s.procs.Handler = func(context.Context, port.Cmd) (port.Result, error) {
@@ -2053,6 +2078,7 @@ func TestScreenDesktopNotStarted(t *testing.T) {
 
 // R10: the start has the time that a desktop needs, not that of the check.
 func TestScreenDesktopStartTime(t *testing.T) {
+	needsSSH(t)
 	var left time.Duration
 	s := newScreenWith(t, func(s *screen) {
 		s.procs.Handler = func(ctx context.Context, _ port.Cmd) (port.Result, error) {
@@ -2073,6 +2099,7 @@ func TestScreenDesktopStartTime(t *testing.T) {
 
 // R10: a browser that does not open: the screen says so, with the address.
 func TestScreenDesktopBrowserFails(t *testing.T) {
+	needsSSH(t)
 	s := newScreenWith(t, func(s *screen) { s.browser.Err = fmt.Errorf("no browser") })
 	nextOf[statusMsg](s)
 	s.press(key('o'))
@@ -2120,9 +2147,10 @@ func TestScreenDesktopNotOffered(t *testing.T) {
 // starts no second one. The refresh goes on, and the desktop that starts and
 // opens is the one that was checked, not that of the later status.
 func TestScreenDesktopOnce(t *testing.T) {
+	needsSSH(t)
 	later := upStatus()
 	later.DesktopURL, later.TLSCertificateSHA256 = ptr("https://192.0.2.99:8443/"), ptr(digest([]byte("another")))
-	later.VMHostname, later.EmployeeStateDir = ptr("oci-hub-bob"), "/Users/alice/EmployeeWorkspace/remotecc/bob"
+	later.VMHostname, later.EmployeeStateDir = ptr("oci-hub-bob"), stateDirOf("bob")
 	f, starting := newHeldFetcher(), make(chan struct{})
 	s := newScreenWith(t, func(s *screen) {
 		s.fetcher, s.daemon.statuses = f, []control.StatusData{upStatus(), later}
@@ -2193,6 +2221,7 @@ func TestScreenDesktopQuit(t *testing.T) {
 
 // R10: q quits while the desktop starts, and nothing opens after that.
 func TestScreenDesktopQuitStarting(t *testing.T) {
+	needsSSH(t)
 	started, held := make(chan struct{}), make(chan struct{})
 	s := newScreenWith(t, func(s *screen) {
 		s.procs.Handler = func(context.Context, port.Cmd) (port.Result, error) {

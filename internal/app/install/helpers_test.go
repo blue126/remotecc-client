@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -182,6 +183,9 @@ type testEnv struct {
 
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("no install on Windows")
+	}
 	setBuild(t, buildinfo.DevVersion, strings.Join(keyLines(t, "bundle-keyset.pub"), ","))
 	e := &testEnv{
 		t:      t,

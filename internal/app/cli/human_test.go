@@ -164,6 +164,7 @@ func TestTerminalStatusAndVerify(t *testing.T) {
 	}
 	wantLines(t, stdout, "Tunnel: up", "Route: 主线路", "Auto check: on", "Workspace: "+fxVM, "Version: client 1.2.3-fixture, daemon 1.2.3")
 
+	needsSSH(t)
 	stdout, _, exit = runCLI(Commands(), deps, "verify")
 	if exit != 0 {
 		t.Errorf("verify: exit %d\n%s", exit, stdout)

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +15,15 @@ import (
 
 	"github.com/blue126/remotecc-client/internal/core/paths"
 )
+
+// needsRotation skips a test that renames or removes a log that is open. That
+// takes an adapter on Windows, as openLog has to share the file for it.
+func needsRotation(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("no log rotation on Windows")
+	}
+}
 
 // newTestLog returns a log of at most limit bytes a file in a directory of its
 // own. before is what is in the log, .1 and .2 when it is opened; "" is none.
@@ -85,6 +95,7 @@ func (l *rotatingLog) read(t *testing.T, file uint32) string {
 }
 
 func TestRotatingLog(t *testing.T) {
+	needsRotation(t)
 	l := newTestLog(t, 10)
 	l.put(t, "aaaa\n")
 	l.put(t, "bbbb\n") // exactly the limit
@@ -109,6 +120,7 @@ func TestRotatingLog(t *testing.T) {
 
 // TestRotatingLogLimit writes the real limit.
 func TestRotatingLogLimit(t *testing.T) {
+	needsRotation(t)
 	l := newTestLog(t, paths.LogMaxSize)
 	if l.limit != 10_000_000 {
 		t.Errorf("limit %d", l.limit)
@@ -133,6 +145,7 @@ func TestRotatingLogLimit(t *testing.T) {
 
 // TestRotatingLogOpens has logs of an earlier run.
 func TestRotatingLogOpens(t *testing.T) {
+	needsRotation(t)
 	l := newTestLog(t, 10, "longer than the limit\n", "one\n", "two\n")
 	l.wantFiles(t, "longer than the limit\n", "one\n", "two\n") // opening changes nothing
 	l.put(t, "new\n")
@@ -150,6 +163,7 @@ func TestRotatingLogOpens(t *testing.T) {
 // TestRotatingLogFails fails the steps of a rotation: the write goes to the
 // same file as before, and the next one tries again.
 func TestRotatingLogFails(t *testing.T) {
+	needsRotation(t)
 	const old, one, two = "12345678\n", "one\n", "two\n"
 	type step struct{ from, to int }
 	for name, tc := range map[string]struct {
@@ -196,10 +210,11 @@ func TestRotatingLogFails(t *testing.T) {
 
 // TestRotatingLogRemoved has files that someone removed.
 func TestRotatingLogRemoved(t *testing.T) {
+	needsRotation(t)
 	l := newTestLog(t, 10, "12345678\n", "one\n", "two\n")
 	for i := range 1 + paths.LogBackups {
 		if err := os.Remove(l.path(i)); err != nil {
-			t.Skip(err) // not while it is open, on Windows
+			t.Fatal(err)
 		}
 	}
 	l.put(t, "new\n")
@@ -221,6 +236,7 @@ func TestRotatingLogOpenFails(t *testing.T) {
 // TestRotatingLogConcurrent reads while others write and rotate: a file has
 // the lines of its number and only whole ones.
 func TestRotatingLogConcurrent(t *testing.T) {
+	needsRotation(t)
 	l := newTestLog(t, 200)
 	const writers, count = 4, 200
 	var wg sync.WaitGroup

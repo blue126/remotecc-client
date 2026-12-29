@@ -4,7 +4,7 @@
 
 ## 决定
 
-- **形态**：`remotecc` = 特权守护进程 + TUI，一个二进制。守护进程内嵌 wireguard-go，自己管理系统网卡和 /32 路由，不依赖 wireguard-tools、wg-quick 或 bash 4。访问方式（10.234.0.2、desktop_url、VM nginx、ssh 配置）全部不变。
+- **形态**：`remotecc` = 特权守护进程 + TUI，一个二进制。守护进程内嵌 wireguard-go，自己管理系统网卡和 /32 路由，不依赖 wireguard-tools、wg-quick 或 bash 4。访问方式（192.0.2.10、desktop_url、VM nginx、ssh 配置）全部不变。
 - **仓库**：
   - 公开仓库 `remotecc-client` 放 Go 代码、OSI 许可证、发布流水线和 Releases。
   - 另建 `homebrew-tap`。

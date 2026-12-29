@@ -218,6 +218,7 @@ func TestSyntheticViolationsAreReported(t *testing.T) {
 		"internal/core/tunnel/ok_test.go":               "package tunnel\n\nimport (\n\t\"golang.zx2c4.com/wireguard/tun/netstack\"\n\t\"gvisor.dev/gvisor/pkg/tcpip\"\n)\n",
 		"test/e2e/fakehub/ok.go":                        "package fakehub\n\nimport (\n\t\"golang.zx2c4.com/wireguard/tun/netstack\"\n\t\"gvisor.dev/gvisor/pkg/tcpip\"\n)\n",
 		"internal/tools/gencodes/ok.go":                 "package main\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/core/codes\"\n)\n",
+		"internal/tools/publicscan/ok.go":               "package main\n\nimport (\n\t\"os/exec\"\n\t\"" + mod + "/internal/publicscan\"\n)\n",
 		"internal/tools/genschema/ok.go":                "package main\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/core/bundle\"\n\t\"" + mod + "/internal/core/control\"\n\t\"" + mod + "/internal/core/state\"\n\t\"" + mod + "/internal/core/update\"\n)\n",
 		"internal/tools/releasemanifest/ok.go":          "package main\n\nimport (\n\t\"os\"\n\t\"" + mod + "/internal/core/trust\"\n\t\"" + mod + "/internal/core/update\"\n)\n",
 		"internal/app/daemon/state.go":                  "package daemon\n\nimport \"" + mod + "/internal/core/state\"\n",
@@ -299,7 +300,7 @@ func listDeps(t *testing.T, root, target string, roots ...string) []string {
 func forbiddenDeps(module string, deps []string) []string {
 	var out []string
 	for _, d := range deps {
-		if under(d, module+"/internal/tools") || under(d, module+"/internal/port/fake") || under(d, module+"/test") || isNetstack(d) {
+		if under(d, module+"/internal/tools") || under(d, module+"/internal/publicscan") || under(d, module+"/internal/port/fake") || under(d, module+"/test") || isNetstack(d) {
 			out = append(out, d)
 		}
 	}
@@ -315,9 +316,7 @@ func TestBinaryDependsOnNoTool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, target := range []string{
-		"darwin/amd64", "darwin/arm64", "linux/amd64", "linux/arm64", "windows/amd64", "windows/arm64",
-	} {
+	for _, target := range releaseTargets {
 		deps := listDeps(t, root, target, releaseRoots...)
 		for _, own := range []string{
 			mod + "/cmd/remotecc", mod + "/internal/app/cli", mod + "/internal/app/daemon",
@@ -345,7 +344,7 @@ func TestForbiddenDeps(t *testing.T) {
 		"golang.zx2c4.com/wireguard/tun", "golang.zx2c4.com/wireguard/tun/netstacks", "gvisor.device/x", "example.com/gvisor.dev",
 	}
 	forbidden := []string{
-		mod + "/internal/tools/genvectors", mod + "/internal/port/fake", mod + "/test/e2e/fakehub",
+		mod + "/internal/tools/genvectors", mod + "/internal/publicscan", mod + "/internal/port/fake", mod + "/test/e2e/fakehub",
 		"golang.zx2c4.com/wireguard/tun/netstack", "golang.zx2c4.com/wireguard/tun/netstack/sub",
 		"gvisor.dev/gvisor/pkg/tcpip", "gvisor.dev/gvisor/pkg/tcpip/stack",
 	}

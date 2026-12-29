@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -33,6 +35,15 @@ var (
 
 func ptr(s string) *string { return &s }
 
+// absolute returns the path of elem below the root of this system.
+func absolute(elem ...string) string {
+	root := "/"
+	if runtime.GOOS == "windows" {
+		root = `C:\`
+	}
+	return filepath.Join(append([]string{root}, elem...)...)
+}
+
 // fixtureStatus is the status of a daemon whose tunnel had a handshake 30 s
 // ago.
 func fixtureStatus() control.StatusData {
@@ -40,7 +51,7 @@ func fixtureStatus() control.StatusData {
 	return control.StatusData{
 		Version: "1.2.3", DeviceID: ptr(fxDevice), AutoCheck: true, Tunnel: control.TunnelStateUp,
 		Route: ptr("主线路"), LastHandshake: ptr(fxNow.Add(-30 * time.Second).Format(time.RFC3339)),
-		EmployeeStateDir: "/Users/e/EmployeeWorkspace/remotecc/" + fxDevice, VMHostname: ptr(fxVM),
+		EmployeeStateDir: absolute("Users", "e", "EmployeeWorkspace", "remotecc", fxDevice), VMHostname: ptr(fxVM),
 		TLSCertificateSHA256: ptr(hex.EncodeToString(sum[:])), DesktopURL: ptr("https://" + fxGateway + ":8443/"),
 	}
 }
@@ -378,7 +389,17 @@ func refuses(code string) func(net.Conn) {
 	}
 }
 
+// needsSSH skips a test that runs ssh or mosh, which the program knows only by
+// their paths on macOS and Linux.
+func needsSSH(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("no ssh on Windows")
+	}
+}
+
 func TestVerifyOutput(t *testing.T) {
+	needsSSH(t)
 	schema := loadSchema(t)
 	c := newConnectDeps(fixtureStatus())
 	stdout, stderr, exit := runCLI(Commands(), c.deps(), "verify")
@@ -436,6 +457,9 @@ func TestVerifyFailures(t *testing.T) {
 		}, codes.WorkspaceIDMismatch, "workspace"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if tc.failed == "ssh" || tc.failed == "workspace" {
+				needsSSH(t)
+			}
 			s := fixtureStatus()
 			c := newConnectDeps(s)
 			tc.edit(&s, &c)

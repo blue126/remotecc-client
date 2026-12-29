@@ -122,7 +122,7 @@ func TestEmployeeArchivePaths(t *testing.T) {
 		t.Errorf("relative target: %v", err)
 	}
 	for _, id := range []string{"", ".", "..", "a/b"} {
-		if _, err := EmployeeArchiveTarget("/Users/alice", id, at); !errors.Is(err, ErrName) {
+		if _, err := EmployeeArchiveTarget(home(), id, at); !errors.Is(err, ErrName) {
 			t.Errorf("%q: %v", id, err)
 		}
 	}

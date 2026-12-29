@@ -136,6 +136,7 @@ func (tr *treasure) scan(t *testing.T, what, text string) {
 type faults struct {
 	mu   sync.Mutex
 	errs map[string]error
+	hits map[string]int
 }
 
 func (f *faults) set(name string, err error) {
@@ -150,7 +151,20 @@ func (f *faults) set(name string, err error) {
 func (f *faults) get(name string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.errs[name] != nil {
+		if f.hits == nil {
+			f.hits = map[string]int{}
+		}
+		f.hits[name]++
+	}
 	return f.errs[name]
+}
+
+// happened reports whether something has failed with the error of name.
+func (f *faults) happened(name string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.hits[name] > 0
 }
 
 type faultyFS struct {
@@ -352,6 +366,11 @@ func TestNothingSecretShows(t *testing.T) {
 			<-m.result
 		}
 	})
+	t.Cleanup(func() {
+		if t.Failed() { // every key in it is made for this test
+			t.Logf("the log:\n%s", asJSON.String())
+		}
+	})
 	logged := func(line string) {
 		t.Helper()
 		eventually(t, m.ctx, line, func() bool { return strings.Contains(asJSON.String(), line) })
@@ -419,6 +438,9 @@ func TestNothingSecretShows(t *testing.T) {
 	f.set("send", tr.marker)
 	waiting := make(chan string, 1)
 	go func() { waiting <- m.ask("up", "{}") }()
+	// Not the line in the log: one of the failures above may have written it,
+	// and then it is not written again for a minute.
+	eventually(t, m.ctx, "a failure to send", func() bool { return f.happened("send") })
 	logged(`"msg":"wireguard_initiation_failed"`)
 	ask("down", "{}", "OK")
 	tr.scan(t, "answer to up", <-waiting)
@@ -516,12 +538,19 @@ func (m *machine) logs() string {
 
 // ask sends a command and returns the answer as it is.
 func (m *machine) ask(cmd, args string) string {
-	c, _, err := m.lis.Dial(m.ctx, port.Identity{Kind: port.IdentityUID, Value: employeeUID})
+	c, server, err := m.lis.Dial(m.ctx, port.Identity{Kind: port.IdentityUID, Value: employeeUID})
 	if err != nil {
 		m.t.Error(err)
 		return ""
 	}
-	defer c.Close()
+	// The daemon refuses a connection while too many are open, so this one has
+	// to be gone before the next.
+	defer func() {
+		_ = c.Close()
+		for !server.Closed() && m.ctx.Err() == nil {
+			time.Sleep(time.Millisecond)
+		}
+	}()
 	_ = c.SetDeadline(time.Now().Add(30 * time.Second))
 	var b strings.Builder
 	for _, line := range []string{`{"v":"1.0"}`, fmt.Sprintf(`{"id":"1","cmd":%q,"args":%s}`, cmd, args)} {
@@ -532,7 +561,7 @@ func (m *machine) ask(cmd, args string) string {
 		var one [1]byte
 		for one[0] = 0; one[0] != '\n'; {
 			if _, err := c.Read(one[:]); err != nil {
-				m.t.Errorf("no answer to %s", cmd)
+				m.t.Errorf("no answer to %s: %v", cmd, err)
 				return b.String()
 			}
 			b.WriteByte(one[0])

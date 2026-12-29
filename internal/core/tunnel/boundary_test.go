@@ -330,6 +330,9 @@ func TestHubStartsHandshake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The clock of Windows goes in steps: without the pause, both handshakes
+	// could be at the same time.
+	time.Sleep(time.Until(first.LastHandshake.Add(2 * device.HandshakeInitationRate)))
 	sent := b.hub.Traffic().HubSentInitiations
 	b.hub.SendFrom(b.hub.Relay)
 	if err := b.hub.StartHandshake(); err != nil {

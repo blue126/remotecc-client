@@ -50,6 +50,10 @@ var appImporters = map[string][]string{
 	"internal/app/install": {"internal/app/cli", "internal/tools/checkbundle"},
 }
 
+// scanTool runs git to read what a push would publish. It is a tool for the
+// computer of a developer and has no part in the program.
+const scanTool = "internal/tools/publicscan"
+
 // The user-space network stack, which must not ship in the binary.
 const (
 	netstackPkg  = "golang.zx2c4.com/wireguard/tun/netstack"
@@ -332,7 +336,7 @@ func checkImport(module, file, imp string) string {
 		return "only tests and test/e2e may import the user-space network stack (it must not ship in the binary)"
 	case internal && under(target, "internal/app") && !under(pkgDir, "cmd") && !allowedAppImport(pkgDir, target):
 		return "only cmd and the importers AD-1 names may import " + target
-	case isExec(imp) && !isProcRunnerFile(file):
+	case isExec(imp) && !isProcRunnerFile(file) && !under(pkgDir, scanTool):
 		return "only internal/platform/<os>/procrunner_<os>.go may import " + imp + " (processes go through ProcRunner)"
 	case under(imp, "github.com/kardianos/service") && file != "internal/platform/darwin/service_darwin.go":
 		// The AD-3 exception: kardianos runs launchctl itself, and only this

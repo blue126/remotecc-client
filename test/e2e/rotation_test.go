@@ -1,16 +1,8 @@
 package e2e
 
 import (
-	"archive/zip"
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
-	"io"
-	"os"
-	"path/filepath"
-	"runtime"
 	"testing"
 	"time"
 
@@ -23,13 +15,11 @@ import (
 	"github.com/blue126/remotecc-client/test/e2e/fakerelease"
 )
 
-// TestBundleKeyRotation replaces the device bundle key by two updates: 1.3.0
+// bundleKeyRotation replaces the device bundle key by two updates: 1.3.0
 // trusts the old and the new key, and 1.4.0 the new one alone. The release key
 // stays the same all along: it signs both updates, and no device bundle.
-func TestBundleKeyRotation(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("no current on Windows")
-	}
+func bundleKeyRotation(t *testing.T) {
+	noCurrentYet(t)
 	before, after := fakerelease.NewSigner(11, 11), fakerelease.NewSigner(12, 12)
 	// What the program of each version has built in.
 	trusted := map[string]trust.BundleKeys{
@@ -111,44 +101,10 @@ func bundleKeys(t *testing.T, signers ...fakerelease.Signer) trust.BundleKeys {
 // again by s, with keys.
 func openedWith(t *testing.T, s fakerelease.Signer, keys trust.BundleKeys) codes.Code {
 	t.Helper()
-	zipped, err := os.ReadFile(filepath.Join("..", "..", "docs", "contracts", "testdata", "bundle-v3", "ok-base", bundle.OuterZipName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, err := zip.NewReader(bytes.NewReader(zipped), int64(len(zipped)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	files := map[string][]byte{}
-	for _, f := range r.File {
-		in, err := f.Open()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if files[f.Name], err = io.ReadAll(in); err != nil {
-			t.Fatal(err)
-		}
-	}
+	files := okBase(t)
 	files[bundle.FileSignature] = s.Sign(files[bundle.FileManifest])
-
-	var out bytes.Buffer
-	w := zip.NewWriter(&out)
-	for _, f := range r.File {
-		h := &zip.FileHeader{Name: f.Name, Method: zip.Deflate}
-		h.SetMode(f.Mode())
-		e, err := w.CreateHeader(h)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := e.Write(files[f.Name]); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
-	sum := sha256.Sum256(out.Bytes())
-	_, err = bundle.Open(out.Bytes(), []byte(hex.EncodeToString(sum[:])+"\n"), keys)
+	zipped, digest := zipBundle(t, files)
+	_, err := bundle.Open(zipped, digest, keys)
 	var bad *bundle.Error
 	switch {
 	case err == nil:

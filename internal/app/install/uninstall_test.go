@@ -120,9 +120,15 @@ func (l hookLock) Acquire() (func(), error) {
 	return l.InstanceLock.Acquire()
 }
 
+// socketInRoot reports whether the control endpoint of this system is the
+// socket in the install directory, as on macOS. On Linux it is below /run,
+// and uninstall has no directory run/ to remove.
+func socketInRoot() bool { return paths.ControlEndpoint() == socket }
+
 // installedEnv is a machine on which install ran with ok-base: the daemon
 // runs, ~/.ssh/config is the managed block followed by sshTail, and the lock
-// files, the control endpoint and staged/ exist as on a real Mac.
+// files, the control endpoint, where it is in the install directory, and
+// staged/ exist as on a real computer.
 func installedEnv(t *testing.T) *testEnv {
 	t.Helper()
 	e := newTestEnv(t)
@@ -135,8 +141,10 @@ func installedEnv(t *testing.T) *testEnv {
 	}
 	must(t, e.priv.WriteFileAtomic(root+"/install.lock", nil, 0o600))
 	must(t, e.priv.WriteFileAtomic(root+"/daemon.lock", nil, 0o600))
-	must(t, e.priv.MkdirAll(root+"/run", 0o755))
-	must(t, e.priv.Mknod(socket, fs.ModeSocket|0o666))
+	if socketInRoot() {
+		must(t, e.priv.MkdirAll(root+"/run", 0o755))
+		must(t, e.priv.Mknod(socket, fs.ModeSocket|0o666))
+	}
 	must(t, e.priv.MkdirAll(root+"/staged", 0o755))
 	must(t, e.priv.WriteFileAtomic(root+"/staged/remotecc-1.2.4", []byte("x"), 0o644))
 	e.ufs.writes = nil
@@ -296,7 +304,11 @@ func TestUninstall(t *testing.T) {
 			removed = append(removed, path.Base(p))
 		}
 	}
-	if want := []string{"current", "versions", "staged", "logs", "run", "wg.key", "state.json", "device.json"}; !slices.Equal(removed, want) {
+	want := []string{"current", "versions", "staged", "logs", "run", "wg.key", "state.json", "device.json"}
+	if !socketInRoot() {
+		want = slices.DeleteFunc(want, func(name string) bool { return name == "run" })
+	}
+	if !slices.Equal(removed, want) {
 		t.Errorf("removed %q, want %q", removed, want)
 	}
 	for _, want := range []string{"service: stopped and removed", "managed block was removed", "archived to " + e.archiveTarget(deviceID), "install directory: removed"} {
@@ -963,6 +975,9 @@ func TestUninstallEntriesLeft(t *testing.T) {
 		}
 		e.wantOnlyKept("staged")
 	})
+	if !socketInRoot() {
+		return // elsewhere run/ is not of the installation: TestUninstallOutsideTable
+	}
 	t.Run("socket of the wrong kind", func(t *testing.T) {
 		e := installedEnv(t)
 		must(t, e.priv.Remove(socket))

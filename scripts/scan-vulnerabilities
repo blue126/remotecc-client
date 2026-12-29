@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Looks for known vulnerabilities that the code of the client reaches, on each
+# of the six platforms of a release, with the Go version of its go.mod.
+#
+#   scripts/scan-vulnerabilities [--quiet] [<checkout of the client>]
+#
+# --quiet leaves out what was found, for a public log, but not why a scan could
+# not be made. The check needs the network: the vulnerability database is at
+# vuln.go.dev.
+#
+# Exit code 0 when all six were scanned and nothing was found, 1 when something
+# was found, 2 when a scan could not be made.
+set -euo pipefail
+
+scanner=golang.org/x/vuln/cmd/govulncheck@v1.11.0
+targets="darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64"
+
+quiet=0
+if [[ ${1:-} == --quiet ]]; then quiet=1; shift; fi
+(($# <= 1)) || { echo "usage: scan-vulnerabilities [--quiet] [<checkout of the client>]" >&2; exit 2; }
+cd "${1:-$(dirname "${BASH_SOURCE[0]}")/..}"
+
+cannot() { echo "error: the vulnerability scan could not be made: $1" >&2; exit 2; }
+
+GOTOOLCHAIN=$(awk '$1 == "toolchain" { print $2 }' go.mod)
+[[ -n $GOTOOLCHAIN ]] || cannot "go.mod names no toolchain"
+export GOTOOLCHAIN CGO_ENABLED=0 GOFLAGS=
+unset GOOS GOARCH
+[[ $(go env GOVERSION) == "$GOTOOLCHAIN" ]] || cannot "there is no $GOTOOLCHAIN"
+# govulncheck takes the version of the language from the go command that it
+# finds, and an older one that only fetches this toolchain gives it its own.
+PATH="$(go env GOROOT)/bin:$PATH"
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+GOBIN=$work go install "$scanner" > "$work/log" 2>&1 || { cat "$work/log" >&2; cannot "govulncheck does not build"; }
+
+pids=()
+for t in $targets; do
+  GOOS=${t%/*} GOARCH=${t#*/} "$work/govulncheck" ./... > "$work/${t/\//_}" 2>&1 &
+  pids+=($!)
+done
+found=0 failed=0 i=0
+for t in $targets; do
+  status=0
+  wait "${pids[$i]}" || status=$?
+  i=$((i + 1))
+  # govulncheck ends with 3 when it found something, and says so when it did not.
+  if ((status == 0)) && grep -q '^No vulnerabilities found' "$work/${t/\//_}"; then
+    echo "$t: no known vulnerability"
+    continue
+  elif ((status == 3)); then
+    echo "$t: VULNERABLE"
+    found=1
+  else
+    echo "$t: not scanned (exit code $status)"
+    failed=1
+    # Before govulncheck has a result, there is nothing to leave out.
+    ((status == 0)) || { tail -20 "$work/${t/\//_}"; continue; }
+  fi
+  ((quiet)) || cat "$work/${t/\//_}"
+done
+if ((quiet && (found || failed))); then
+  echo "For the details, run scripts/scan-vulnerabilities on a Mac, in a checkout of this version."
+fi
+((!failed)) || cannot "see above"
+((!found)) || { echo "error: the code reaches known vulnerabilities" >&2; exit 1; }

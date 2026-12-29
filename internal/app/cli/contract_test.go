@@ -278,6 +278,9 @@ func TestEverySubcommandHonoursTheContract(t *testing.T) {
 			continue
 		}
 		t.Run(c.Name, func(t *testing.T) {
+			if c.Name == "verify" {
+				needsSSH(t)
+			}
 			var out, errOut bytes.Buffer
 			exit := Main(append([]string{c.Name}, fx.args...), &out, &errOut, fixtureDeps())
 			assertContract(t, schema, out.String(), errOut.String(), exit, fx.want)

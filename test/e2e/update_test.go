@@ -3,6 +3,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/netip"
 	"runtime"
 	"slices"
@@ -23,6 +24,15 @@ import (
 	"github.com/blue126/remotecc-client/test/e2e/fakerelease"
 )
 
+// noCurrentYet skips a test that switches versions where the system has no
+// pointer to the running version yet.
+func noCurrentYet(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("no current on Windows")
+	}
+}
+
 // updateMachine is a machine that runs 1.2.3, with the release 1.3.0 on the
 // fake Releases server.
 type updateMachine struct {
@@ -38,14 +48,7 @@ type updateMachine struct {
 func newUpdateMachine(t *testing.T) *updateMachine {
 	t.Helper()
 	signer := fakerelease.NewSigner(1, 1)
-	key, err := trust.ParsePublicKey(signer.Public())
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys, err := trust.NewReleaseKeys(key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	keys := releaseKeys(t, signer)
 	now := time.Now()
 	r := fakerelease.Release{Version: "1.3.0", Issued: now.Add(-time.Hour), Expires: now.Add(time.Hour), Program: []byte("the new program")}
 	web := &fake.Fetcher{}
@@ -54,39 +57,36 @@ func newUpdateMachine(t *testing.T) *updateMachine {
 	client := fakehub.NewKey(t)
 	m := newMachine(t, fakehub.Options{Client: client.Public})
 	m.install(client)
-	// The running version, as install leaves it.
-	link, target, err := paths.CurrentLink(roots(), "1.2.3")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir, err := paths.VersionDir(roots(), "1.2.3")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := m.fs.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	program, err := paths.VersionBinary(roots(), "1.2.3")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := m.fs.WriteFileAtomic(program, []byte("the first program"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.fs.SymlinkAtomic(target, link); err != nil {
-		t.Fatal(err)
-	}
+	u := &updateMachine{machine: m, release: r, signer: signer, keys: keys, web: web}
+	u.installVersion("1.2.3")
 	m.writes = len(m.fs.Writes())
-	return &updateMachine{machine: m, release: r, signer: signer, keys: keys, web: web, link: link, target: target}
+	return u
+}
+
+// installVersion makes version the running one, as install leaves it. On
+// Windows there is no current yet.
+func (u *updateMachine) installVersion(version string) {
+	u.t.Helper()
+	link, target, err := paths.CurrentLink(roots(), version)
+	if errors.Is(err, paths.ErrNoCurrent) {
+		return
+	}
+	must(u.t, err)
+	dir, err := paths.VersionDir(roots(), version)
+	must(u.t, err)
+	program, err := paths.VersionBinary(roots(), version)
+	must(u.t, err)
+	must(u.t, u.fs.MkdirAll(dir, 0o755))
+	must(u.t, u.fs.WriteFileAtomic(program, []byte("the first program"), 0o755))
+	must(u.t, u.fs.SymlinkAtomic(target, link))
+	u.link, u.target = link, target
 }
 
 // TestDaemonDownloadsUpdate has a new release on the fake Releases server:
 // check-update downloads it, status names it, also after a restart, and the
 // tunnel stays up. All downloads are from the Releases prefix (AD-18).
 func TestDaemonDownloadsUpdate(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("no current on Windows")
-	}
+	noCurrentYet(t)
 	u := newUpdateMachine(t)
 	m, r, signer, web, link, target := u.machine, u.release, u.signer, u.web, u.link, u.target
 	updates := func(d *daemon.Deps) { d.Fetcher, d.UpdateKeys = web, u.keys }
@@ -229,13 +229,11 @@ func (u *updateMachine) installed(current string, versions ...string) {
 	}
 }
 
-// TestDaemonTriesUpdate has apply-update start a new version that crashes. The
-// old version connects again, stays the current one and rejects the new one
-// (R6.1 to R6.3, R6.5). TestDaemonUpdates has a trial run that passes.
-func TestDaemonTriesUpdate(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("no current on Windows")
-	}
+// trialFails has apply-update start a new version that crashes. The old
+// version connects again, stays the current one and rejects the new one (R6.1
+// to R6.3, R6.5). updatesAndReturns has a trial run that passes.
+func trialFails(t *testing.T) {
+	noCurrentYet(t)
 	u := newUpdateMachine(t)
 	m := u.machine
 	crash := true
@@ -280,6 +278,7 @@ func (m *machine) restarts() {
 		m.t.Errorf("lock held: %v, listener closed: %v, %d resets of %d interfaces, left %v",
 			m.lock.Held(), m.lis.Closed(), m.nc.Resets, len(m.nets), m.nc.Interfaces)
 	}
+	m.keptToItself()
 	m.lis = &fake.ControlListener{}
 }
 
@@ -341,15 +340,13 @@ func (c fastClock) NewTimer(d time.Duration) port.Timer {
 	return systemTimer{time.NewTimer(d / c.speed)}
 }
 
-// TestDaemonUpdates updates from 1.2.3 to 1.3.0: the one daemon ends and the
+// updatesAndReturns updates from 1.2.3 to 1.3.0: the one daemon ends and the
 // other starts, and a UDP session through the tunnel goes on with the same
 // addresses and ports. Then it updates to 1.4.0, which cannot connect after
 // its trial run: 1.3.0 is back by itself, rejects 1.4.0 and says so (R5.7 to
 // R5.10, R6.9, R6.10, R6.13, R6.14).
-func TestDaemonUpdates(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("no current on Windows")
-	}
+func updatesAndReturns(t *testing.T) {
+	noCurrentYet(t)
 	u := newUpdateMachine(t)
 	m := u.machine
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute) // it runs four daemons
@@ -442,4 +439,39 @@ func TestDaemonUpdates(t *testing.T) {
 	if code, s := m.do("status"); code != "OK" || s.PendingUpdate != nil || s.UpdateProblem == nil || *s.UpdateProblem != codes.UpdateRolledBack {
 		t.Errorf("status %s, %+v", code, s)
 	}
+}
+
+// updateRefused has check-update refuse what the server gives, for the reason
+// want: nothing is kept, and the tunnel stays up.
+func updateRefused(want string, spoil func(u *updateMachine)) func(*testing.T) {
+	return func(t *testing.T) {
+		u := newUpdateMachine(t)
+		spoil(u)
+		t.Cleanup(u.stop) // which checks that nothing was written
+		begin := time.Now()
+		u.start(func(d *daemon.Deps) { d.Fetcher, d.UpdateKeys = u.web, u.keys })
+		u.want("up", "OK")
+		u.want("check-update", want)
+		if want == "UPDATE_HASH_MISMATCH" {
+			u.writes++ // antirollback.json: the manifest itself is good
+		}
+		if _, s := u.do("status"); s.PendingUpdate != nil {
+			t.Errorf("pending_update %q", *s.PendingUpdate)
+		}
+		u.connected(begin)
+	}
+}
+
+func signedByAnother(u *updateMachine) { u.web.Serve(u.release.Bodies(fakerelease.NewSigner(1, 2))) }
+
+func anotherProgram(u *updateMachine) {
+	program := bytes.Clone(u.release.Program)
+	program[0]++
+	u.web.Serve(map[string][]byte{u.release.ProgramURL(): program})
+}
+
+func expired(u *updateMachine) {
+	r := u.release
+	r.Issued, r.Expires = time.Now().Add(-2*time.Hour), time.Now().Add(-time.Hour)
+	u.web.Serve(r.Bodies(u.signer))
 }
