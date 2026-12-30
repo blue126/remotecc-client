@@ -102,6 +102,23 @@ func TestEntryTextIsPresentAndClean(t *testing.T) {
 	}
 }
 
+// TestRefusedProgramIsNotDeleted keeps the next step of a program that did not
+// pass the signature check from having it deleted: it may be the installed
+// one, which the daemon runs.
+func TestRefusedProgramIsNotDeleted(t *testing.T) {
+	e, _ := Lookup(BinarySignatureInvalid)
+	for text, want := range map[string][]string{
+		e.NextStep:     {"README 第 1 步的安装命令", "不要删除安装目录里的文件", "管理员"},
+		e.CLI.NextStep: {"step 1 of the README", "Do not delete anything in the install directory", "administrator"},
+	} {
+		for _, w := range want {
+			if !strings.Contains(text, w) {
+				t.Errorf("next step %q, want %q in it", text, w)
+			}
+		}
+	}
+}
+
 func TestCategoriesAreTheDefinedExitCodes(t *testing.T) {
 	want := []int{
 		ExitSuccess, ExitInternal, ExitUsage, ExitEnvironment, ExitBundle,

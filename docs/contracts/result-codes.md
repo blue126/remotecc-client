@@ -40,7 +40,7 @@ The result codes of one category share one exit code; only exit code 0 means suc
 | `STATE_PATH_UNSAFE` | 某个员工状态目录（本设备、其他设备或旧隧道的）、它里面或它上级的某一项不符合要求（例如是符号链接、不属于登记员工、类型或权限不对），remotecc 没有改动它。 | 把该路径恢复为登记员工自己拥有的普通目录，然后重新运行安装。 | 3 |
 | `INTERACTIVE_TERMINAL_REQUIRED` | 这个操作需要交互式终端，当前不是交互式终端，没有启动任何程序。 | 请员工在自己的终端窗口里直接运行 remotecc。 | 3 |
 | `DEV_BUILD_REFUSED` | 当前程序是开发构建（版本 0.0.0-dev），默认不允许安装，系统未做任何改动。 | 改用正式发布的版本安装；确实要安装开发构建时加上 --allow-dev-build。 | 3 |
-| `BINARY_SIGNATURE_INVALID` | 当前 remotecc 程序没有通过发布签名验证，系统未做任何改动。 | 删除这个程序，按 README 的安装步骤重新获取后再运行安装。 | 3 |
+| `BINARY_SIGNATURE_INVALID` | 当前 remotecc 程序没有通过发布签名验证，系统未做任何改动。 | 重新运行 README 第 1 步的安装命令，它会重新下载程序；不要删除安装目录里的文件。仍然失败时把输出交给管理员。 | 3 |
 | `INSTALL_DOWNGRADE_REJECTED` | 当前程序的版本低于本机已验证过的最高版本，系统未做任何改动。 | 按 README 获取最新版本的 remotecc，然后重新运行安装。 | 3 |
 | `BUNDLE_NOT_FOUND` | 在默认下载位置没有找到设备包。 | 先从个人页下载设备包，或把设备包的路径作为 install 的参数。 | 4 |
 | `BUNDLE_AMBIGUOUS` | 在默认下载位置找到多个设备包，无法确定使用哪一个。 | 从命令输出列出的候选中选定一个，把它的路径作为 install 的参数重新运行。 | 4 |
@@ -99,7 +99,7 @@ The command line shows only English: in a terminal the label, meaning and next s
 | `STATE_PATH_UNSAFE` | State directory unsafe | An employee state directory (this device's, another device's or the legacy tunnel's), something in it or one of its parents is not as required (for example a symbolic link, owned by another account, or of the wrong type or mode); remotecc did not change it. | Make that path a plain directory owned by the registered employee again, then run the install again. |
 | `INTERACTIVE_TERMINAL_REQUIRED` | Interactive terminal needed | This needs an interactive terminal and there is none; nothing was started. | Run remotecc directly in your own terminal window. |
 | `DEV_BUILD_REFUSED` | Development build refused | This program is a development build (version 0.0.0-dev), which is not installed by default; nothing was changed. | Install a released version instead; to install a development build anyway, add --allow-dev-build. |
-| `BINARY_SIGNATURE_INVALID` | Program signature invalid | This remotecc program did not pass the release signature check; nothing was changed. | Delete this program, get it again as the README describes, then run the install. |
+| `BINARY_SIGNATURE_INVALID` | Program signature invalid | This remotecc program did not pass the release signature check; nothing was changed. | Run the install command of step 1 of the README again; it downloads the program anew. Do not delete anything in the install directory. If it fails again, give the output to your administrator. |
 | `INSTALL_DOWNGRADE_REJECTED` | Downgrade refused | This program is older than the newest version this computer has already verified; nothing was changed. | Get the latest remotecc as the README describes, then run the install again. |
 | `BUNDLE_NOT_FOUND` | Device bundle not found | No device bundle was found in the default download location. | Download the device bundle from your personal page first, or give its path to install. |
 | `BUNDLE_AMBIGUOUS` | More than one device bundle | Several device bundles are in the default download location, and it is unclear which one to use. | Pick one of the candidates listed in the output and run install again with its path. |

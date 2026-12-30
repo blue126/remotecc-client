@@ -12,13 +12,6 @@ import (
 	"github.com/blue126/remotecc-client/internal/core/update"
 )
 
-// refusedNextStep is the next step of a release build that did not pass the
-// check. That of the result code says to delete the program; but the one that
-// runs may be the installed one, which an older copy handed over to and which
-// the daemon runs.
-const refusedNextStep = "Run the install command of step 1 of the README again; it downloads the program and its release manifest anew. " +
-	"Do not delete anything in the install directory. If it fails again, give the output to your administrator."
-
 // maxDevProgram is the most that is read of a development build, about ten
 // times what one has.
 const maxDevProgram = 128 << 20
@@ -41,9 +34,7 @@ func (p *plan) readProgram(deps Deps) *Result {
 	if !p.devBuild {
 		own, err := verifyOwn(deps)
 		if err != nil {
-			res := p.fail(codes.BinarySignatureInvalid, "the program did not pass the release signature check: "+err.Error())
-			res.NextStep = refusedNextStep
-			return res
+			return p.fail(codes.BinarySignatureInvalid, "the program did not pass the release signature check: "+err.Error())
 		}
 		p.own = own
 		return nil

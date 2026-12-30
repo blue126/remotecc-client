@@ -33,6 +33,8 @@ var exceptions = []exception{
 		[]string{"json-schema.org"}},
 	{"the public website of RemoteCC, which the README links to", []string{"README.md", "README.zh-CN.md"},
 		[]string{"remotecc.net"}},
+	{"the website of Homebrew, which the README links to", []string{"README.md", "README.zh-CN.md"},
+		[]string{"brew.sh"}},
 	{"the public database of vulnerabilities in Go", []string{"scripts/scan-vulnerabilities"},
 		[]string{"vuln.go.dev"}},
 	{"the co-author line of a commit that Claude wrote", []string{commitMessage},

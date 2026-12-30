@@ -22,7 +22,7 @@ The short label and next step the TUI shows for each result code. The TUI keeps 
 | `STATE_PATH_UNSAFE` | 状态目录不安全 | 把该路径恢复为登记员工自己拥有的普通目录，然后重新运行安装。 |
 | `INTERACTIVE_TERMINAL_REQUIRED` | 需要交互终端 | 请员工在自己的终端窗口里直接运行 remotecc。 |
 | `DEV_BUILD_REFUSED` | 拒绝开发构建 | 改用正式发布的版本安装；确实要安装开发构建时加上 --allow-dev-build。 |
-| `BINARY_SIGNATURE_INVALID` | 程序签名无效 | 删除这个程序，按 README 的安装步骤重新获取后再运行安装。 |
+| `BINARY_SIGNATURE_INVALID` | 程序签名无效 | 重新运行 README 第 1 步的安装命令，它会重新下载程序；不要删除安装目录里的文件。仍然失败时把输出交给管理员。 |
 | `INSTALL_DOWNGRADE_REJECTED` | 拒绝降级安装 | 按 README 获取最新版本的 remotecc，然后重新运行安装。 |
 | `BUNDLE_NOT_FOUND` | 找不到设备包 | 先从个人页下载设备包，或把设备包的路径作为 install 的参数。 |
 | `BUNDLE_AMBIGUOUS` | 设备包不唯一 | 从命令输出列出的候选中选定一个，把它的路径作为 install 的参数重新运行。 |

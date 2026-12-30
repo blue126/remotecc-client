@@ -53,8 +53,7 @@ type Result struct {
 	// NextStep, when set, replaces the next step of the result code for a
 	// person. Install sets it when what other devices left on this Mac
 	// could not be cleaned up (see cleanOtherDevices): it says which device,
-	// what is wrong, and to run install again once that is fixed; and when
-	// the program did not pass its signature check (see readProgram). Uninstall
+	// what is wrong, and to run install again once that is fixed. Uninstall
 	// sets it when it is complete but left the state directory that
 	// state.json named, which is not the device's (story 3.8): a note names
 	// that directory, and the next step says to check it.

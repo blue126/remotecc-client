@@ -155,11 +155,8 @@ func TestProgramRefused(t *testing.T) {
 			if !strings.Contains(res.Detail, tc.detail) {
 				t.Errorf("detail %q, want %q in it", res.Detail, tc.detail)
 			}
-			// Not that of the code, which has the program deleted.
-			for _, want := range []string{"step 1 of the README", "Do not delete anything in the install directory", "administrator"} {
-				if !strings.Contains(res.NextStep, want) {
-					t.Errorf("next step %q, want %q in it", res.NextStep, want)
-				}
+			if res.NextStep != "" { // that of the result code holds
+				t.Errorf("next step %q", res.NextStep)
 			}
 			if len(res.Notes) != 0 || res.Fields["dev_build"] != nil {
 				t.Errorf("notes %q, fields %v", res.Notes, res.Fields)

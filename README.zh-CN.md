@@ -2,93 +2,128 @@
 
 [English](README.md) | 简体中文
 
-remotecc 把你的电脑接入 RemoteCC 工作区：用管理员发给你的设备包装好一次，之后开机自动连上你自己的 VM。
+remotecc 把员工的 Mac 接入 RemoteCC 工作区，也就是员工自己的一台虚拟机（VM）。只需安装一次，以后开机会自动连接。
 
-这份说明写给员工的 AI 助手（Claude Code、Codex 等）。助手照着做，员工本人只需要在提示时输入电脑的管理员密码。
+这份说明写给员工的 AI 助手（Claude Code、Codex 等），文中的“你”是助手。**单独成块的命令由员工运行**，在员工自己的终端窗口里（例如“终端”应用）。正文里的命令由你运行（另有说明的除外），都不需要 `sudo`。
 
-目前只支持 macOS（Apple 芯片和 Intel 都可以）。remotecc 各条命令的输出是英文，直接运行 `remotecc` 打开的状态界面是中文。
+## 规则
+
+- **只支持 Mac。** 员工的电脑是 Windows（包括 WSL）或 Linux 时，说明 remotecc 还不支持，然后停下。
+- **不要运行 `sudo`，不要索要或转交密码。** 电脑密码由员工在自己的终端里输入。
+- **机密不进聊天：** 设备包、私钥、验证码、授权链接。remotecc 的输出里没有这些，可以贴出来。
+- **要改 Mac 上的其他东西，先问员工，** 例如 `~/.ssh/config`，并留一份备份。需要 `sudo` 的，写好命令请员工运行。
 
 ## 开始之前
 
-- 员工已从“我的工作区”（https://remotecc.net/me）下载了设备包（页面第 1 步，那里叫“接入包”）：一个文件 `remotecc-device-bundle.zip`，通常在 `~/Downloads`。不用解压；Safari 已自动解压成 `remotecc-device-bundle` 文件夹也可以。
-- 员工的账号是这台 Mac 的管理员（能用 `sudo`）。
-- 不要让员工把设备包、私钥、验证码或授权链接发给任何人，也不要把它们贴进聊天。
+- 员工的账号必须是这台 Mac 的管理员。不是的话就停下，告诉 RemoteCC 管理员（下文的“管理员”都指这个人）。
+- 员工从[我的工作区](https://remotecc.net/me)下载设备包，那里叫“接入包”。它是一个文件 `remotecc-device-bundle.zip`，留在“下载”文件夹里就行；那里如有旧的设备包，请员工先删掉。不用解压；Safari 已经解压成文件夹也可以。
 
-## 1. 安装或更新
+## 四步接入
 
-```sh
-curl -fsSL https://github.com/blue126/remotecc-client/releases/latest/download/install.sh | sh -s -- --json
-```
-
-首次安装和以后更新都用这一条。员工自己运行时用“我的工作区”第 2 步里的写法：结尾是 `| sh`，不带 `-s -- --json`，做的事一样，结果写成给人看的文字。它从 [GitHub Releases](https://github.com/blue126/remotecc-client/releases/latest) 下载与芯片对应的程序，核对 SHA-256，连同签名的发布清单放进 `/usr/local/bin`，再运行 `sudo remotecc install`；install 在改动电脑之前先用这份清单核对程序。不要在前面加 `sudo`：需要时它会提示输入电脑的管理员密码。下载失败或核对不对时，它会在改动电脑之前停下，你也停下。更新会重启 remotecc 的后台服务，隧道短暂断开。
-
-它在 `~/Downloads` 里找设备包：`remotecc-device-bundle.zip`、Safari 解压出的 `remotecc-device-bundle` 文件夹，或旁边带 `device-bundle.sha256` 的 `device-bundle.zip`。更新时也要能找到它。设备包在别处时，把路径（或解压后的文件夹）放在 `--json` 后面。
-
-安装会注册系统服务、建立隧道、等第一次握手，最多两分钟，再检查连接，最多再等三分钟。期间按 Ctrl-C 不会打断它。
-
-结果是 `INSTALLED` 就装好了。安装会在 `~/.ssh/config` 顶部加一段由 remotecc 管理的配置，原有内容不变。
-
-## 2. 检查与使用
+### 1. 请员工运行安装命令
 
 ```sh
-remotecc verify --json   # 检查守护进程、隧道、握手、证书指纹和 ssh；通过时是 CONNECTION_VERIFIED
-remotecc status --json   # 隧道状态、最近一次握手、远程桌面地址
-remotecc                 # 状态界面（连接、断开、按 s 打开或关闭加速、按 o 在浏览器里打开工作区桌面；“自动检查更新”不会安装新版本，更新要重新运行第 1 步的命令）；按回车进入工作区（需要在员工自己的终端窗口里运行）
+curl -fsSL https://github.com/blue126/remotecc-client/releases/latest/download/install.sh | sh
 ```
 
-进入工作区用的是 mosh，换网络或电脑睡眠后会话不断。安装不会替你装它：`brew install mosh`。没有 mosh 时，`remotecc` 会提示，并可改用 ssh：直接按回车用 ssh 进入，输入 `q` 再按回车退出。
+前面不要加 `sudo`，需要密码时它会提示。它下载 remotecc，核对后安装。下载完后可能还要五分钟左右，等它自己结束。然后请员工把全部输出贴给你。输出是英文。
 
-也可以 `mosh <员工ID>-vm` 或 `ssh <员工ID>-vm` 登录。
+### 2. 读结果码
 
-个人 Claude 只在 VM 里登录：在 VM 里运行 `workspace-login`，它会在 VM 的 Firefox 里打开授权页面，并显示 VM 远程桌面的地址。状态界面的“打开工作区桌面”（按 o）核对证书后打开同一个桌面，桌面没有运行时会先启动它；只按 o 不会开始登录。不要在员工自己的电脑上登录个人 Claude，也不要用本机浏览器打开 Claude 的授权链接。
+结果码在最后一行的括号里，例如 `(result code INSTALLED)`。
 
-## 给助手：读结果
+- `INSTALLED`：继续第 3 步。
+- `INSTALLED_VERIFY_FAILED`：已经装好，但连接检查没有通过。要处理的是 `Connection check` 那一行里的结果码。它下面的 `What to do` 那一行写着怎么办。那里给出了可以尝试的办法，就先照做，再请员工重新运行安装。如果那里只是警告并要求联系管理员，或重装后仍然失败，就把输出交给管理员，然后停下。
+- `BUNDLE_NOT_FOUND`、`BUNDLE_AMBIGUOUS`，或完全没有结果码；以及 `INSTALL_PATH_UNSAFE`、`STATE_PATH_UNSAFE`、`TUNNEL_CONFLICT` 的输出没有指明目录或隧道时：见[安装没有完成时](#安装没有完成时)。
+- 其他结果码：按 `Next step` 那一行做。不清楚时查[结果码表](docs/contracts/result-codes.md)，不要猜。表和这份说明不一致时，以这份说明为准。
 
-- 加 `--json` 时，标准输出恰好一行 JSON，`code` 是结果码，其余是不含机密的字段；格式见 [cli-output.schema.json](docs/contracts/cli-output.schema.json)。不加时输出写给人看，不要解析。
-- 退出码 0 表示成功；其他退出码按类别区分，全部结果码、含义、下一步和退出码见 [result-codes.md](docs/contracts/result-codes.md)。
-- 需要原因细节时加 `--verbose`；安装的完整记录在 `/Library/Application Support/remotecc/logs/install.log`（root 可读）。
+“重新运行安装”（run the install again）指再运行一次上次用的安装命令：第 1 步的命令、带设备包路径的那条，或你下载的脚本。更新失败之后，先看[更新](#更新)一节。“换一条线路”（another route）由员工在状态界面里选，用 `remotecc` 打开，前提是设备有多条线路。
 
-常见结果码：
+### 3. 你来检查连接
 
-| 结果码 | 怎么办 |
-| --- | --- |
-| `NEEDS_ADMIN` | 用 `sudo` 重新运行同一条命令。 |
-| `BUNDLE_NOT_FOUND` | 让员工从“我的工作区”下载设备包，或把路径放在 install 后面。 |
-| `BUNDLE_AMBIGUOUS` | `~/Downloads` 里有多个设备包：选输出列出的其中一个，把路径放在 install 后面。 |
-| `BUNDLE_SIGNATURE_INVALID` | 设备包损坏或被改动：不要用它，重新下载；仍然失败就联系管理员。 |
-| `BINARY_SIGNATURE_INVALID` | 程序与签名的发布清单不符，或旁边缺清单或签名；电脑没有改动。重新运行第 1 步的命令，它会把这几个文件都重新下载。不要删安装目录（`/Library/Application Support/remotecc`）里的文件。仍然失败就把输出交给管理员。 |
-| `INSTALL_ROLLED_BACK` | 两分钟内没连上 Hub，安装已撤销，连接和安装前一样：检查网络后重装，仍然失败把输出交给管理员。 |
-| `INSTALLED_VERIFY_FAILED` | 已装好但检查没过：看输出里 `verify` 的结果码处理，然后重装。 |
-| `SSH_CONFIG_UNSAFE` | `~/.ssh/config` 是链接或特殊文件，remotecc 没动它：换成普通文件后重装。 |
-| `NO_RECENT_HANDSHAKE` | 隧道在但 Hub 没回应：检查能否上网，换个网络重试，持续出现联系管理员。 |
-| `TLS_PIN_FAILED` | 远程桌面证书不对，连接可能被劫持：不要打开该地址，联系管理员。 |
+运行 `remotecc verify --json`。它输出一行 JSON，`code` 应当是 `CONNECTION_VERIFIED`。如果是别的结果码，按[结果码表](docs/contracts/result-codes.md)里的下一步做，再检查一次，通过后才继续。仍然不通过，就把输出交给管理员，然后停下。
 
-## 手动下载并放好程序
-
-不想直接运行网上的脚本时用这一段，代替上面那一条；之后运行 `sudo remotecc install --json`。整段作为一条命令运行，不要拆开：后面几行要用前面设的变量和所在目录。
+### 4. 请员工运行 remotecc
 
 ```sh
-(
-  set -e
-  arch=$(uname -m); [ "$arch" = x86_64 ] && arch=amd64
-  cd "$(mktemp -d)"
-  curl -fsSLO "https://github.com/blue126/remotecc-client/releases/latest/download/remotecc_darwin_${arch}"
-  curl -fsSLO "https://github.com/blue126/remotecc-client/releases/latest/download/remotecc-release.json"
-  curl -fsSLO "https://github.com/blue126/remotecc-client/releases/latest/download/remotecc-release.json.minisig"
-  curl -fsSLO "https://github.com/blue126/remotecc-client/releases/latest/download/SHA256SUMS"
-  grep " remotecc_darwin_${arch}\$" SHA256SUMS | shasum -a 256 -c -
-  sudo mkdir -p /usr/local/bin
-  sudo install -m 0644 remotecc-release.json remotecc-release.json.minisig /usr/local/bin/
-  sudo install -m 0755 "remotecc_darwin_${arch}" /usr/local/bin/remotecc
-)
+remotecc
 ```
 
-核对那一行必须输出 `OK`；不是 `OK` 时整段会在放置程序之前停下，你也停下，不要继续。三个文件要放在同一个目录：程序旁边没有发布清单和签名时，安装会拒绝（`BINARY_SIGNATURE_INVALID`）。
+这一条你运行不了，它需要有人操作的终端窗口。它会打开中文的状态界面，按回车进入 VM。
 
-## 注意
+员工自己的 Claude 账号只在 VM 里登录，不在 Mac 上登录。员工进入 VM 后先运行 `workspace-login`，在这之前不要运行 `claude`。`workspace-login` 会在 VM 里打开 Firefox，并显示 VM 远程桌面的地址。员工在 Mac 的浏览器里打开这个地址，就能看到 VM 里的 Firefox，在那里登录 Claude。Claude 的授权链接本身不要用 Mac 上的浏览器打开。详细步骤见[快速开始](https://remotecc.net/docs/quick-start/)的第 4 步。
 
-- 不要在“系统设置 → 通用 → 登录项与扩展”的后台项目里关掉 remotecc，关掉后隧道不再自动启动。
-- 换了电脑，就在新电脑上用同一个设备包再装一次。同一时间只能有一台电脑在线。
-- 不支持退回旧版本：0.4.2 之后的旧版程序运行时会转交给已安装的版本，`sudo remotecc install` 也一样。0.4.2 及更早的程序不会转交，可能把旧版本装回去，不要用它安装。新版本有问题就告诉管理员，等修复版。
-- `remotecc status` 显示 `UPDATE_ROLLED_BACK` 时，说明自动更新失败，已换回上一版本。这时换新设备包用 `sudo remotecc install --json`，不要用第 1 步的命令，它会装上刚失败的版本。
-- 设备包丢了，让员工登录“我的工作区”重新下载；那里没有可下载的设备包时，再找管理员。
+## 安装没有完成时
+
+只要有结果码，程序就已经在 Mac 上，下面的命令都能运行。运行后同样按第 2 步读结果。
+
+### 没有结果码
+
+安装在 remotecc 运行之前就停下了，原因通常写在 `error:` 开头的那一行。
+
+- 下载失败，或只有 `curl:` 开头的一行：检查 Mac 能否上网，再请员工运行一次第 1 步。仍然失败就把输出交给管理员。
+- `the download does not match its SHA-256`（下载的文件校验不一致）：停下。不要重试，也不要换别的办法安装，告诉管理员。
+- 其他情况：按输出里说的做；不清楚时，把输出交给管理员。
+
+### 找不到设备包，或有好几个
+
+结果码是 `BUNDLE_NOT_FOUND` 时，问员工文件在哪里，或请员工下载。如果文件其实就在“下载”里，按[下一节](#输出没有指明目录或隧道)加 `--verbose` 运行，看为什么没找到。结果码是 `BUNDLE_AMBIGUOUS` 时，输出列出了在“下载”里找到的文件，和员工确认用哪一个，通常是最后下载的。然后把下面命令里的路径换成那个文件（或解压出的文件夹）的完整路径，交给员工运行。保留引号；引号里用 `$HOME`，不要用 `~`，`~` 在引号里不起作用：
+
+```sh
+sudo remotecc install "$HOME/Downloads/remotecc-device-bundle (1).zip"
+```
+
+不要把路径接在第 1 步的命令后面。
+
+### 输出没有指明目录或隧道
+
+不要凭猜测改权限。请员工用下面的命令再安装一次，它会输出详细信息。之前指定过设备包路径的，把带引号的路径加在最后：
+
+```sh
+sudo remotecc install --verbose
+```
+
+详细信息在 `Detail` 那一行下面。看了仍不清楚，就把输出交给管理员。
+
+## 先看脚本再运行
+
+你或员工不想直接运行网上的脚本时，用这个办法代替第 1 步的命令，不要自己拼一套安装步骤。你用 `curl -fsSL -o "$HOME/remotecc-install.sh" https://github.com/blue126/remotecc-client/releases/latest/download/install.sh` 下载脚本，读一遍，告诉员工它做什么。再请员工运行：
+
+```sh
+sh "$HOME/remotecc-install.sh"
+```
+
+## mosh（可选）
+
+装了 mosh，换网络或电脑睡眠后，VM 里的会话不会断。没装时 `remotecc` 会提示，再按一次回车就用 ssh 进入。
+
+安装任何东西之前先问员工。员工同意后，运行 `brew install mosh`。没有 Homebrew 时，由员工先按 https://brew.sh 的说明在自己的终端里装好。
+
+## 更新
+
+下面两条命令的超时时间都设为至少 6 分钟。
+
+1. **查有没有新版本。** 运行 `remotecc check-update --json`。它可能会下载新版本，但不会安装。`code` 是 `OK` 时，`pending_update` 是可以安装的版本；是 `null` 就说明没有新版本。
+   - `INVALID_ARGUMENT`：现在的版本太旧，还没有这个命令。告诉员工连接会短暂断开，同意后请员工运行第 1 步，只运行一次。结果按第 2 步处理，得到 `INSTALLED` 后再查。如果仍是 `INVALID_ARGUMENT`，说明已经是最新的公开版本：告诉员工，然后停下。
+   - `UPDATE_BUSY`：过几分钟再运行一次。两次都不行，就告诉管理员。
+   - 其他结果码：按[结果码表](docs/contracts/result-codes.md)里的下一步做。
+2. **先征得同意。** 告诉员工新版本号，以及连接会断开，通常几秒，最长约 4 分钟。员工同意后才运行 `remotecc apply-update --json`。
+   - `OK`：新版本即将启动，还不知道是否成功。等三分钟，再做第 3 项。
+   - `UPDATE_BUSY`，并且 `update` 是 `null`：当时没有等待安装的版本，回到第 1 项。
+   - 其他情况的 `UPDATE_BUSY`，或命令在你这边超时：更新可能还在进行，不要重跑这条命令。等 5 分钟，再做第 3 项。
+   - `UPDATE_TRIAL_FAILED`：更新失败，见下文。
+   - 其他结果码：按结果码表里的下一步做。
+3. **核对结果。** 运行 `remotecc status --json`。
+   - `daemon_version` 是新版本，并且 `update_problem` 是 `null`：更新成功。
+   - `update_problem` 是 `UPDATE_ROLLED_BACK`：更新失败，见下文。
+   - `daemon_version` 仍是旧版本，也没有报告问题：按第 1 项再查一次。如果查到的还是同一个新版本，说明它没有装上，征得同意后再做一次第 2 项，不做第三次，仍然如此就告诉管理员。如果 `pending_update` 是 `null`，就是更新失败。
+   - `code` 是 `DAEMON_NOT_RUNNING`：再等一分钟，重新查看。仍然如此就告诉管理员。
+
+**更新失败时，** 员工用的仍是原来的版本。告诉员工，也告诉管理员；有结果码的，一并交给管理员。不要让员工重新运行第 1 步，它会装上刚失败的版本。修复版发布之前如果必须安装，例如换新的设备包，用[带设备包路径](#找不到设备包或有好几个)的那条命令。修复版发布后，`remotecc check-update --json` 会查到它。
+
+## 其他提醒
+
+- 不要在“系统设置 → 通用 → 登录项与扩展”里关掉 remotecc，关掉后它不再自动连接。
+- 换了 Mac，就在新电脑上用同一个设备包再走一遍这四步。同一时间只能有一台电脑连接。
+- 设备包丢了，请员工从“我的工作区”重新下载。那里没有时，找管理员。
+- 不支持退回旧版本，所以不要用旧版本的 remotecc 安装。新版本有问题就告诉管理员，等修复版。
