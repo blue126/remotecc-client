@@ -197,7 +197,15 @@ In two stages. The signing key never gets to GitHub, and what is signed has been
 
 A build is reproducible: the same tag and the same Go version give the same bytes.
 
-Before the first stage, `scripts/check-release-key` compares the release public key in the source with that of the previous release and stops the release when it differs or is missing. There is no switch to skip it.
+Before the first stage, `scripts/check-release-key` compares the release public key in the source with that of the previous release and stops the release when it differs or is missing. There is no switch to skip it. A change of the key passes only when the commit to be released registers it, see below.
+
+### Change of the release key
+
+When the key is lost or somebody else has it, a version with another key takes over. `scripts/release-key-changes` in the commit to be released has a line for it: the version, the old public key and the new one. All three have to be exactly those of this release. The releases after it have the same key as the one before them, so the line does not matter to them.
+
+- **An installed version refuses it.** It knows the old key alone, so every update signed with the new one is `UPDATE_SIGNATURE_INVALID`, and it goes on as it is. An update that it has downloaded before stays, and can still be installed.
+- **The install command brings the new key.** The program that it downloads has the new key built in and checks itself with that. The highest version recorded on the computer stays or is raised, never lowered. A downloaded update that the old key signed is removed at the next start.
+- From then on, the old key is good for nothing on that computer.
 
 ### Renewal
 

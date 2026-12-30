@@ -1,0 +1,15 @@
+# The versions that change the release public key. One line for each change:
+#
+#   <X.Y.Z> <old public key> <new public key>
+#
+# with one space between them and nothing else on the line. X.Y.Z is the version
+# that is released with the new key, and a key is the second line of its minisign
+# public key file, as in internal/core/trust/releasekey.go.
+#
+# scripts/check-release-key reads this file from the commit to be released, and
+# lets a changed key pass only when that commit has the line of exactly this
+# version, the key of the previous release and its own key. A line stays when the
+# release is out: it does not apply to any other.
+#
+# Installed clients refuse an update that is signed with another key. Every
+# employee has to run the install command again after such a release.

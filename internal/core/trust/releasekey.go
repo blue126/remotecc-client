@@ -12,7 +12,8 @@ import (
 //
 // It is a constant, so that no build flag can replace it. Keep it on one line
 // in exactly this form: scripts/check-release-key reads it from the source of
-// two releases and refuses a release whose key differs from the previous one.
+// two releases and refuses a release whose key differs from the previous one,
+// unless scripts/release-key-changes registers that change.
 const embeddedReleaseKey = "RWTp/Ody63Q1pmHzT99R92n8o+If2eGjVsTEHCcPuimnOIJ4a+0nkCWa"
 
 // ReleaseKeys is the set of public keys that verify release manifests; it

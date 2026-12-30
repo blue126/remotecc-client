@@ -28,7 +28,10 @@ func TestScenarios(t *testing.T) {
 		{"update signed by another key UPDATE_SIGNATURE_INVALID", updateRefused("UPDATE_SIGNATURE_INVALID", signedByAnother)},
 		{"update with another program UPDATE_HASH_MISMATCH", updateRefused("UPDATE_HASH_MISMATCH", anotherProgram)},
 		{"update of an old manifest UPDATE_MANIFEST_EXPIRED", updateRefused("UPDATE_MANIFEST_EXPIRED", expired)},
+		{"bad release withdrawn UPDATE_DOWNGRADE_REJECTED", withdrawn},
 		{"device bundle key replaced BUNDLE_SIGNATURE_INVALID", bundleKeyRotation},
+		{"release key replaced UPDATE_SIGNATURE_INVALID", releaseKeyChange},
+		{"record of the versions repaired INSTALL_DOWNGRADE_REJECTED", recordRepaired},
 		{"update that crashes UPDATE_TRIAL_FAILED", trialFails},
 		{"update that cannot connect UPDATE_ROLLED_BACK", updatesAndReturns},
 	} {

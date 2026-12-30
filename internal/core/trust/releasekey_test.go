@@ -108,10 +108,14 @@ func TestKeySetsAreNotConvertible(t *testing.T) {
 
 // ---- the owner's key ----
 
+// builtInReleaseKeyID is the key id of embeddedReleaseKey. Whoever changes the
+// key changes this line too, and testdata/release-key-check.txt.minisig.
+const builtInReleaseKeyID = "A63574EB72E7FCE9"
+
 func TestEmbeddedReleaseKey(t *testing.T) {
 	want := needReleaseKey(t)
-	if want.id.String() != "A63574EB72E7FCE9" {
-		t.Errorf("embedded key id = %s, want A63574EB72E7FCE9", want.id)
+	if want.id.String() != builtInReleaseKeyID {
+		t.Errorf("embedded key id = %s, want %s", want.id, builtInReleaseKeyID)
 	}
 	got := EmbeddedReleaseKeys().key
 	if got.id != want.id || !bytes.Equal(got.key, want.key) {

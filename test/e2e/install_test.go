@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/blue126/remotecc-client/internal/app/cli"
+	"github.com/blue126/remotecc-client/internal/app/daemon"
 	"github.com/blue126/remotecc-client/internal/app/install"
 	"github.com/blue126/remotecc-client/internal/buildinfo"
 	"github.com/blue126/remotecc-client/internal/core/bundle"
@@ -67,13 +68,15 @@ type computer struct {
 type service struct {
 	*fake.Service
 	m *machine
+	// daemon changes what the daemon depends on; nil leaves it.
+	daemon func(*daemon.Deps)
 }
 
 func (s *service) Start() error {
 	if err := s.Service.Start(); err != nil {
 		return err
 	}
-	s.m.start(nil)
+	s.m.start(s.daemon)
 	return nil
 }
 
@@ -124,7 +127,7 @@ func newComputer(t *testing.T, opts fakehub.Options) *computer {
 	must(t, err)
 
 	c := &computer{
-		machine: m, home: fake.NewUserFS(), svc: &service{&fake.Service{}, m}, legacy: &fake.LegacyTunnel{},
+		machine: m, home: fake.NewUserFS(), svc: &service{Service: &fake.Service{}, m: m}, legacy: &fake.LegacyTunnel{},
 		lock: &fake.InstanceLock{}, web: &fake.Fetcher{Leaves: map[string][]byte{desktop: certificate}},
 		env:    &fake.Env{IsElevated: true, User: port.Identity{Kind: port.IdentityUID, Value: employeeUID}, Users: []port.User{alice}},
 		bundle: b,
@@ -135,22 +138,15 @@ func newComputer(t *testing.T, opts fakehub.Options) *computer {
 	must(t, c.home.WriteFileAtomic(home+"/Downloads/device-bundle.zip", zipped, 0o600))
 	must(t, c.home.WriteFileAtomic(home+"/Downloads/device-bundle.sha256", digest, 0o600))
 
-	now := time.Now()
-	release := fakerelease.Release{Version: "1.2.3", Issued: now.Add(-time.Hour), Expires: now.Add(time.Hour), Program: []byte("the program")}
-	releaseKey := fakerelease.NewSigner(1, 1)
-	manifest, signature := paths.ReleaseFiles(program)
 	must(t, m.fs.MkdirAll("/usr/local/bin", 0o755))
-	must(t, m.fs.WriteFileAtomic(program, release.Program, 0o755))
-	must(t, m.fs.WriteFileAtomic(manifest.Path, release.Manifest(), 0o644))
-	must(t, m.fs.WriteFileAtomic(signature.Path, releaseKey.Sign(release.Manifest()), 0o644))
-
 	c.deps = install.Deps{
-		Version: "1.2.3", OS: runtime.GOOS, Arch: runtime.GOARCH, UpdateKeys: releaseKeys(t, releaseKey),
+		OS: runtime.GOOS, Arch: runtime.GOARCH,
 		Roots: roots(), Env: c.env, PrivFS: m.fs,
 		UserFS:  func(port.User) (port.UserFS, error) { return c.home, nil },
 		Service: c.svc, Legacy: c.legacy, Lock: c.lock, Executable: program,
 		Control: dialer{m, "0"}, Procs: c.procs, Clock: systemClock{},
 	}
+	c.downloaded(release("1.2.3"), fakerelease.NewSigner(1, 1))
 	t.Cleanup(func() {
 		if st, _ := c.svc.Status(); st == port.ServiceRunning {
 			must(t, c.svc.Stop())
@@ -158,6 +154,23 @@ func newComputer(t *testing.T, opts fakehub.Options) *computer {
 		c.onlyCommands()
 	})
 	return c
+}
+
+// release returns a release that is valid now.
+func release(version string) fakerelease.Release {
+	now := time.Now()
+	return fakerelease.Release{Version: version, Issued: now.Add(-time.Hour), Expires: now.Add(time.Hour), Program: []byte("the program of " + version)}
+}
+
+// downloaded puts r, which key has signed, where install.sh does. From then on
+// install is that version, which has key built in.
+func (c *computer) downloaded(r fakerelease.Release, key fakerelease.Signer) {
+	c.t.Helper()
+	manifest, signature := paths.ReleaseFiles(program)
+	must(c.t, c.fs.WriteFileAtomic(program, r.Program, 0o755))
+	must(c.t, c.fs.WriteFileAtomic(manifest.Path, r.Manifest(), 0o644))
+	must(c.t, c.fs.WriteFileAtomic(signature.Path, key.Sign(r.Manifest()), 0o644))
+	c.deps.Version, c.deps.UpdateKeys = r.Version, releaseKeys(c.t, key)
 }
 
 // dialer reaches the daemon of the machine that runs at the time, as the user

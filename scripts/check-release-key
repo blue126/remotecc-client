@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
-# Checks that a release keeps the release public key of the previous one.
+# Checks that a release keeps the release public key of the previous one, or
+# changes it as registered.
 #
 #   scripts/check-release-key <X.Y.Z> [rev]
 #
 # Compares the constant embeddedReleaseKey in the source at rev (default HEAD),
 # which is to become version X.Y.Z, with the one at the tag of the previous
 # release: the highest X.Y.Z tag below that version. The first release with a
-# key passes. There is no switch to skip the check.
+# key passes. So does another key when scripts/release-key-changes at rev has a
+# line with exactly this version, the old key and the new one. There is no switch
+# to skip the check.
 #
 # Exit code 0, or 1 with one of these on stderr:
-#   RELEASE_KEY_CHANGED      the two keys differ
+#   RELEASE_KEY_CHANGED      the two keys differ, and rev does not register that
 #   RELEASE_KEY_MISSING      rev has no release key
 #   RELEASE_KEY_NO_PREVIOUS  there is no lower release tag, or it is no commit
 #   RELEASE_KEY_UNREADABLE   a key cannot be told for certain
@@ -82,7 +85,14 @@ if ((!mentioned)); then
 elif [[ -z $key ]]; then
   fail RELEASE_KEY_UNREADABLE "$tag declares an empty release key"
 elif [[ $key != "$new" ]]; then
-  fail RELEASE_KEY_CHANGED "the release public key of $rev is not that of $tag"
+  # From the commit, as the key itself: a file that is not committed does not
+  # count. Without one, git says so on stderr.
+  if ! git --no-pager show "$commit:./scripts/release-key-changes" > "$work/changes" ||
+    ! grep -aFxq -e "$version $key $new" "$work/changes"; then
+    fail RELEASE_KEY_CHANGED "the release public key of $rev is not that of $tag
+scripts/release-key-changes at $rev has no line '$version $key $new'"
+  fi
+  echo "Release key: CHANGED since $tag, as registered for $version: $key -> $new"
 else
   echo "Release key: the same as in $tag"
 fi

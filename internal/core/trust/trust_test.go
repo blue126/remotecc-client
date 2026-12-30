@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -264,19 +265,27 @@ func TestKeySetText(t *testing.T) {
 	}
 }
 
+// builtInBundleKeyIDs are the key ids of embeddedBundleKeys, in ascending order.
+// Whoever changes the keys changes this line too, so that no key comes in or
+// goes unseen.
+var builtInBundleKeyIDs = []string{"A02AEA0A9D7907C6"}
+
 func TestEmbeddedBundleKeys(t *testing.T) {
 	set, err := parseBundleKeys(embeddedBundleKeys)
 	if err != nil {
 		t.Fatalf("the embedded key set is malformed: %v", err)
 	}
 	embedded := EmbeddedBundleKeys()
-	if n := len(embedded.keys); n != len(set.keys) || n != 1 {
-		t.Fatalf("embedded set has %d keys, want the issuer's one key", n)
+	if n := len(embedded.keys); n != len(set.keys) {
+		t.Errorf("the embedded set has %d keys, the constant %d", n, len(set.keys))
 	}
+	var ids []string
 	for id := range embedded.keys {
-		if id.String() != "A02AEA0A9D7907C6" {
-			t.Errorf("embedded key id = %s, want A02AEA0A9D7907C6", id)
-		}
+		ids = append(ids, id.String())
+	}
+	slices.Sort(ids)
+	if !slices.Equal(ids, builtInBundleKeyIDs) || len(ids) == 0 {
+		t.Errorf("embedded key ids = %q, want %q", ids, builtInBundleKeyIDs)
 	}
 	k := newTestKey(1)
 	for name, set := range map[string]BundleKeys{"embedded": EmbeddedBundleKeys(), "zero": {}, "empty": setOf(t)} {

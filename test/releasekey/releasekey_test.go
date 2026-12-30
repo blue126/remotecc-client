@@ -17,6 +17,7 @@ import (
 const (
 	script  = "scripts/check-release-key"
 	keyFile = "internal/core/trust/releasekey.go"
+	changes = "scripts/release-key-changes"
 )
 
 // Two keys in the form of the second line of a minisign public key file.
@@ -230,6 +231,85 @@ func TestPreviousRelease(t *testing.T) {
 		r.expect("", "the same as in "+r.prefix+"1.9.0\n", "1.10.0", r.prefix+"1.10.0")
 		r.expect("RELEASE_KEY_CHANGED", r.prefix+"1.8.0\n", "1.9.0")
 	}
+}
+
+// A changed key passes only when the commit to be released has the line of
+// exactly this version, the old key and the new one (R9.15, R9.16).
+func TestRegisteredChange(t *testing.T) {
+	keyC := "RWS" + strings.Repeat("C", 53)
+	const refused = "RELEASE_KEY_CHANGED"
+	good := "1.1.0 " + keyA + " " + keyB
+	real, err := os.ReadFile(filepath.Join("../..", changes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct{ text, code string }{
+		"registered":             {good + "\n", ""},
+		"in the real file":       {string(real) + good + "\n", ""},
+		"among others":           {"# x\n\n1.0.0 " + keyC + " " + keyA + "\n" + good + "\n1.2.0 " + keyB + " " + keyC + "\n", ""},
+		"no line feed":           {good, ""},
+		"no file":                {"", refused},
+		"the real file":          {string(real), refused},
+		"other version":          {"1.2.0 " + keyA + " " + keyB + "\n", refused},
+		"longer version":         {"11.1.0 " + keyA + " " + keyB + "\n", refused},
+		"version as a pattern":   {"1x1.0 " + keyA + " " + keyB + "\n", refused},
+		"other old key":          {"1.1.0 " + keyC + " " + keyB + "\n", refused},
+		"other new key":          {"1.1.0 " + keyA + " " + keyC + "\n", refused},
+		"the wrong way round":    {"1.1.0 " + keyB + " " + keyA + "\n", refused},
+		"a comment":              {"# " + good + "\n", refused},
+		"more on the line":       {good + " # the owner agreed\n", refused},
+		"space before":           {" " + good + "\n", refused},
+		"two spaces":             {"1.1.0  " + keyA + " " + keyB + "\n", refused},
+		"CRLF":                   {good + "\r\n", refused},
+		"the three on two lines": {"1.1.0 " + keyA + "\n" + keyB + "\n", refused},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for _, sub := range []string{"client", ""} {
+				r := newRepo(t, sub)
+				r.write(keyFile, source(keyA))
+				r.commit("1.0.0")
+				r.write(keyFile, source(keyB))
+				r.write(changes, tc.text)
+				r.commit()
+				want := "CHANGED since " + r.prefix + "1.0.0, as registered for 1.1.0: " + keyA + " -> " + keyB
+				if tc.code != "" {
+					want = "has no line '" + good + "'"
+				}
+				r.expect(tc.code, want, "1.1.0")
+			}
+		})
+	}
+}
+
+// The line counts in the commit that is checked, not in the files or in another
+// commit, and only for the change itself: the next version has the same key as
+// the one before it.
+func TestRegisteredChangeOfTheCommit(t *testing.T) {
+	r := newRepo(t, "client")
+	r.write(keyFile, source(keyA))
+	r.commit("1.0.0")
+	r.write(keyFile, source(keyB))
+	without := r.commit()
+	r.write(changes, "1.1.0 "+keyA+" "+keyB+"\n")
+	r.expect("RELEASE_KEY_CHANGED", "", "1.1.0") // not committed
+	r.git("add", "-A")
+	r.expect("RELEASE_KEY_CHANGED", "", "1.1.0")
+	with := r.commit()
+	r.expect("", "as registered", "1.1.0", with)
+	r.expect("RELEASE_KEY_CHANGED", "", "1.1.0", without)
+
+	r.git("tag", r.prefix+"1.1.0", with)
+	r.write(changes, "")
+	r.commit()
+	r.expect("", "the same as in client/v1.1.0", "1.2.0")
+	// Continued after its tag was made.
+	r.expect("", "as registered", "1.1.0", with)
+	// The way back is another change.
+	r.write(keyFile, source(keyA))
+	r.write(changes, "1.1.0 "+keyA+" "+keyB+"\n")
+	r.commit()
+	r.expect("RELEASE_KEY_CHANGED", "", "1.2.0")
 }
 
 // A release that is continued after its tag was made is not compared with
