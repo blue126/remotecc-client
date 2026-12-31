@@ -214,6 +214,43 @@ shasum <dirs>/<a>/known_hosts <dirs>/<a>/ssh_config | sed 's|  .*/|  |' > "$E/a-
 
 **再装开发构建。** 装过发布版之后，开发构建低于已见最高版本，会一直被拒绝，卸载也不清除这个记录。测试 Mac 上先卸载，再 `sudo rm "$ROOT/antirollback.json"`，然后安装。先删记录再卸载不行：有安装而没有记录时，install 与 uninstall 都会报错。员工的电脑上不要这样做：这个记录挡住旧版本和旧设备包。
 
+## 一（再续）、自更新（4.13）
+
+更新、自动退回和拒绝伪造版本，在真的 Mac 上以 root 走一遍。第一个签名版本公开之前做，改过客户端的更新、验签、安装或守护进程后重做。
+
+**测试版本。** 用待发布的源码在本机构建，只换两处：内置的发布公钥换成一次性的测试公钥；C、D 收到的 Hub 公钥翻转一位，所以没有握手。版本号高于公开的版本，低于下一个正式版本，从 A 到 F 依次升高。每个版本配清单，用测试私钥签名，签完就删掉私钥。它们只留在本机，不上传。
+
+| 版本 | 是什么 |
+| --- | --- |
+| A | 正常，更新的起点 |
+| B | 正常 |
+| C | 永远连不上 |
+| D | 只在试运行（第一个参数是 `__trial`）时连得上 |
+| F | 正常，但清单由另一把测试密钥签名；另有 `make installer` 生成的 `install.sh` |
+
+**放入一个版本。** 下载地址写死在程序里，所以测试版本用手放进去：停下守护进程（`sudo launchctl unload <plist>`），清空 `$ROOT/staged/`，把程序（0755）、`remotecc-release.json` 和 `.minisig`（0644）放进去，都属 root，再启动（`sudo launchctl load <plist>`）。守护进程启动时按与下载相同的规则检查它们。是否接受了，看 `remotecc check-update --json` 的 `pending_update`：公开的最新版本没有清单时，它的 `code` 是 `UPDATE_FETCH_FAILED`，但不影响已经放入的版本。
+
+**开始前：** 装着公开的版本，`remotecc verify` 得 `CONNECTION_VERIFIED`，“下载”里有这台设备的 v3 设备包，并把现在的程序存一份。中途不要换网络，也不要让电脑睡眠。各项按顺序做，有一项不符就停，直接做最后一项：
+
+| 项 | 做法 | 核对 |
+| --- | --- | --- |
+| 没有清单的 Release | 从 A 的目录安装 A，公开的最新版本还没有签名时运行 `remotecc check-update --json` | `UPDATE_FETCH_FAILED`，`pending_update` 是 `null`；仍是 A，`staged/` 里没有文件 |
+| 更新成功 | 放入 B，运行 `remotecc apply-update --json` | `OK`；`daemon_version` 是 B，`update_problem` 是 `null`；`daemon.log` 有 `update_self_check_passed` |
+| 试运行失败 | 放入 C，`apply-update` | 约 2 分钟后 `UPDATE_TRIAL_FAILED`；仍是 B，`last_handshake` 是新的；`antirollback.json` 的 `rejected_releases` 有 C |
+| 自检失败，自动退回 | 放入 D，`apply-update` | `OK`；约 4 分钟内 `daemon_version` 回到 B，`update_problem` 是 `UPDATE_ROLLED_BACK`，`remotecc` 的状态页有“更新已回退”；`daemon.log` 有 `update_rolled_back`、`update_rejected`；`rejected_releases` 有 D |
+| 不再尝试 | 再放入一次 D | `daemon.log` 有 `update_discarded`；`pending_update` 是 `null`，`apply-update` 得 `UPDATE_BUSY`；仍是 B |
+| 伪造签名，install | 在 F 的目录里运行 `sudo ./remotecc install` | `BINARY_SIGNATURE_INVALID`；安装目录、plist、`~/.ssh/config` 不变（守护进程自己写的 `daemon.log` 除外） |
+| 伪造签名，安装脚本 | 运行 F 的 `install.sh`，`curl` 用从本机取文件的替身 | 退出码不是 0，`BINARY_SIGNATURE_INVALID`；仍是 B，守护进程没有重新启动过 |
+| 恢复 | 用装着的程序卸载，再删 `$ROOT/antirollback.json`、`/usr/local/bin/remotecc-release.json` 与 `.minisig`、测试版本，然后运行公开的安装命令；下载不了时，用存好的那份安装 | `INSTALLED`；`daemon_version` 是公开的版本，`verify` 通过；`highest_release` 和 `rejected_releases` 里没有测试版本，`versions/` 里只有公开的版本 |
+
+中途换了网络时，C 会得到 `NO_RECENT_HANDSHAKE`，D 会退回但没有 `update_rejected`：不算失败，也不能算通过，网络稳定后重做这一项。
+
+**正式版本之间的更新。** 装着一个签名的正式版本，下一个正式版本公开以后做一次，这次由客户端自己从 GitHub 下载：
+
+| 项 | 做法 | 核对 |
+| --- | --- | --- |
+| 真实更新 | 用 mosh 进入工作区，在里面运行每秒加一的计数器；在本机运行 `remotecc check-update --json`，再运行 `remotecc apply-update --json` | 都是 `OK`；`daemon_version` 是新版本，`update_problem` 是 `null`；同一个 mosh 会话继续计数，没有从头开始 |
+
 ## 二、安装后的守护进程
 
 以下各项要求守护进程已由安装注册并运行（Story 1.13 的 `sudo remotecc install --allow-dev-build <测试设备包>`）；安装角色完成前只能做第一节。
@@ -312,6 +349,8 @@ ifconfig <新 utun>
 | 一（再续）、卸载（3.4） | 2026-12-16 | 27.2.1 | 开发构建 0.0.0-dev（客户端代码同 120bc6e；记录时检出 4e425e1） | 通过（一名测试员工）：未提权 `NEEDS_ADMIN`（终端 `Run: sudo remotecc uninstall`，`--json` 有 `"command"`），多余参数 `INVALID_ARGUMENT`，两者守护进程与安装目录不变；`uninstall --json` 得 `OK`、`"stage":"uninstalled"`、`archive` 为 UTC 时间戳；服务与 plist 不在，少了守护进程的 utun4 与到 192.0.2.10 的主机路由；安装目录只剩 `antirollback.json`、`install.lock`、`daemon.lock`，`antirollback.json` 不变；`~/.ssh/config` 只少托管段、权限不变；归档 0700、属员工、无 `client-key`、无私钥；输出和终端日志都不含 `client-key` 或 `wg.key`；再次卸载 `already uninstalled`；重装后终端输出有 `Employee files archived to:`。未做：“回滚后卸载”（3.5，需旧隧道，与 3.2 一起）；可选的卸载后装旧包或旧版本 | 本工作区 `.realmac-evidence/run3/`（不入库） run3-20261216T000531.log、snap/ |
 | 一（再续）、同一台 Mac 上旧设备 ID 的清理（3.6） | 2026-12-16 | 27.2.1 | 同上 | 通过：A、B 是两个测试员工的设备包（wsctl 一名员工只有一个设备，客户端不比较员工 ID）。换装 B 得 `INSTALLED`，只剩 B 的托管段、其余逐字节不变，A 的目录归档（无 `client-key`，`known_hosts`、`ssh_config` 与原文件相同），detail 与 install.log 各有 `other device` 和托管段删除两行；再次运行无变化；B 的目录有子目录时装回 A 得 `STATE_PATH_UNSAFE`，下一步是那句专门的说明，`~/.ssh/config` 为 A、B、原文，B 的目录未归档，`ssh <A 的员工 ID>-vm` 可用；B 的托管段移到开头后卸载得 `OK`，两段都删（`the 2 managed blocks … (devices <B>, <A>)`），`~/.ssh/config` 与原文件相同，只剩 `.archive`，无私钥。脚本里 B 目录的 `ls -laR` 比对报 FAIL：原清单含 `..` 一行，装回 A 新建了 A 的目录，`..` 必然变；本次未能单独核对其余各行（测完已清理），清单已改为去掉 `..` | 同上 |
 | 一（再续）、发布签名核对与防降级（4.6） |  |  |  | 未做：第一次正式发布转公开之前，由负责人签草稿的清单后做 |  |
+| 一（再续）、自更新：测试版本（4.13） |  |  |  | 未做：门禁启用和第一次签名发布之前，在负责人的 Mac 上做 |  |
+| 一（再续）、自更新：正式版本之间（4.13） |  |  |  | 未做：第二个签名的正式版本公开以后做 |  |
 | 二、1 被杀后重新可连 | 2026-12-07 | 27.2.1 | 6a28797 | 通过：0.284 s，新 pid，无 `ALREADY_RUNNING`、无 `.stage-*` 残留 | 负责人开发机 `.realmac-evidence/`（不入库） daemon-checks-* |
 | 二、2 登录前握手 | 2026-12-08 |  |  | 不要求，未做（负责人 2026-12-08 决定：员工总是登录后才用 remotecc，登录后很快连上即可） |  |
 | 二、3 lsof | 2026-12-07 | 27.2.1 | 6a28797 | 通过：只有 UDP，无 TCP、无 LISTEN；本地只有控制端点（lsof 显示其绑定时的 `run/.stage-…/remotecc.sock` 路径，`run/` 下无残留） | 负责人开发机 `.realmac-evidence/`（不入库） daemon-checks-* |
