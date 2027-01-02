@@ -76,7 +76,7 @@ The first check that fails decides the result code; later ones do not run.
 
 A manifest that passes steps 1 to 3 raises the highest version recorded on this computer to its `version`, if that is higher, even when step 4 refuses it. An update that was downloaded and is lower than the new highest version is removed.
 
-The same version is not a downgrade. Nothing is downloaded for it, nor for a version that has no program for this platform or that failed on this computer before; the result is `OK`. When the running version or the recorded highest one cannot be read as a version, step 4 cannot be decided and the update is refused with `INTERNAL_ERROR`.
+The same version is not a downgrade. Nothing is downloaded for it, nor for a version that has no program for this platform or that was rejected on this computer; the result is `OK`. When the running version or the recorded highest one cannot be read as a version, step 4 cannot be decided and the update is refused with `INTERNAL_ERROR`.
 
 The bytes that were verified in step 1 are the bytes that are parsed in step 2.
 
@@ -135,13 +135,18 @@ Unknown fields are ignored. The exit code is that of the result code, 0 for `OK`
 
 | What happened | Result code | The update |
 | --- | --- | --- |
-| The trial run failed (a crash, no valid report, another version, no handshake, 120 seconds are over), and then the running version completes a handshake within 120 seconds; none of the rows below applies | `UPDATE_TRIAL_FAILED` | Removed, and rejected on this computer for good |
+| The trial run failed by the fault of the program (a crash, no valid report, another version, `OK` with an exit code other than 0, `INTERNAL_ERROR`), and then the running version completes a handshake within 120 seconds; none of the rows below the next one applies | `UPDATE_TRIAL_FAILED` | Removed, and rejected on this computer for good |
+| The same, but the new version only did not connect: it reports any other code, or 120 seconds are over | `UPDATE_TRIAL_FAILED` | The first time kept, and the [failure recorded](#two-failures). The second time removed, and rejected on this computer for good |
 | It failed, and the running version does not complete a handshake either | `NO_RECENT_HANDSHAKE`, `TUNNEL_DOWN` or `ROUTE_CONFLICT` | Kept |
 | The employee is disconnected when it has failed, or disconnects before the verdict | `TUNNEL_DOWN` | Kept |
 | It failed, and from the start of the trial run until 6 seconds after the handshake of the running version the network changed, the computer woke, or the employee selected a route, even the same one | `NO_RECENT_HANDSHAKE` | Kept |
 | The new version reports `ROUTE_CONFLICT` or `INSTALL_PATH_UNSAFE` | The code that it reports | Kept |
 | The program could not be started, or the running version could not take its tunnel down | `INTERNAL_ERROR` | Kept |
-| The version could not be recorded as rejected | `INTERNAL_ERROR` | Removed; it may be downloaded again |
+| The failure or the rejection could not be recorded | `INTERNAL_ERROR` | Removed; it may be downloaded again |
+
+### Two failures
+
+A version that did not connect although the previous one could may have met an outage of the Hub, or of the way to it, which ended in between: the computer does not get to know of one. So the first such failure of a version, in its trial run or its [self-check](#switch-and-return), only goes into the optional member `failed_releases` of `antirollback.json` (see [antirollback-v1.schema.json](antirollback-v1.schema.json)). The version is offered again, and is installed only when the employee confirms once more. With the second failure, of either kind, the version is rejected on this computer for good. An entry stays after an update that worked, which does no harm: it says something about that version alone.
 
 ## Switch and return
 
@@ -170,7 +175,7 @@ When one of the steps 1 to 4 fails, it removes the record and goes on. When the 
 | Running version | Record | What it does |
 | --- | --- | --- |
 | `to` | `trying`, 1st to 3rd start | Adds 1 to `starts`, connects, and checks itself |
-| `to` | `trying`, 4th start | Returns at once, before it connects |
+| `to` | `trying`, 4th start | Adds 1 to `starts`, and returns at once, before it connects |
 | `to` | `returned` | Goes on with the return, which was interrupted |
 | `from` | `trying` | `current` did not change, or `returned` could not be recorded: removes the record |
 | `from` | `returned` | Connects. Judges the new version, unless `upset` or `judged` is true |
@@ -180,7 +185,7 @@ When one of the steps 1 to 4 fails, it removes the record and goes on. When the 
 
 **The return.** Without a handshake in time, whatever the reason, the new version waits 6 seconds more for a change of the network that is reported late. If there is a handshake by then, the self-check has passed after all. Otherwise it writes `returned` to the record, with `"upset":true` if from its start the network changed, the computer woke or the employee selected a route, or if the self-check ended with `ROUTE_CONFLICT`: another interface that holds the addresses is not the fault of the new version; points `current` at `from`; and restarts. When the record cannot be written, it returns all the same. When `current` cannot be changed, or the program of `from` is not there, it removes the record, stays and goes on connecting.
 
-**The judgement.** The previous version, running again, writes `"judged":true` to the record before it waits, so that it judges once. It rejects the new version on this computer for good when it completes a handshake within 120 seconds of its start and nothing has changed, as above, until 6 seconds after that. In every other case, an end of the daemon included, the new version is not rejected, and may be downloaded again.
+**The judgement.** The previous version, running again, writes `"judged":true` to the record before it waits, so that it judges once. The new version has failed when the previous one completes a handshake within 120 seconds of its start and nothing has changed, as above, until 6 seconds after that. It is rejected on this computer for good if that was its [second failure](#two-failures), or if `starts` is 4: it has started again and again without passing its self-check, which is not the fault of the network. Otherwise the failure is recorded, and the new version may be downloaded again. In every other case, an end of the daemon included, nothing is recorded, and it may be downloaded again as well.
 
 From the switch to the restart, during the self-check and during the judgement, `check-update` and `apply-update` return `UPDATE_BUSY`, and automatic checks are left out.
 

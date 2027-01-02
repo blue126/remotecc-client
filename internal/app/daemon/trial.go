@@ -70,7 +70,8 @@ type trialRun struct {
 
 	done chan struct{} // closed when the rest is final
 	// err is nil when it passed. It matches update.ErrTrialFailed when the new
-	// version failed; recovery then waits for a handshake of this one.
+	// version failed, and update.ErrTrialOffline too when it only did not
+	// connect; recovery then waits for a handshake of this one.
 	err      error
 	recovery *waiter
 	upsets   int // of the controller, when it began
@@ -186,8 +187,11 @@ func (c *controller) runProgram(t *trialRun) error {
 		return trialError(codes.RouteConflict, "another interface has the addresses", nil)
 	case codeReason(codes.InstallPathUnsafe):
 		return trialError(codes.InstallPathUnsafe, "the install directory is unsafe", nil)
+	// The fault is that of the program, whatever the network does.
+	case reasonNoReport, reasonVersion, reasonExit, reasonOutput, codeReason(codes.InternalError):
+		return update.ErrTrialFailed
 	}
-	return update.ErrTrialFailed
+	return update.ErrTrialOffline // it reports so, or the time was up
 }
 
 // judge returns why the trial run of version that ended with res did not

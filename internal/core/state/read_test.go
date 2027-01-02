@@ -31,7 +31,7 @@ func TestFieldsAreTheClosedList(t *testing.T) {
 		reflect.TypeFor[Employee]():        {"kind", "value"},
 		reflect.TypeFor[Device]():          {"client_public_key", "desktop_url", "device_address", "device_id", "endpoints", "gateway", "hub_public_key", "mtu", "schema_version", "tls_certificate_sha256", "vm_hostname"},
 		reflect.TypeFor[bundle.Endpoint](): {"host", "name"},
-		reflect.TypeFor[AntiRollback]():    {"highest_release", "issued_at", "rejected_releases", "schema_version"},
+		reflect.TypeFor[AntiRollback]():    {"failed_releases,omitempty", "highest_release", "issued_at", "rejected_releases", "schema_version"},
 	}
 	for typ, names := range want {
 		if got := jsonFields(typ); !slices.Equal(got, names) {
@@ -371,10 +371,10 @@ func TestFieldBoundaries(t *testing.T) {
 			{"mtu", "1279"}, {"mtu", "1501"}, {"mtu", "1280.0"}, {"mtu", "1.28e3"}, {"mtu", `"1280"`}, {"mtu", "-1280"}, {"mtu", "99999999999999999999"},
 		}},
 		{2, []edits{
-			{"highest_release", `""`}, {"rejected_releases", `[]`}, {"rejected_releases", `[""]`}, {"issued_at", `{}`},
+			{"highest_release", `""`}, {"rejected_releases", `[]`}, {"rejected_releases", `[""]`}, {"failed_releases", `[]`}, {"failed_releases", `["1.2.5"]`}, {"issued_at", `{}`},
 			{"issued_at", record("a", "0001-01-01T00:00:00Z")}, {"issued_at", record("a"+strings.Repeat("-", 27), "9999-12-31T23:59:59Z")}, {"issued_at", record("a", "2024-02-29T00:00:00Z")},
 		}, []edits{
-			{"highest_release", "null"}, {"rejected_releases", `[1]`}, {"rejected_releases", `[null]`}, {"rejected_releases", `"1.2.3"`}, {"rejected_releases", `["a",["b"]]`},
+			{"highest_release", "null"}, {"rejected_releases", `[1]`}, {"rejected_releases", `[null]`}, {"rejected_releases", `"1.2.3"`}, {"rejected_releases", `["a",["b"]]`}, {"failed_releases", "null"}, {"failed_releases", `[1]`}, {"failed_releases", `"1.2.3"`},
 			{"issued_at", record("", "2026-11-20T08:00:00Z")}, {"issued_at", record("A", "2026-11-20T08:00:00Z")}, {"issued_at", record("a"+strings.Repeat("-", 28), "2026-11-20T08:00:00Z")},
 			{"issued_at", record("a", "")}, {"issued_at", record("a", "0000-12-31T23:59:59Z")}, {"issued_at", record("a", "2026-11-20T08:00:00.5Z")}, {"issued_at", record("a", "2026-11-20T08:00:00,5Z")},
 			{"issued_at", record("a", "2026-11-20T08:00:00+00:00")}, {"issued_at", record("a", "2026-11-20 08:00:00Z")}, {"issued_at", record("a", "2026-02-29T00:00:00Z")},

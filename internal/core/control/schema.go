@@ -109,7 +109,7 @@ func Constraints() ConstraintTable {
 			{Object: status, Field: "problem", Pattern: codePattern,
 				Description: "Result code for why there is no tunnel although one is wanted, when the employee can do something about it: ROUTE_CONFLICT (another network interface holds the workspace or device address; the daemon connects again by itself once it is free). null otherwise. Absent from a daemon before Story 2.2. More codes may be added."},
 			{Object: status, Field: "update_problem", Pattern: codePattern,
-				Description: "Result code for what went wrong with the last update: UPDATE_ROLLED_BACK (the new version did not connect after the switch, and the previous one runs again), until another update waits to be installed. It does not depend on the tunnel. null otherwise. Absent from a daemon before Story 4.4. More codes may be added."},
+				Description: "Result code for what went wrong with the last update: UPDATE_ROLLED_BACK (the new version did not connect after the switch, and the previous one runs again), until an update waits to be installed, which may be the same version again. It does not depend on the tunnel. null otherwise. Absent from a daemon before Story 4.4. More codes may be added."},
 
 			{Object: logs, Field: "lines",
 				Description: "Whole lines of the daemon's log, oldest first, without their newlines; each is a JSON object as the daemon wrote it. Empty when there is no log."},

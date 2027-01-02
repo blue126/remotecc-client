@@ -203,6 +203,8 @@ func AntiRollbackConstraints() Table {
 				Description: "Highest verified release version; the empty string when there is none."},
 			{Object: record, Field: "rejected_releases",
 				Description: "Release versions that must not be installed; may be an empty array."},
+			{Object: record, Field: "failed_releases",
+				Description: "Release versions that could not connect once, in a trial run or a self-check, although the version before could. The next time, such a version is added to rejected_releases. Absent means an empty array."},
 			{Object: record, Field: "issued_at",
 				Description: "Highest issue time seen for each device, used to refuse older device bundles; may be an empty object."},
 		},
@@ -246,6 +248,7 @@ func Examples() (State, Device, AntiRollback) {
 		SchemaVersion:    schemaVersion,
 		HighestRelease:   "1.2.3",
 		RejectedReleases: []string{"1.2.4"},
+		FailedReleases:   []string{"1.2.5"},
 		IssuedAt:         map[string]string{id: "2026-11-20T08:00:00Z"},
 	}
 	return s, d, a

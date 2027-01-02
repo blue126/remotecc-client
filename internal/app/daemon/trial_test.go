@@ -197,6 +197,17 @@ func (e *trialEnv) wantBlamed() {
 	}
 }
 
+// wantSuspected checks that the version still waits, and that its failure was
+// recorded.
+func (e *trialEnv) wantSuspected() {
+	e.t.Helper()
+	e.wantWrites(1)
+	e.wantPending("1.3.0")
+	if a, err := e.store().AntiRollback(); err != nil || len(a.RejectedReleases) != 0 || !slices.Equal(a.FailedReleases, []string{"1.3.0"}) {
+		e.t.Errorf("%+v, %v", a, err)
+	}
+}
+
 // wantLogged checks that the log has the line.
 func (e *trialEnv) wantLogged(line string) {
 	e.t.Helper()
@@ -395,12 +406,11 @@ func TestTrialFails(t *testing.T) {
 		"more output":    {reported(goodReport+goodReport, 0), "no_report"},
 		"other format":   {reported(`{"trial":2,"version":"1.3.0","code":"OK"}`, 0), "no_report"},
 		"unknown code":   {reported(`{"trial":1,"version":"1.3.0","code":"MARKER"}`, 0), "no_report"},
-		"no handshake":   {reported(`{"trial":1,"version":"1.3.0","code":"NO_RECENT_HANDSHAKE"}`, 7), "no_recent_handshake"},
+		"its own error":  {reported(`{"trial":1,"version":"1.3.0","code":"INTERNAL_ERROR"}`, 1), "internal_error"},
 		"other version":  {reported(`{"trial":1,"version":"1.3.1","code":"OK"}`, 0), "version_mismatch"},
 		"exit status":    {reported(goodReport, 1), "exit_status"},
 		"too much":       {failing(port.ErrOutputLimit), "output"},
 		"output is held": {failing(port.ErrOutputIncomplete), "output"},
-		"hangs":          {nil, "timeout"},
 	}, func(t *testing.T, tc struct {
 		result func() (port.Result, error)
 		reason string
@@ -408,17 +418,8 @@ func TestTrialFails(t *testing.T) {
 		e := staged(t, func(e *trialEnv) { e.current("1.2.3") })
 		before := e.tree()
 		c := e.apply()
-		if tc.result == nil {
-			e.pass(trialBudget - time.Second)
-			c.want("")
-			if len(e.events) != 0 {
-				t.Errorf("events %q", e.events)
-			}
-			e.pass(time.Second)
-		} else {
-			e.result = tc.result
-			e.g.open()
-		}
+		e.result = tc.result
+		e.g.open()
 		e.pass(upsetDelay - time.Second)
 		c.want("")
 		e.pass(time.Second)
@@ -446,6 +447,71 @@ func TestTrialFails(t *testing.T) {
 	if trialBudget != 120*time.Second || recoveryBudget != 120*time.Second {
 		t.Error("the times are not those of R5.4 and R6.2")
 	}
+}
+
+// A version that only could not connect may have met an outage of the Hub. It
+// is kept the first time, and can be tried again.
+func TestTrialFailsTwice(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no current on Windows")
+	}
+	// fail has a trial run fail; hangs lets its time run out.
+	fail := func(e *trialEnv, result func() (port.Result, error)) {
+		e.t.Helper()
+		e.g.close()
+		c := e.apply()
+		if result == nil {
+			e.events = nil
+			e.pass(trialBudget - time.Second)
+			c.want("")
+			if len(e.events) != 0 {
+				e.t.Errorf("events %q", e.events)
+			}
+			e.pass(time.Second)
+		} else {
+			e.result = result
+			e.g.open()
+		}
+		e.pass(upsetDelay)
+		c.want("UPDATE_TRIAL_FAILED")
+		e.wantTunnel("up")
+	}
+	offline := reported(`{"trial":1,"version":"1.3.0","code":"NO_RECENT_HANDSHAKE"}`, 7)
+	each(t, map[string]struct {
+		result func() (port.Result, error)
+		reason string
+	}{
+		"no handshake": {offline, "no_recent_handshake"},
+		"no tunnel":    {reported(`{"trial":1,"version":"1.3.0","code":"TUNNEL_DOWN"}`, 7), "tunnel_down"},
+		"hangs":        {nil, "timeout"},
+	}, func(t *testing.T, tc struct {
+		result func() (port.Result, error)
+		reason string
+	}) {
+		e := staged(t, func(e *trialEnv) { e.current("1.2.3") })
+		fail(e, tc.result)
+		e.wantLogged("update_trial_failed " + tc.reason)
+		e.wantSuspected()
+		fail(e, tc.result)
+		e.wantBlamed()
+		e.do("check-update", "OK") // it is not downloaded again
+		e.wantWrites(0)
+		e.finish()
+	})
+	// The second time it works.
+	bubble(t, func(t *testing.T) {
+		e := staged(t, func(e *trialEnv) { e.current("1.2.3") })
+		fail(e, offline)
+		e.wantSuspected()
+		e.g.close()
+		c := e.apply()
+		e.result = reported(goodReport, 0)
+		e.g.open()
+		c.want("OK")
+		e.wantWrites(switchingWrites)
+		e.pass(restartDelay)
+		e.wantRestart()
+	})
 }
 
 // R6.4: when this version cannot connect either, nobody is to blame.
@@ -736,7 +802,7 @@ func TestUpDuringTrial(t *testing.T) {
 		e.pass(trialBudget - upBudget + 10*time.Second + upsetDelay)
 		c.want("UPDATE_TRIAL_FAILED") // timed out
 		e.wantTunnel("up")
-		e.wantBlamed()
+		e.wantSuspected()
 		e.finish()
 	})
 }

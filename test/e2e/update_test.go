@@ -255,14 +255,30 @@ func trialFails(t *testing.T) {
 	u.installed("1.2.3", "1.2.3")
 }
 
-func (u *updateMachine) wantRejected(want ...string) {
+func (u *updateMachine) antiRollback() state.AntiRollback {
 	u.t.Helper()
 	store, err := state.New(u.fs, roots())
 	if err != nil {
 		u.t.Fatal(err)
 	}
-	if a, err := store.AntiRollback(); err != nil || !slices.Equal(a.RejectedReleases, want) {
-		u.t.Errorf("rejected %q, %v, want %q", a.RejectedReleases, err, want)
+	a, err := store.AntiRollback()
+	if err != nil {
+		u.t.Fatal(err)
+	}
+	return a
+}
+
+func (u *updateMachine) wantRejected(want ...string) {
+	u.t.Helper()
+	if got := u.antiRollback().RejectedReleases; !slices.Equal(got, want) {
+		u.t.Errorf("rejected %q, want %q", got, want)
+	}
+}
+
+func (u *updateMachine) wantFailed(want ...string) {
+	u.t.Helper()
+	if got := u.antiRollback().FailedReleases; !slices.Equal(got, want) {
+		u.t.Errorf("failed %q, want %q", got, want)
 	}
 }
 
@@ -343,7 +359,8 @@ func (c fastClock) NewTimer(d time.Duration) port.Timer {
 // updatesAndReturns updates from 1.2.3 to 1.3.0: the one daemon ends and the
 // other starts, and a UDP session through the tunnel goes on with the same
 // addresses and ports. Then it updates to 1.4.0, which cannot connect after
-// its trial run: 1.3.0 is back by itself, rejects 1.4.0 and says so (R5.7 to
+// its trial run: 1.3.0 is back by itself and says so. As it was the first
+// time, 1.4.0 is not rejected, and waits to be installed again (R5.7 to
 // R5.10, R6.9, R6.10, R6.13, R6.14).
 func updatesAndReturns(t *testing.T) {
 	noCurrentYet(t)
@@ -433,10 +450,14 @@ func updatesAndReturns(t *testing.T) {
 	m.want("up", "OK")
 	m.session("after the return", true)
 	m.connected(begin)
+	if code, s := m.do("status"); code != "OK" || s.PendingUpdate != nil || s.UpdateProblem == nil || *s.UpdateProblem != codes.UpdateRolledBack {
+		t.Errorf("status %s, %+v", code, s)
+	}
 	// Until it has found out who was to blame, this is UPDATE_BUSY.
 	eventually(t, m.ctx, "the verdict", func() bool { code, _ := m.do("check-update"); return code == "OK" })
-	u.wantRejected("1.4.0")
-	if code, s := m.do("status"); code != "OK" || s.PendingUpdate != nil || s.UpdateProblem == nil || *s.UpdateProblem != codes.UpdateRolledBack {
+	u.wantRejected()
+	u.wantFailed("1.4.0")
+	if code, s := m.do("status"); code != "OK" || s.PendingUpdate == nil || *s.PendingUpdate != "1.4.0" || s.UpdateProblem != nil {
 		t.Errorf("status %s, %+v", code, s)
 	}
 }

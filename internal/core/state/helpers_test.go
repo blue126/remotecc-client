@@ -223,6 +223,7 @@ func raiseHighest(s *Store) error {
 	return s.RaiseHighestRelease("1.2.4", func(string, string) (bool, error) { return true, nil })
 }
 func reject(s *Store) error { return s.RejectRelease("1.3.0") }
+func fail(s *Store) error   { _, err := s.FailRelease("1.3.0"); return err }
 
 // target is a state file and what may be done with it.
 type target struct {
@@ -237,7 +238,7 @@ func targets() []target {
 	return []target{
 		{"state", baseState, func(f paths.StateFileSet) paths.File { return f.State }, []func(*Store) error{readState}, []func(*Store) error{setRoute, setCheck, setSwitch}},
 		{"device", baseDevice, func(f paths.StateFileSet) paths.File { return f.Device }, []func(*Store) error{readDevice}, nil},
-		{"record", baseRecord, func(f paths.StateFileSet) paths.File { return f.AntiRollback }, []func(*Store) error{readRecord, readIssued}, []func(*Store) error{raise, raiseHighest, reject}},
+		{"record", baseRecord, func(f paths.StateFileSet) paths.File { return f.AntiRollback }, []func(*Store) error{readRecord, readIssued}, []func(*Store) error{raise, raiseHighest, reject, fail}},
 	}
 }
 

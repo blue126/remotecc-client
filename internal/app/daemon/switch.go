@@ -155,11 +155,15 @@ func (c *controller) judge(guilty bool) {
 		c.updater.Acquit()
 		return
 	}
-	if err := c.updater.Blame(); err != nil {
+	rejected, err := c.updater.Blame()
+	switch {
+	case err != nil:
 		c.log.failed(slog.LevelWarn, msgRejectFailed, "", causeOf(err))
-		return
+	case rejected:
+		c.log.change(msgUpdateRejected, "")
+	default:
+		c.log.change(msgUpdateSuspected, "")
 	}
-	c.log.change(msgUpdateRejected, "")
 }
 
 // restartIn has the daemon end in d, and Run return ErrRestart. If the daemon

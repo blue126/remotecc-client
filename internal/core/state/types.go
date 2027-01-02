@@ -116,6 +116,9 @@ type AntiRollback struct {
 	HighestRelease string `json:"highest_release"`
 	// RejectedReleases are releases that must not be installed.
 	RejectedReleases []string `json:"rejected_releases"`
+	// FailedReleases are releases that could not connect once although the
+	// version before could. The next time they are rejected.
+	FailedReleases []string `json:"failed_releases,omitempty"`
 	// IssuedAt is the highest issue time seen per device ID, as UTC RFC 3339
 	// with seconds.
 	IssuedAt map[string]string `json:"issued_at"`
@@ -432,21 +435,18 @@ func decodeAntiRollback(d document) (AntiRollback, bool) {
 	if !d.readable() {
 		return AntiRollback{}, false
 	}
-	a := AntiRollback{SchemaVersion: d.version, RejectedReleases: []string{}, IssuedAt: map[string]string{}}
+	a := AntiRollback{SchemaVersion: d.version, IssuedAt: map[string]string{}}
 	var ok bool
 	if a.HighestRelease, ok = d.fields.text("highest_release"); !ok {
 		return AntiRollback{}, false
 	}
-	items, ok := d.fields.array("rejected_releases")
-	if !ok {
+	if a.RejectedReleases, ok = d.fields.texts("rejected_releases"); !ok {
 		return AntiRollback{}, false
 	}
-	for _, item := range items {
-		release, ok := text(item)
-		if !ok {
+	if _, there := d.fields["failed_releases"]; there {
+		if a.FailedReleases, ok = d.fields.texts("failed_releases"); !ok {
 			return AntiRollback{}, false
 		}
-		a.RejectedReleases = append(a.RejectedReleases, release)
 	}
 	times, ok := d.fields.object("issued_at")
 	if !ok {

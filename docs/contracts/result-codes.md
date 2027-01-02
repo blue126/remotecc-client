@@ -74,7 +74,7 @@ The result codes of one category share one exit code; only exit code 0 means suc
 | `UPDATE_DOWNGRADE_REJECTED` | 发布清单中的版本低于当前版本或本机已见过的最高版本，已拒绝，当前版本不受影响。 | 无需操作；反复出现时告知管理员。 | 8 |
 | `UPDATE_TOO_LARGE` | 更新文件超过大小上限，下载已中止，当前版本不受影响。 | 无需操作；反复出现时告知管理员。 | 8 |
 | `UPDATE_FETCH_FAILED` | 无法从发布源下载更新，当前版本不受影响。 | 检查网络后重新检查更新；反复出现时告知管理员。 | 8 |
-| `UPDATE_TRIAL_FAILED` | 新版本试运行没有通过，没有切换，仍在使用当前版本。 | 无需操作，这个版本不会再被尝试；需要时把结果码告知管理员。 | 8 |
+| `UPDATE_TRIAL_FAILED` | 新版本试运行没有通过，没有切换，仍在使用当前版本。 | 还提示安装它时，可以稍后再试一次；需要时把结果码告知管理员。 | 8 |
 | `UPDATE_ROLLED_BACK` | 新版本启动后自检没有通过，已自动换回上一版本。 | 无需操作，连接会自动恢复。 | 8 |
 
 ## CLI copy
@@ -133,5 +133,5 @@ The command line shows only English: in a terminal the label, meaning and next s
 | `UPDATE_DOWNGRADE_REJECTED` | Update downgrade refused | The version in the release manifest is older than the current one or the newest this computer has seen; it was refused, and the current version is not affected. | Nothing to do; tell your administrator if it keeps happening. |
 | `UPDATE_TOO_LARGE` | Update too large | The update file exceeds the size limit; the download stopped, and the current version is not affected. | Nothing to do; tell your administrator if it keeps happening. |
 | `UPDATE_FETCH_FAILED` | Update download failed | The update could not be downloaded from the release source; the current version is not affected. | Check the network and check for updates again; tell your administrator if it keeps happening. |
-| `UPDATE_TRIAL_FAILED` | Update trial failed | The new version failed its trial run and was not switched to; the current version stays in use. | Nothing to do; this version will not be tried again. Give the result code to your administrator if needed. |
+| `UPDATE_TRIAL_FAILED` | Update trial failed | The new version failed its trial run and was not switched to; the current version stays in use. | If this version is still offered, you can try once more later. Give the result code to your administrator if needed. |
 | `UPDATE_ROLLED_BACK` | Update rolled back | The new version failed its self-check after starting and the previous version was restored. | Nothing to do; the connection recovers by itself. |

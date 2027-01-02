@@ -119,7 +119,7 @@ Give both commands below a time limit of at least 6 minutes.
    - `daemon_version` is still the old one, without a problem: look for the update again as in 1. If the same version is offered, it was not installed; ask, and try 2 once more, but not a third time: tell the administrator then. If `pending_update` is `null`, the update failed.
    - `code` is `DAEMON_NOT_RUNNING`: wait another minute and look again. If it stays, tell the administrator.
 
-**If the update failed,** the employee still has the version from before. Tell both the employee and the administrator, with the result code if there is one. Do not have step 1 run again: it would install the version that has just failed. If something has to be installed before a fixed version is out, such as a new device bundle, use the command with the [path of the bundle](#the-device-bundle-is-not-found-or-there-are-several). `remotecc check-update --json` finds the fixed version once it is out.
+**If the update failed,** the employee still has the version from before. Tell both the employee and the administrator, with the result code if there is one. Do not have step 1 run again: it would install the version that has just failed. If something has to be installed before a fixed version is out, such as a new device bundle, use the command with the [path of the bundle](#the-device-bundle-is-not-found-or-there-are-several). `remotecc check-update --json` finds the fixed version once it is out. If it offers the same version again, the network may have been to blame: a little later, ask the employee and do 2 once more. After a second failure that version is not offered any more.
 
 ## Good to know
 

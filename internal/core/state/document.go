@@ -124,6 +124,21 @@ func (o object) integer(name string) (int, bool) {
 // object returns the object called name.
 func (o object) object(name string) (object, bool) { return parseObject(o[name]) }
 
+// texts returns the items of the array called name, all of them strings.
+func (o object) texts(name string) ([]string, bool) {
+	items, ok := o.array(name)
+	if !ok {
+		return nil, false
+	}
+	list := make([]string, len(items))
+	for i, item := range items {
+		if list[i], ok = text(item); !ok {
+			return nil, false
+		}
+	}
+	return list, true
+}
+
 // array returns the items of the array called name.
 func (o object) array(name string) ([]jsontext.Value, bool) {
 	if o[name].Kind() != jsontext.KindBeginArray {

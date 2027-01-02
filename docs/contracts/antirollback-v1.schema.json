@@ -21,6 +21,13 @@
         "type": "string"
       }
     },
+    "failed_releases": {
+      "description": "Release versions that could not connect once, in a trial run or a self-check, although the version before could. The next time, such a version is added to rejected_releases. Absent means an empty array.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "issued_at": {
       "description": "Highest issue time seen for each device, used to refuse older device bundles; may be an empty object.",
       "type": "object",
@@ -49,6 +56,9 @@
       "highest_release": "1.2.3",
       "rejected_releases": [
         "1.2.4"
+      ],
+      "failed_releases": [
+        "1.2.5"
       ],
       "issued_at": {
         "demo": "2026-11-20T08:00:00Z"

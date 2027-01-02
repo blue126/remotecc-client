@@ -87,9 +87,9 @@ From the message types, the command table and the constraint table in
   one is wanted: `ROUTE_CONFLICT` while another network interface holds the
   workspace or device address, else null. Since Story 4.4 it carries
   `update_problem`, a result code for what went wrong with the last update:
-  `UPDATE_ROLLED_BACK` after the previous version was restored, until another
-  update waits to be installed, else null. The `code` of the response stays
-  `OK`.
+  `UPDATE_ROLLED_BACK` after the previous version was restored, until an
+  update waits to be installed, which may be the same version again, else
+  null. The `code` of the response stays `OK`.
 
 From the state file types and their constraint tables in
 `internal/core/state`:

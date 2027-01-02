@@ -255,7 +255,9 @@ v0.6.0 及更早的版本把员工状态目录放在 `~/EmployeeWorkspace/remote
 | 伪造签名，安装脚本 | 运行 F 的 `install.sh`，`curl` 用从本机取文件的替身 | 退出码不是 0，`BINARY_SIGNATURE_INVALID`；仍是 B，守护进程没有重新启动过 |
 | 恢复 | 用装着的程序卸载，再删 `$ROOT/antirollback.json`、`/usr/local/bin/remotecc-release.json` 与 `.minisig`、测试版本，然后运行公开的安装命令；下载不了时，用存好的那份安装 | `INSTALLED`；`daemon_version` 是公开的版本，`verify` 通过；`highest_release` 和 `rejected_releases` 里没有测试版本，`versions/` 里只有公开的版本 |
 
-中途换了网络时，C 会得到 `NO_RECENT_HANDSHAKE`，D 会退回但没有 `update_rejected`：不算失败，也不能算通过，网络稳定后重做这一项。
+上表的 C 和 D 是 0.6.0 及更早版本的做法：第一次失败就拒绝。之后的版本第一次连不上只记在 `failed_releases` 里：C 仍在 `pending_update` 里，再 `apply-update` 一次才进 `rejected_releases`；D 退回后 `daemon.log` 有 `update_suspected`，再放入、再失败一次才有 `update_rejected`。
+
+中途换了网络时，C 会得到 `NO_RECENT_HANDSHAKE`，D 会退回，但没有 `update_rejected` 或 `update_suspected`：不算失败，也不能算通过，网络稳定后重做这一项。
 
 **正式版本之间的更新。** 装着一个签名的正式版本，下一个正式版本公开以后做一次，这次由客户端自己从 GitHub 下载：
 

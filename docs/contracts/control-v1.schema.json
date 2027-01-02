@@ -391,7 +391,7 @@
           "pattern": "^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$"
         },
         "update_problem": {
-          "description": "Result code for what went wrong with the last update: UPDATE_ROLLED_BACK (the new version did not connect after the switch, and the previous one runs again), until another update waits to be installed. It does not depend on the tunnel. null otherwise. Absent from a daemon before Story 4.4. More codes may be added.",
+          "description": "Result code for what went wrong with the last update: UPDATE_ROLLED_BACK (the new version did not connect after the switch, and the previous one runs again), until an update waits to be installed, which may be the same version again. It does not depend on the tunnel. null otherwise. Absent from a daemon before Story 4.4. More codes may be added.",
           "type": [
             "string",
             "null"

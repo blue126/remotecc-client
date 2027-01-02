@@ -279,6 +279,43 @@ func TestRejectRelease(t *testing.T) {
 	}
 }
 
+// The first failure is only recorded, and the second one rejects.
+func TestFailRelease(t *testing.T) {
+	e := installed(t)
+	for _, bad := range []string{"", "\xff"} {
+		e.refused(ErrInvalid, func() error { _, err := e.s.FailRelease(bad); return err })
+	}
+	record := replace(t, baseRecord, `"issued_at":`, `"later":{"x":[1.0]},"issued_at":`)
+	e.put(e.files.AntiRollback, record)
+	step := func(version string, rejected bool, want string) {
+		t.Helper()
+		if got, err := e.s.FailRelease(version); got != rejected || err != nil {
+			t.Errorf("%s: %v, %v", version, got, err)
+		}
+		if got := e.raw(e.files.AntiRollback); !sameJSON(t, got, want) {
+			t.Errorf("%s: %s\nwant %s", version, got, want)
+		}
+	}
+	step("1.2.4", true, record) // rejected already
+	once := replace(t, record, `"later":`, `"failed_releases":["1.3.0"],"later":`)
+	step("1.3.0", false, once)
+	both := replace(t, once, `["1.3.0"]`, `["1.3.0","1.3.1"]`)
+	step("1.3.1", false, both)
+	twice := replace(t, both, `"1.3.0-rc.1"`, `"1.3.0-rc.1","1.3.0"`)
+	step("1.3.0", true, twice)
+	step("1.3.0", true, twice)
+	if a, err := e.s.AntiRollback(); err != nil || !slices.Equal(a.FailedReleases, []string{"1.3.0", "1.3.1"}) {
+		t.Errorf("%+v, %v", a, err)
+	}
+	// Other changes keep it.
+	if err := raiseHighest(e.s); err != nil {
+		t.Error(err)
+	}
+	if a, err := e.s.AntiRollback(); err != nil || len(a.FailedReleases) != 2 {
+		t.Errorf("%+v, %v", a, err)
+	}
+}
+
 func TestRaiseIssuedAt(t *testing.T) {
 	const first = "0001-01-01T00:00:00Z"
 	e := newEnv(t)

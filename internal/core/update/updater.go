@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io/fs"
 	"slices"
 	"sync"
@@ -54,6 +55,11 @@ var ErrNotNeeded = errors.New("update: not needed")
 // ErrTrialFailed is what the trial of Apply returns for a version that must
 // not be tried again: it does not work, although this one does.
 var ErrTrialFailed = errors.New("update: the trial run failed")
+
+// ErrTrialOffline is the ErrTrialFailed of a version that only could not
+// connect. The Hub, or the way to it, may have been away just then, which
+// nobody reports. So such a version may be tried once more.
+var ErrTrialOffline = fmt.Errorf("%w: no connection", ErrTrialFailed)
 
 // Config is what an Updater works with. All of it is required.
 type Config struct {
@@ -283,8 +289,10 @@ func (u *Updater) Check(ctx context.Context) error {
 // does nothing and returns UPDATE_BUSY. An update that does not pass the
 // checks is removed. So is one whose trial returns ErrTrialFailed, which is
 // also rejected for good: that is UPDATE_TRIAL_FAILED, or INTERNAL_ERROR when
-// it could not be recorded. After any other error of trial, which it returns,
-// the update stays pending.
+// it could not be recorded. The first ErrTrialOffline of a version is only
+// recorded, unless its self-check has failed before (see Blame): that is
+// UPDATE_TRIAL_FAILED too, and the update stays pending. So it does after any
+// other error of trial, which Apply returns.
 //
 // Once ctx is done, Apply begins no write any more.
 func (u *Updater) Apply(ctx context.Context, trial func(ctx context.Context, program, version string) error) error {
@@ -329,16 +337,34 @@ func (u *Updater) apply(ctx context.Context, trial func(ctx context.Context, pro
 	case ctx.Err() != nil:
 		return internal(whereUpdater, "stopped", ctx.Err())
 	}
-	rejected := u.cfg.Store.RejectRelease(version)
-	cleared := u.clear() // also when it may be downloaded again
-	if rejected != nil {
-		return internal(whereRecord, "cannot be changed", rejected)
-	}
 	failed := &Error{Code: codes.UpdateTrialFailed, Where: whereTrial, Reason: "failed"}
+	rejected, unrecorded := u.fail(version, !errors.Is(err, ErrTrialOffline))
+	if unrecorded == nil && !rejected {
+		return failed
+	}
+	cleared := u.clear() // also when it may be downloaded again
+	if unrecorded != nil {
+		return unrecorded
+	}
 	if cleared != nil {
 		failed.Err = cleared.Err
 	}
 	return failed
+}
+
+// fail records that version failed, and reports whether it is rejected: at
+// once if that is sure to be its fault, otherwise the second time.
+func (u *Updater) fail(version string, sure bool) (rejected bool, _ *Error) {
+	var err error
+	if rejected = sure; sure {
+		err = u.cfg.Store.RejectRelease(version)
+	} else {
+		rejected, err = u.cfg.Store.FailRelease(version)
+	}
+	if err != nil {
+		return false, internal(whereRecord, "cannot be changed", err)
+	}
+	return rejected, nil
 }
 
 func (u *Updater) check(ctx context.Context) *Error {

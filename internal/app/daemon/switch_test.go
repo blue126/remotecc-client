@@ -193,8 +193,38 @@ func TestSelfCheckPasses(t *testing.T) {
 	}
 }
 
+// failedOnce has version have failed before.
+func (e *env) failedOnce(version string) {
+	e.t.Helper()
+	if rejected, err := e.store().FailRelease(version); rejected || err != nil {
+		e.t.Fatalf("%v, %v", rejected, err)
+	}
+	e.own++
+}
+
+// The first time that a new version does not connect, the Hub may have been
+// away. The previous one is back, says so, and finds the new one again.
+func TestSelfCheckFailsOnce(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		e := switched(t, "1.2.3", returned())
+		e.begin()
+		e.pass(upsetDelay)
+		e.wantLogged("update_suspected")
+		e.wantRejected()
+		e.wantUndone(true)
+		e.wantBusy(false)
+		e.wantWrites(2) // the record, and the failure
+		e.publish("1.3.0")
+		e.do("check-update", "OK")
+		e.wantPending("1.3.0")
+		e.wantUndone(false)
+		e.wantWrites(stagingWrites + 1)
+		e.finish()
+	})
+}
+
 // R6.10, R6.13 and R6.14: whatever keeps the new version from connecting, the
-// previous one is back, and rejects it.
+// previous one is back, and rejects it the second time.
 func TestSelfCheckFails(t *testing.T) {
 	each(t, map[string]func(e *switchEnv, broken bool){
 		"no handshake": func(e *switchEnv, broken bool) { e.online = !broken },
@@ -206,6 +236,7 @@ func TestSelfCheckFails(t *testing.T) {
 		},
 	}, func(t *testing.T, set func(e *switchEnv, broken bool)) {
 		e := switched(t, "1.3.0", trying(0))
+		e.failedOnce("1.3.0")
 		set(e, true)
 		e.begin()
 		e.pass(checkBudget + upsetDelay - time.Second)

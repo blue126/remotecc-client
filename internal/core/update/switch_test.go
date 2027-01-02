@@ -627,12 +627,33 @@ func TestJudgement(t *testing.T) {
 		b.resume(DutyJudge)
 		return b
 	}
-	b := judging()
-	if err := b.u.Blame(); err != nil {
-		t.Error(err)
+	blame := func(b *bench, want bool) {
+		t.Helper()
+		if rejected, err := b.u.Blame(); rejected != want || err != nil {
+			t.Errorf("%v, %v", rejected, err)
+		}
 	}
-	b.wantRejected(newVersion)
 	r := release(newVersion)
+	// The first time it is offered again.
+	b := judging()
+	blame(b, false)
+	b.wantRejected()
+	b.wantFailed(newVersion)
+	if !b.u.RolledBack() {
+		t.Error("not rolled back any more")
+	}
+	b.publish(r)
+	b.check("")
+	b.wantStaged(r)
+	if b.u.RolledBack() {
+		t.Error("still rolled back")
+	}
+
+	// The second time it is not.
+	b = judging()
+	b.failedOnce(newVersion)
+	blame(b, true)
+	b.wantRejected(newVersion)
 	b.publish(r)
 	b.check("")
 	b.wantNothing()
@@ -652,10 +673,26 @@ func TestJudgement(t *testing.T) {
 	}
 	b.wantRecord(nil)
 
+	// One that started too often is rejected at once.
+	// The last one that checks itself may still have met an outage.
+	for starts, duty := range map[int]Duty{maxStarts - 2: DutyCheck, maxStarts - 1: DutyReturn} {
+		b = newBench(t)
+		b.installed(newVersion, trying(starts))
+		b.resume(duty)
+		if restart, err := b.u.Return(false); !restart || err != nil {
+			t.Errorf("%v, %v", restart, err)
+		}
+		b.wantRecord(returned(starts + 1))
+		b.cfg.Current = oldVersion
+		b.restart("")
+		b.resume(DutyJudge)
+		blame(b, duty == DutyReturn)
+	}
+
 	b = judging()
 	b.fs.FailWrite(b.record.Path, errInjected, false)
-	if err := b.u.Blame(); !errors.Is(err, errInjected) {
-		t.Errorf("%v", err)
+	if rejected, err := b.u.Blame(); rejected || !errors.Is(err, errInjected) {
+		t.Errorf("%v, %v", rejected, err)
 	}
 	b.wantRejected()
 	b.publish(r)
@@ -663,6 +700,7 @@ func TestJudgement(t *testing.T) {
 
 	// It still waits, as after a crash right after the switch.
 	b = staging(t, r)
+	b.failedOnce(newVersion)
 	b.installed(oldVersion, returned(1))
 	u, err := NewUpdater(b.cfg)
 	if err != nil {
@@ -680,9 +718,7 @@ func TestJudgement(t *testing.T) {
 	if u.RolledBack() {
 		t.Error("rolled back while an update waits")
 	}
-	if err := u.Blame(); err != nil {
-		t.Error(err)
-	}
+	blame(b, true)
 	b.wantNothing()
 	b.wantRecord(judged)
 	if !u.RolledBack() {

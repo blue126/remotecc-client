@@ -78,7 +78,7 @@ const (
 	// the new version: it passed, it did not, and the employee disconnected
 	// before. Then current points at the previous version again, or could not
 	// be changed, or there is none. The previous version has rejected the new
-	// one, or that could not be recorded.
+	// one, or only recorded its first failure, or could record neither.
 	msgUpdateSwitched  = "update_switched"
 	msgSelfCheckPassed = "update_self_check_passed"
 	msgSelfCheckFailed = "update_self_check_failed"
@@ -86,6 +86,7 @@ const (
 	msgRolledBack      = "update_rolled_back"
 	msgRollbackFailed  = "update_rollback_failed"
 	msgUpdateRejected  = "update_rejected"
+	msgUpdateSuspected = "update_suspected"
 	msgRejectFailed    = "update_reject_failed"
 	// msgSwitchRecordFailed: the record of the switch could not be written or
 	// removed, or an old version not be removed.

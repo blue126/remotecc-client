@@ -155,7 +155,10 @@ func (u *Updater) Resume(sw *state.Switch) (Duty, error) {
 	isNew, isOld := now.To == u.cfg.Current, now.From == u.cfg.Current
 	duty, write := DutyNone, false
 	switch {
-	case isNew && (now.Phase == state.SwitchReturned || now.Starts >= maxStarts-1):
+	case isNew && now.Phase == state.SwitchReturned:
+		duty = DutyReturn
+	case isNew && now.Starts >= maxStarts-1:
+		now.Starts++ // Return writes it, so that Blame gets to know
 		duty = DutyReturn
 	case isNew:
 		now.Starts++
@@ -264,22 +267,29 @@ func (u *Updater) Return(upset bool) (bool, error) {
 	return true, failed
 }
 
-// Blame ends the judgement: the new version is to blame. It is rejected for
-// good, and removed if it waits to be installed again.
-func (u *Updater) Blame() error {
+// Blame ends the judgement: this version connects, and the new one did not.
+// It reports whether the new one is rejected for good, and then removes it if
+// it waits to be installed again. That is the case when it had started too
+// often, or has failed before, here or in a trial run. Otherwise the failure
+// is only recorded, as that of ErrTrialOffline is.
+func (u *Updater) Blame() (rejected bool, _ error) {
 	defer u.release()
-	if err := u.cfg.Store.RejectRelease(u.sw.To); err != nil {
-		return internal(whereRecord, "cannot be changed", err)
+	rejected, err := u.fail(u.sw.To, u.sw.Starts >= maxStarts)
+	if err != nil {
+		return false, err
+	}
+	if !rejected {
+		return false, nil
 	}
 	u.mu.Lock()
 	again := !u.busy && u.pending != nil && u.pending.release.Version == u.sw.To
 	u.mu.Unlock()
 	if again { // nobody else changes it before release
 		if err := u.clear(); err != nil {
-			return err
+			return true, err
 		}
 	}
-	return nil
+	return true, nil
 }
 
 // Acquit ends the judgement without a verdict.

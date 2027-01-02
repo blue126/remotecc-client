@@ -786,6 +786,21 @@ func (b *bench) wantRejected(want ...string) {
 	}
 }
 
+func (b *bench) wantFailed(want ...string) {
+	b.t.Helper()
+	if a, err := b.cfg.Store.AntiRollback(); err != nil || !slices.Equal(a.FailedReleases, want) {
+		b.t.Errorf("failed %q, %v, want %q", a.FailedReleases, err, want)
+	}
+}
+
+// failedOnce has version have failed before.
+func (b *bench) failedOnce(version string) {
+	b.t.Helper()
+	if rejected, err := b.cfg.Store.FailRelease(version); rejected || err != nil {
+		b.t.Fatalf("%v, %v", rejected, err)
+	}
+}
+
 // staging returns a bench on which r waits to be installed.
 func staging(t *testing.T, r fakerelease.Release) *bench {
 	t.Helper()
@@ -947,15 +962,45 @@ func testRoots() paths.Roots {
 	return paths.Roots{Program: "/p", Data: "/d"}
 }
 
-// R6.2: staged/ is cleared although the version could not be rejected.
-func TestApplyCannotReject(t *testing.T) {
-	b := staging(t, release("1.3.0"))
-	b.fs.FailWrite(b.record.Path, errInjected, false)
-	if err := b.apply(codes.InternalError, func(context.Context, string, string) error { return ErrTrialFailed }); !errors.Is(err, errInjected) {
-		t.Errorf("%v", err)
-	}
-	b.wantNothing()
+// A version that only could not connect is kept the first time, over a
+// restart too, and rejected the second time.
+func TestApplyFailsTwice(t *testing.T) {
+	offline := func(context.Context, string, string) error { return ErrTrialOffline }
+	r := release("1.3.0")
+	b := staging(t, r)
+	b.apply(codes.UpdateTrialFailed, offline)
+	b.wantStaged(r)
 	b.wantRejected()
+	b.wantFailed("1.3.0")
+	b.restart("")
+	b.check("")
+	b.wantStaged(r)
+	b.apply(codes.UpdateTrialFailed, offline)
+	b.wantNothing()
+	b.wantRejected("1.3.0")
+
+	// Another version has its own first time.
+	b = staging(t, r)
+	b.failedOnce("1.2.9")
+	b.apply(codes.UpdateTrialFailed, offline)
+	b.wantStaged(r)
+	// What is sure does not wait for a second time.
+	b.apply(codes.UpdateTrialFailed, func(context.Context, string, string) error { return ErrTrialFailed })
+	b.wantNothing()
+	b.wantRejected("1.3.0")
+}
+
+// R6.2: staged/ is cleared although the failure could not be recorded.
+func TestApplyCannotReject(t *testing.T) {
+	for _, failed := range []error{ErrTrialFailed, ErrTrialOffline} {
+		b := staging(t, release("1.3.0"))
+		b.fs.FailWrite(b.record.Path, errInjected, false)
+		if err := b.apply(codes.InternalError, func(context.Context, string, string) error { return failed }); !errors.Is(err, errInjected) {
+			t.Errorf("%v", err)
+		}
+		b.wantNothing()
+		b.wantRejected()
+	}
 }
 
 // R6.6: nothing is written once ctx is done.

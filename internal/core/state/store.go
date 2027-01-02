@@ -225,32 +225,49 @@ func (s *Store) RaiseHighestRelease(version string, above func(version, recorded
 // RejectRelease adds version to the rejected releases in antirollback.json.
 // One that is there already is not written again.
 func (s *Store) RejectRelease(version string) error {
+	_, err := s.recordFailure(version, true)
+	return err
+}
+
+// FailRelease records in antirollback.json that version could not connect,
+// and reports whether it is rejected: that is the case from the second time
+// on.
+func (s *Store) FailRelease(version string) (rejected bool, err error) {
+	return s.recordFailure(version, false)
+}
+
+func (s *Store) recordFailure(version string, reject bool) (rejected bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	d, err := s.loadAntiRollback()
 	if err != nil {
-		return err
+		return false, err
 	}
 	record, err := changeable(d, decodeAntiRollback)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if version == "" || !utf8.ValidString(version) {
-		return ErrInvalid
+		return false, ErrInvalid
 	}
 	if slices.Contains(record.RejectedReleases, version) {
-		return nil
+		return true, nil
 	}
-	list, err := marshal(append(record.RejectedReleases, version))
+	reject = reject || slices.Contains(record.FailedReleases, version)
+	field, versions := "failed_releases", record.FailedReleases
+	if reject {
+		field, versions = "rejected_releases", record.RejectedReleases
+	}
+	list, err := marshal(append(versions, version))
 	if err != nil {
-		return ErrInvalid
+		return false, ErrInvalid
 	}
-	d.fields["rejected_releases"] = list
+	d.fields[field] = list
 	data := d.fields.encode()
 	if err := checkSize(data); err != nil {
-		return err
+		return false, err
 	}
-	return s.write(s.files.AntiRollback, data)
+	return reject, s.write(s.files.AntiRollback, data)
 }
 
 // Prepared is a checked install that has not written anything yet.
