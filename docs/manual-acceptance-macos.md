@@ -55,7 +55,7 @@ snap() {
   sudo ls -laR "/Library/Application Support/remotecc" 2>&1
   sudo stat -f '%m %z' "/Library/Application Support/remotecc/antirollback.json" 2>&1
   ls -la /Library/LaunchDaemons; ifconfig; netstat -rn -f inet
-  ls -laR ~/EmployeeWorkspace 2>&1; ls -la ~/Downloads
+  ls -laR ~/.remotecc ~/EmployeeWorkspace 2>&1; ls -la ~/Downloads
 }
 snap > /tmp/before; <运行该项的命令>; snap > /tmp/after; diff /tmp/before /tmp/after
 ```
@@ -69,7 +69,7 @@ snap > /tmp/before; <运行该项的命令>; snap > /tmp/after; diff /tmp/before
 | 包被拒 | 用 `signature-manifest-changed` 向量 | `BUNDLE_SIGNATURE_INVALID` |
 | 被取代 | 先完成一次准备，再用 `issued_at` 更早的同一 `device_id` 的包（要有同一设备、签发时间不同、客户端信任的两个包） | `BUNDLE_SUPERSEDED` |
 | 安装目录不安全 | `sudo chmod g+w "/Library/Application Support/remotecc"` 后运行，之后改回 | `INSTALL_PATH_UNSAFE`，指出该目录 |
-| 状态目录不安全 | `ln -s /tmp ~/EmployeeWorkspace` 后运行，之后删掉链接 | `STATE_PATH_UNSAFE` |
+| 状态目录不安全 | `ln -s /tmp ~/.remotecc` 后运行，之后删掉链接；再对 `~/EmployeeWorkspace`（状态目录原来的位置在它下面）同样做一次 | 两次都是 `STATE_PATH_UNSAFE`，指出该链接 |
 
 **准备阶段。** 干净系统上 `sudo bin/remotecc install --allow-dev-build`：
 
@@ -77,9 +77,9 @@ snap > /tmp/before; <运行该项的命令>; snap > /tmp/after; diff /tmp/before
 | --- | --- |
 | 返回 `OK`、`"stage":"prepared"`、`"dev_build":true`，输出有 `Warning: this is a development build, not for the pilot.`（终端里在结论之后，`--json` 时在 stderr） | 输出 |
 | `versions/0.0.0-dev/remotecc` 0755、属主 root（属组继承 `/Library/Application Support`，通常是 `admin`；组不可写即可），内容与 `bin/remotecc` 相同；`current` 是指向 `versions/0.0.0-dev` 的符号链接 | `sudo ls -la`、`sudo cmp` |
-| `wg.key`、`device.json`、`state.json`、`antirollback.json` 均 0600 root；`device.json` 不含 `wg.key` 内容；`state.json` 的员工状态目录为 `~/EmployeeWorkspace/remotecc/<device_id>` | `sudo ls -la`、`sudo grep -cFf wg.key device.json` 为 0（私钥不上命令行） |
+| `wg.key`、`device.json`、`state.json`、`antirollback.json` 均 0600 root；`device.json` 不含 `wg.key` 内容；`state.json` 的员工状态目录为 `~/.remotecc/<device_id>` | `sudo ls -la`、`sudo grep -cFf wg.key device.json` 为 0（私钥不上命令行） |
 | plist 存在，`ProgramArguments` 为 `/Library/Application Support/remotecc/current/remotecc` 与 `daemon`，不含 `bin/` 的路径；守护进程未启动 | `plutil -p`、`sudo launchctl list com.github.blue126.remotecc` 报找不到 |
-| 员工主目录下没有新文件；`~/.ssh/config` 未变 | `ls -laR ~/EmployeeWorkspace`、`shasum ~/.ssh/config` 前后比较 |
+| 员工主目录下没有新文件；`~/.ssh/config` 未变 | `ls -laR ~/.remotecc ~/EmployeeWorkspace`、`shasum ~/.ssh/config` 前后比较 |
 | 读入后替换包不影响结果 | 另开终端在 install 运行时把 `~/Downloads/device-bundle.zip` 换成任意内容，结果与写入的 `device.json` 不变（时机难控，尽力而为） |
 | 中断后重跑 | 准备完成后 `sudo rm device.json state.json`，同一包重跑：返回 `INSTALLED`（或 `INSTALLED_VERIFY_FAILED`），`wg.key` 未变（`stat -f %m`），`device.json` 的 `client_public_key` 与 `wg.key` 配套 |
 | Ctrl-C 不打断 install | 首次安装等隧道时按 Ctrl-C 与 Ctrl-\：install 继续，照常给出结果；结束后 `sudo launchctl list com.github.blue126.remotecc` 与结果一致（成功则存在，`INSTALL_ROLLED_BACK` 则不存在） |
@@ -93,7 +93,7 @@ snap > /tmp/before; <运行该项的命令>; snap > /tmp/after; diff /tmp/before
 | 项 | 做法 | 核对 |
 | --- | --- | --- |
 | 全新安装成功 | 干净系统上 `sudo bin/remotecc install --allow-dev-build` | `INSTALLED`；JSON 含 `registered_user`（员工账号）、`device_id`、`vm_hostname`、`desktop_url`、`version`、`"verify":"CONNECTION_VERIFIED"`；终端里（不加 `--json`）依次是 `✓ Installed: remotecc is installed and the connection is verified.`、`Employee:`、`Workspace:`、`Remote desktop:`、Login Items & Extensions 提醒、`Next step: Run remotecc to enter the workspace.` 和 `(result code INSTALLED)`，没有 JSON、技术细节，也不重复同一句话；`sudo launchctl list com.github.blue126.remotecc` 有 pid |
-| 员工文件 | `ls -la ~/EmployeeWorkspace/remotecc/<device_id>` | 目录 `drwx------`，`client-key`、`known_hosts`、`ssh_config` 均 `-rw-------`，属主都是员工（不是 root）；`ssh_config` 与 `client/internal/core/sshconfig/testdata/ssh_config.golden` 只差 `Host` 行与路径 |
+| 员工文件 | `ls -la ~/.remotecc ~/.remotecc/<device_id>` | 两个目录都是 `drwx------`，`client-key`、`known_hosts`、`ssh_config` 均 `-rw-------`，属主都是员工（不是 root）；`ssh_config` 与 `client/internal/core/sshconfig/testdata/ssh_config.golden` 只差 `Host` 行与路径 |
 | verify 以员工身份运行 | install 运行时另开终端 `ps -o user,command -ax \| grep '[r]emotecc verify'`（时机难控，尽力而为） | 用户列为员工账号 |
 | `~/.ssh/config` 普通文件 | 先 `printf 'Host x\n  User y\n' > ~/.ssh/config; chmod 644 ~/.ssh/config`，再装 | 首三行为 `# BEGIN remotecc (managed, do not edit)`、`Include "<状态目录>/ssh_config"`、`# END remotecc`，其后逐字节是原内容（`tail -n +4 ~/.ssh/config \| cmp - <原文件副本>`）；`stat -f %Lp ~/.ssh/config` 仍为 644；`ssh -G oci-hub-<员工ID>` 显示 `hostname <网关>` |
 | 重复安装不重复添加 | 再运行一次 install | `grep -c 'BEGIN remotecc' ~/.ssh/config` 为 1 |
@@ -101,7 +101,7 @@ snap > /tmp/before; <运行该项的命令>; snap > /tmp/after; diff /tmp/before
 | `~/.ssh/config` 写入失败 | `sudo chflags uchg ~/.ssh` 后装（禁止在目录中改名），之后 `sudo chflags nouchg ~/.ssh` | `SSH_CONFIG_WRITE_FAILED`；`shasum ~/.ssh/config` 前后相同；守护进程照常运行 |
 | 隧道起不来时回滚 | 干净系统上让测试 Hub 不可达（例如断开 Hub 的 WireGuard 端口）后装 | 约 120 s 后 `INSTALL_ROLLED_BACK`；plist 已删除、`sudo launchctl list com.github.blue126.remotecc` 报找不到；`ifconfig -l` 与 `netstat -rn -f inet` 与安装前相同 |
 | verify 失败 | 隧道能起来但让 verify 失败（例如测试 Hub 的桌面证书换成另一张） | `INSTALLED_VERIFY_FAILED`，JSON 的 `verify` 为 verify 的码（如 `TLS_PIN_FAILED`），终端里有 `Connection check: Certificate fingerprint mismatch (TLS_PIN_FAILED): …` 与 `What to do: …`，末行指向 install.log；服务仍在运行；恢复后重跑 install 得 `INSTALLED` |
-| install.log | `sudo ls -la "$ROOT/logs/install.log"`；`sed -n 2p ~/EmployeeWorkspace/remotecc/<device_id>/client-key | sudo grep -cFf /dev/stdin "$ROOT/logs/install.log"`（私钥经管道传入，不上命令行） | `-rw-------` root；每次运行一段，每行一个 JSON 对象（`time`、`level`、`msg`、`component` 为 `install`），末行的 `msg` 为 `result <码>`（旧版本留下的文本行原样保留）；grep 计数为 0（不含私钥） |
+| install.log | `sudo ls -la "$ROOT/logs/install.log"`；`sed -n 2p ~/.remotecc/<device_id>/client-key | sudo grep -cFf /dev/stdin "$ROOT/logs/install.log"`（私钥经管道传入，不上命令行） | `-rw-------` root；每次运行一段，每行一个 JSON 对象（`time`、`level`、`msg`、`component` 为 `install`），末行的 `msg` 为 `result <码>`（旧版本留下的文本行原样保留）；grep 计数为 0（不含私钥） |
 | 手动运行 daemon | 员工身份运行 `bin/remotecc daemon` | `NEEDS_ADMIN`，终端里有一行英文指向 `sudo remotecc install`（守护进程由系统服务运行） |
 
 完成本节后，第二节各项即可执行。
@@ -175,15 +175,15 @@ sudo ls -la "$ROOT" > "$E/root-before"
 | --- | --- | --- |
 | 未提权 | 员工身份运行 `bin/remotecc uninstall` | `NEEDS_ADMIN`；终端里有 `Run: sudo remotecc uninstall` 与注册表的 `Next step: Run the same command again with administrator rights; the output shows the command to copy.`；`--json` 时 `"command":"sudo remotecc uninstall"`；`sudo launchctl list "$LABEL"` 仍有 pid，`sudo ls -la "$ROOT"` 与 `$E/root-before` 相同 |
 | 多余参数 | `sudo bin/remotecc uninstall x` | `INVALID_ARGUMENT`，什么都没变（同上一项的核对） |
-| 正常卸载 | `sudo bin/remotecc uninstall --json`；终端输出（不加 `--json`）在另一次完整安装后再卸载一次时核对 | `OK`，JSON 含 `"stage":"uninstalled"` 与 `"archive":"<home>/EmployeeWorkspace/remotecc/.archive/<id>-<YYYYMMDD-HHMMSS>"`（UTC），终端里有 `Employee files archived to: …`；`sudo launchctl list "$LABEL"` 报找不到，`ls /Library/LaunchDaemons/$LABEL.plist` 不在；`ifconfig -l` 与 `$E/ifaces-before` 相比少了守护进程的 utun，`ifconfig` 中没有持有设备地址的 utun；`netstat -rn -f inet \| grep <gw>` 没有到网关的路由；`sudo ls -la "$ROOT"` 只剩 `antirollback.json`、`install.lock`、`daemon.lock`；`sudo shasum "$ROOT/antirollback.json" \| cmp - "$E/ar-before"` 无差异；`cmp ~/.ssh/config "$E/ssh-tail"` 无差异（只少了托管段三行，权限 `stat -f %Lp` 不变）；`~/EmployeeWorkspace/remotecc/<id>` 已不在，`ls -la <archive>` 为 `drwx------`、属员工，只有 `known_hosts`、`ssh_config`，没有 `client-key`；`grep -rl 'PRIVATE KEY-----' ~/EmployeeWorkspace/remotecc/.archive` 没有输出 |
+| 正常卸载 | `sudo bin/remotecc uninstall --json`；终端输出（不加 `--json`）在另一次完整安装后再卸载一次时核对 | `OK`，JSON 含 `"stage":"uninstalled"` 与 `"archive":"<home>/.remotecc/.archive/<id>-<YYYYMMDD-HHMMSS>"`（UTC），终端里有 `Employee files archived to: …`；`sudo launchctl list "$LABEL"` 报找不到，`ls /Library/LaunchDaemons/$LABEL.plist` 不在；`ifconfig -l` 与 `$E/ifaces-before` 相比少了守护进程的 utun，`ifconfig` 中没有持有设备地址的 utun；`netstat -rn -f inet \| grep <gw>` 没有到网关的路由；`sudo ls -la "$ROOT"` 只剩 `antirollback.json`、`install.lock`、`daemon.lock`；`sudo shasum "$ROOT/antirollback.json" \| cmp - "$E/ar-before"` 无差异；`cmp ~/.ssh/config "$E/ssh-tail"` 无差异（只少了托管段三行，权限 `stat -f %Lp` 不变）；`~/.remotecc/<id>` 已不在，`ls -la <archive>` 为 `drwx------`、属员工，只有 `known_hosts`、`ssh_config`，没有 `client-key`；`grep -rl 'PRIVATE KEY-----' ~/.remotecc/.archive` 没有输出 |
 | 卸载输出不含私钥 | 正常卸载的 `--json` 输出与加 `--verbose` 的终端输出存成文件后，用卸载前取的两份私钥逐一 `grep -cFf`：卸载前 `sed -n 2p <client-key> > "$E/ck2"` 与 `sudo cat "$ROOT/wg.key" > "$E/wgk"`，之后 `grep -cFf "$E/ck2" <输出文件>`、`grep -cFf "$E/wgk" <输出文件>`，用完删除这两个文件（私钥不上命令行） | 计数都为 0；detail 只有路径与原因 |
 | 已经卸载 | 再运行一次 `sudo bin/remotecc uninstall --verbose` | `OK`，Detail 写 `already uninstalled`；`sudo ls -la "$ROOT"` 不变 |
-| 回滚后卸载（3.5，需旧隧道） | 在 3.2 的 Mac 上做完“新隧道起不来时恢复旧隧道”一项（`INSTALL_ROLLED_BACK`，旧隧道已恢复）后，存 3.2 的快照与 `pgrep -fl wireguard-go`，运行 `sudo bin/remotecc uninstall --json`；终端输出（不加 `--json`）在另一次同样的回滚后再卸载一次时核对 | `OK`，JSON 含 `"stage":"uninstalled"`、`"legacy_tunnel":"running"` 与 `"archive"`；终端里有 `Legacy tunnel: still running; uninstall left it as it was.` 与 `Next step: The legacy tunnel still runs; you can keep connecting the old way.`；`/var/run/wireguard/<tunnel>.name` 仍在，旧隧道的 wireguard-go 的 pid 与卸载前相同（没有被停过再起），`ssh <alias>` 仍进入工作区；`<old>` 的 `ls -laR` 与 `shasum` 与卸载前相同，`ls -laR ~/EmployeeWorkspace/devices` 不变；`cmp ~/.ssh/config "$E/ssh_config"` 无差异（回滚前没写托管段，旧 Include 仍在）；`~/EmployeeWorkspace/remotecc/<id>` 已归档，归档里没有 `client-key`；`sudo ls -d /private/tmp/remotecc-legacy-*` 找不到；`sudo ls -la "$ROOT"` 只剩 `antirollback.json`、`install.lock`、`daemon.lock` |
+| 回滚后卸载（3.5，需旧隧道） | 在 3.2 的 Mac 上做完“新隧道起不来时恢复旧隧道”一项（`INSTALL_ROLLED_BACK`，旧隧道已恢复）后，存 3.2 的快照与 `pgrep -fl wireguard-go`，运行 `sudo bin/remotecc uninstall --json`；终端输出（不加 `--json`）在另一次同样的回滚后再卸载一次时核对 | `OK`，JSON 含 `"stage":"uninstalled"`、`"legacy_tunnel":"running"` 与 `"archive"`；终端里有 `Legacy tunnel: still running; uninstall left it as it was.` 与 `Next step: The legacy tunnel still runs; you can keep connecting the old way.`；`/var/run/wireguard/<tunnel>.name` 仍在，旧隧道的 wireguard-go 的 pid 与卸载前相同（没有被停过再起），`ssh <alias>` 仍进入工作区；`<old>` 的 `ls -laR` 与 `shasum` 与卸载前相同，`ls -laR ~/EmployeeWorkspace/devices` 不变；`cmp ~/.ssh/config "$E/ssh_config"` 无差异（回滚前没写托管段，旧 Include 仍在）；`~/.remotecc/<id>` 已归档，归档里没有 `client-key`；`sudo ls -d /private/tmp/remotecc-legacy-*` 找不到；`sudo ls -la "$ROOT"` 只剩 `antirollback.json`、`install.lock`、`daemon.lock` |
 | 卸载后装旧设备包或旧版本（可选） | 有比当前更早签发的同一设备包时运行 install；或用版本低于 `antirollback.json` 中 `highest_release` 的正式构建运行 install（记录为空时跳过） | 分别 `BUNDLE_SUPERSEDED`、`INSTALL_DOWNGRADE_REJECTED`，安装目录与员工文件不变；用当前设备包重装得 `INSTALLED`，`antirollback.json` 中记录不减少 |
 
 ## 一（再续）、同一台 Mac 上旧设备 ID 的清理（3.6）
 
-同一台测试 Mac，不需要旧隧道。要同一员工的两个测试设备包，设备 ID 不同、都受客户端信任（下称设备 A、B，`<a>`、`<b>` 为设备 ID，`<alias-b>` 为 B 的别名）。`<dirs>` 是 `~/EmployeeWorkspace/remotecc`，`<arch>` 是 `<dirs>/.archive`，`$E` 同 3.4。先按第一（续）节装好 A（`sudo bin/remotecc install --allow-dev-build <A 的设备包>`），`remotecc verify` 得 `CONNECTION_VERIFIED`，再存快照：
+同一台测试 Mac，不需要旧隧道。要同一员工的两个测试设备包，设备 ID 不同、都受客户端信任（下称设备 A、B，`<a>`、`<b>` 为设备 ID，`<alias-b>` 为 B 的别名）。`<dirs>` 是 `~/.remotecc`，`<arch>` 是 `<dirs>/.archive`，`$E` 同 3.4。先按第一（续）节装好 A（`sudo bin/remotecc install --allow-dev-build <A 的设备包>`），`remotecc verify` 得 `CONNECTION_VERIFIED`，再存快照：
 
 ```sh
 tail -n +4 ~/.ssh/config > "$E/ssh-orig"       # A 装之前的 ~/.ssh/config
@@ -198,6 +198,18 @@ shasum <dirs>/<a>/known_hosts <dirs>/<a>/ssh_config | sed 's|  .*/|  |' > "$E/a-
 | 再次运行 | 同一命令再运行一次 | `INSTALLED`；`~/.ssh/config` 与上一项结束时 `cmp` 无差异，`ls -la <arch>` 不变；Detail 没有 `other device` |
 | 目录不安全时不动 | `mkdir <dirs>/<b>/sub; ls -laR <dirs>/<b> \| grep -v ' \.\.$' > "$E/b-ls"`（去掉 `..` 一行：装回 A 时 `<dirs>` 里会新建 A 的目录，`..` 的链接数和时间必然变），再装回 A：`sudo bin/remotecc install --allow-dev-build <A 的设备包>`（此时 B 是其他设备） | `STATE_PATH_UNSAFE`；终端里 `Next step: The tunnel is installed and verified, but <dirs>/<b>, the employee state directory of device <b> used on this Mac before, was not archived: <dirs>/<b>/sub is not a plain file. Fix that, then run the install again.`，不是注册表的下一步；`ls -laR <dirs>/<b> \| grep -v ' \.\.$' \| cmp - "$E/b-ls"` 无差异；`~/.ssh/config` 前三行是 A 的托管段，其后是 B 的托管段，再后与 `$E/ssh-orig` 相同；`ssh <A 的别名>` 进入工作区。之后 `rmdir <dirs>/<b>/sub`，不再运行 install，直接做下一项（两台设备的目录与托管段都在） |
 | 卸载两台设备 | 用编辑器把 `~/.ssh/config` 里 B 的托管段三行原样移到文件最前（当前设备 A 的托管段不再在开头），再 `sudo bin/remotecc uninstall --json 2> "$E/uninstall-err"` | `OK`，JSON 的 `"archive"` 是 `<arch>/<a>-…`；`$E/uninstall-err` 有 `other device <b>: <dirs>/<b> was archived to <arch>/<b>-…` 与 `~/.ssh/config: the 2 managed blocks were removed from … (devices <b>, <a>)`，没有 `SSH_CONFIG_UNSAFE`；`cmp ~/.ssh/config "$E/ssh-orig"` 无差异；`ls -a <dirs>` 只剩 `.archive`（与员工自己放的文件）；`ls -la <arch>` 有三个归档（`<a>` 两个、`<b>` 一个），都是 `drwx------`、属员工，`find <arch> -name client-key` 没有输出，`grep -rl 'PRIVATE KEY-----' <arch>` 没有输出；`sudo ls -la "$ROOT"` 只剩 `antirollback.json`、`install.lock`、`daemon.lock` |
+
+## 一（再续）、状态目录从原来的位置搬到 ~/.remotecc
+
+v0.6.0 及更早的版本把员工状态目录放在 `~/EmployeeWorkspace/remotecc/<设备ID>`，现在的默认位置是 `~/.remotecc/<设备ID>`。同一台测试 Mac，不需要旧隧道。先用一个旧版本安装，`remotecc verify` 得 `CONNECTION_VERIFIED`。`<id>` 是设备 ID，`<old>` 是 `~/EmployeeWorkspace/remotecc`，`<new>` 是 `~/.remotecc`，`<alias>` 是设备的 ssh 别名，`$E` 同 3.4。开始前 `tail -n +4 ~/.ssh/config > "$E/ssh-orig"`。各项按顺序做：
+
+| 项 | 做法 | 核对 |
+| --- | --- | --- |
+| 只更新，不搬 | 更新到新版本（`remotecc apply-update`，或按 4.13 的办法放入），再运行 `remotecc verify`、`ssh <alias>` | `CONNECTION_VERIFIED`，能进入工作区；`sudo grep employee_state_dir "$ROOT/state.json"` 仍是 `<old>/<id>`，`ls -la <old>/<id>` 不变，没有 `<new>/<id>` |
+| 重装，清理失败 | `mkdir <old>/<id>/sub`，用新版本运行 `sudo remotecc install --verbose` | `STATE_PATH_UNSAFE`；`Next step:` 写明 `<old>/<id>` 没有归档和原因；Detail 有 `<old>/<id>, the earlier employee state directory of this device, may still hold a private key`；`<new>/<id>` 有三个文件；`~/.ssh/config` 最前是 `<new>/<id>` 的托管段，其后是 `<old>/<id>` 的托管段；`ssh <alias>` 进入工作区 |
+| 再次重装，搬完 | `rmdir <old>/<id>/sub`，再运行一次 `sudo remotecc install --verbose` | `INSTALLED`；`sudo grep employee_state_dir "$ROOT/state.json"` 是 `<new>/<id>`；`<old>/<id>` 已不在，`<old>/.archive/<id>-<YYYYMMDD-HHMMSS>` 为 `drwx------`、属员工，只有 `known_hosts`、`ssh_config`；`grep -rl 'PRIVATE KEY-----' <old>` 没有输出；`grep -c 'BEGIN remotecc' ~/.ssh/config` 为 1，`tail -n +4 ~/.ssh/config \| cmp - "$E/ssh-orig"` 无差异；`ssh <alias>` 进入工作区 |
+| 卸载 | `sudo remotecc uninstall --json` | `OK`，`"archive"` 在 `<new>/.archive/` 下；`cmp ~/.ssh/config "$E/ssh-orig"` 无差异；`find <new> <old> -name client-key` 没有输出 |
+| 卸载原来位置的设备 | 旧版本低于已见最高版本，先按下一节末尾的说明删掉 `antirollback.json`（只在测试 Mac 上）；重新装旧版本，做到“只更新，不搬”一项，再 `sudo remotecc uninstall --json` | `OK`，`"archive"` 在 `<old>/.archive/` 下，里面没有 `client-key`；`~/.ssh/config` 没有托管段；没有 `<new>/<id>` |
 
 ## 一（再续）、发布签名核对与防降级（4.6）
 

@@ -47,7 +47,7 @@ func TestChangeState(t *testing.T) {
 	}); !slices.Equal(w, []string{e.files.State.Path}) {
 		t.Errorf("wrote %v", w)
 	}
-	want := State{SchemaVersion: 1, Route: "备用线路", Employee: Employee{"uid", "501"}, EmployeeStateDir: "/Users/e/EmployeeWorkspace/remotecc/demo"}
+	want := State{SchemaVersion: 1, Route: "备用线路", Employee: Employee{"uid", "501"}, EmployeeStateDir: "/Users/e/.remotecc/demo"}
 	if st, err := e.newStore().State(); err != nil || st != want {
 		t.Errorf("%+v, %v", st, err)
 	}

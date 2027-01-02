@@ -99,7 +99,7 @@ func TestInstallCommand(t *testing.T) {
 // up after another device, in place of the registry's; scripts keep the
 // registry's text on stderr.
 func TestInstallNextStep(t *testing.T) {
-	const next = "The tunnel is installed and verified, but /Users/alice/EmployeeWorkspace/remotecc/laptop, the employee state directory of device laptop used on this Mac before, was not archived: /Users/alice/EmployeeWorkspace/remotecc/laptop/sub is not a plain file. Fix that, then run the install again."
+	const next = "The tunnel is installed and verified, but /Users/alice/.remotecc/laptop, the employee state directory of device laptop used on this Mac before, was not archived: /Users/alice/.remotecc/laptop/sub is not a plain file. Fix that, then run the install again."
 	answer := install.Result{Code: codes.StatePathUnsafe, NextStep: next, Fields: map[string]any{"registered_user": "alice"},
 		Detail: "other device laptop: not archived"}
 	deps := Deps{StdoutIsTerminal: true, Install: func(install.Request) install.Result { return answer }}

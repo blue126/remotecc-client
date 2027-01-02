@@ -127,21 +127,46 @@ func TestInstallLockFile(t *testing.T) {
 	}
 }
 
+// The place earlier versions of the client used.
+func TestEarlierEmployeePaths(t *testing.T) {
+	for goos, want := range map[string][]string{
+		"darwin":  {"/Users/alice", "/Users/alice/EmployeeWorkspace", "/Users/alice/EmployeeWorkspace/remotecc", "/Users/alice/EmployeeWorkspace/remotecc/demo"},
+		"windows": {`C:\Users\alice`, `C:\Users\alice\EmployeeWorkspace`, `C:\Users\alice\EmployeeWorkspace\remotecc`, `C:\Users\alice\EmployeeWorkspace\remotecc\demo`},
+	} {
+		home := want[0] + map[string]string{"darwin": "/", "windows": `\`}[goos]
+		if got, err := earlierEmployeeStateParents(goos, home); err != nil || !reflect.DeepEqual(got, want[:3]) {
+			t.Errorf("%s parents: %q, %v", goos, got, err)
+		}
+		if got, err := earlierEmployeeStateDir(goos, home, "demo"); err != nil || got != want[3] {
+			t.Errorf("%s state dir: %q, %v", goos, got, err)
+		}
+	}
+	if _, err := EarlierEmployeeStateDir("rel", "demo"); !errors.Is(err, ErrRoots) {
+		t.Errorf("relative home: %v", err)
+	}
+	if _, err := EarlierEmployeeStateParents("rel"); !errors.Is(err, ErrRoots) {
+		t.Errorf("parents of a relative home: %v", err)
+	}
+	if _, err := earlierEmployeeStateDir("darwin", "/Users/alice", "a/b"); !errors.Is(err, ErrName) {
+		t.Errorf("device a/b: %v", err)
+	}
+}
+
 func TestEmployeePaths(t *testing.T) {
-	if got, err := employeeStateDir("darwin", "/Users/alice/", "demo"); err != nil || got != "/Users/alice/EmployeeWorkspace/remotecc/demo" {
+	if got, err := employeeStateDir("darwin", "/Users/alice/", "demo"); err != nil || got != "/Users/alice/.remotecc/demo" {
 		t.Errorf("state dir: %q, %v", got, err)
 	}
 	got, err := employeeStateParents("darwin", "/Users/alice/")
-	if want := []string{"/Users/alice", "/Users/alice/EmployeeWorkspace", "/Users/alice/EmployeeWorkspace/remotecc"}; err != nil || !reflect.DeepEqual(got, want) {
+	if want := []string{"/Users/alice", "/Users/alice/.remotecc"}; err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("parents: %q, %v", got, err)
 	}
 	if got, err := downloadsDir("darwin", "/Users/alice"); err != nil || got != "/Users/alice/Downloads" {
 		t.Errorf("downloads: %q, %v", got, err)
 	}
-	if got, err := employeeStateDir("windows", `C:\Users\alice\`, "demo"); err != nil || got != `C:\Users\alice\EmployeeWorkspace\remotecc\demo` {
+	if got, err := employeeStateDir("windows", `C:\Users\alice\`, "demo"); err != nil || got != `C:\Users\alice\.remotecc\demo` {
 		t.Errorf("windows state dir: %q, %v", got, err)
 	}
-	if got, err := employeeStateParents("windows", `C:\Users\alice\`); err != nil || got[0] != `C:\Users\alice` || got[2] != `C:\Users\alice\EmployeeWorkspace\remotecc` {
+	if got, err := employeeStateParents("windows", `C:\Users\alice\`); err != nil || !reflect.DeepEqual(got, []string{`C:\Users\alice`, `C:\Users\alice\.remotecc`}) {
 		t.Errorf("windows parents: %q, %v", got, err)
 	}
 	for _, home := range []string{"", "Users/alice", "~"} {

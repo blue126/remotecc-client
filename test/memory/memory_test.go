@@ -273,7 +273,7 @@ func installed(fs port.PrivFS, roots paths.Roots, s setup) error {
 		},
 	}, state.State{
 		Route: "main", Employee: state.Employee{Kind: port.IdentityUID, Value: employee},
-		EmployeeStateDir: "/Users/e/EmployeeWorkspace/remotecc/demo",
+		EmployeeStateDir: "/Users/e/.remotecc/demo",
 	})
 	if err != nil {
 		return err

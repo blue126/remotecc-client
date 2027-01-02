@@ -99,13 +99,28 @@ func TestCommands(t *testing.T) {
 	})
 }
 
+// A device that was only updated keeps the employee state directory that
+// state.json records, where earlier versions had it.
+func TestStatusEarlierStateDir(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		const dir = "/Users/e/EmployeeWorkspace/remotecc/demo"
+		e := newEnv(t)
+		e.install(func(_ *bundle.Bundle, st *state.State) { st.EmployeeStateDir = dir })
+		e.begin()
+		if got := e.status(); !strings.Contains(got, `"employee_state_dir":"`+dir+`"`) {
+			t.Errorf("status %s", got)
+		}
+		e.finish()
+	})
+}
+
 func TestStartWithSID(t *testing.T) {
 	bubble(t, func(t *testing.T) {
 		e := newEnv(t)
 		sid := port.Identity{Kind: port.IdentitySID, Value: "S-1-281474976710655-21"}
 		e.install(func(_ *bundle.Bundle, st *state.State) {
 			st.Employee = state.Employee{Kind: sid.Kind, Value: sid.Value}
-			st.EmployeeStateDir = `C:\Users\e\EmployeeWorkspace\remotecc\demo`
+			st.EmployeeStateDir = `C:\Users\e\.remotecc\demo`
 		})
 		e.begin()
 		if got := e.lis.Calls()[1].Employee; got != sid {

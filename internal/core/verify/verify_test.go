@@ -31,7 +31,7 @@ const (
 )
 
 // stateDir is an absolute path on this system.
-var stateDir = filepath.Join(map[bool]string{true: `C:\`, false: "/"}[runtime.GOOS == "windows"], "Users", "e", "EmployeeWorkspace", "remotecc", device)
+var stateDir = filepath.Join(map[bool]string{true: `C:\`, false: "/"}[runtime.GOOS == "windows"], "Users", "e", ".remotecc", device)
 
 var (
 	now  = time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
@@ -166,7 +166,7 @@ func TestMatrix(t *testing.T) {
 			}
 		}, want: codes.NotAuthorized, states: "failed skipped skipped skipped skipped skipped", counts: counts{1, 0, 0}},
 
-		"another device": {status: func(s *control.StatusData) { s.EmployeeStateDir = "/Users/e/EmployeeWorkspace/remotecc/other" },
+		"another device": {status: func(s *control.StatusData) { s.EmployeeStateDir = "/Users/e/.remotecc/other" },
 			want: codes.DaemonNotRunning, states: "failed skipped skipped skipped skipped skipped", counts: counts{1, 0, 0}},
 		"no device": {status: func(s *control.StatusData) {
 			s.DeviceID, s.VMHostname, s.TLSCertificateSHA256, s.DesktopURL = nil, nil, nil, nil
@@ -324,6 +324,22 @@ func TestSSHCommand(t *testing.T) {
 	}
 	if got := e.fetcher.LeafRequests; !slices.Equal(got, []string{gateway + ":8443"}) {
 		t.Errorf("certificate of %q", got)
+	}
+}
+
+// A device that was only updated has its files where earlier versions put
+// them: verify uses the directory that the daemon reports.
+func TestEarlierStateDir(t *testing.T) {
+	needsSSH(t)
+	const dir = "/Users/e/EmployeeWorkspace/remotecc/" + device
+	s := goodStatus()
+	s.EmployeeStateDir = dir
+	e := newEnv(t, s)
+	if r := e.run(); r.Code != codes.ConnectionVerified {
+		t.Fatal(r.Code, r.Detail)
+	}
+	if args := e.procs.Calls[0].Args; !slices.Equal(args[:2], []string{"-F", dir + "/ssh_config"}) {
+		t.Errorf("ssh %q", args)
 	}
 }
 

@@ -22,7 +22,7 @@ const (
 	// sshTail is what ~/.ssh/config held before install put the managed
 	// block above it.
 	sshTail      = "Host other\r\n  User x \n\n# trailing comment"
-	employeeArch = home + "/EmployeeWorkspace/remotecc/.archive"
+	employeeArch = home + "/.remotecc/.archive"
 	socket       = root + "/run/remotecc.sock"
 )
 
@@ -197,7 +197,7 @@ func (e *testEnv) dataRoot() []string {
 // device now.
 func (e *testEnv) archiveTarget(device string) string {
 	e.t.Helper()
-	target, err := paths.EmployeeArchiveTarget(home, device, e.clock.Now())
+	target, err := paths.EmployeeArchiveTarget(otherDir(device), e.clock.Now())
 	must(e.t, err)
 	return target
 }
@@ -218,7 +218,7 @@ func (e *testEnv) wantStateDirArchived(res Result, device string) {
 func (e *testEnv) wantDirArchived(device string) {
 	e.t.Helper()
 	target := e.archiveTarget(device)
-	if _, err := e.home.Inspect(home + "/EmployeeWorkspace/remotecc/" + device); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := e.home.Inspect(home + "/.remotecc/" + device); !errors.Is(err, fs.ErrNotExist) {
 		e.t.Errorf("employee state directory still there: %v", err)
 	}
 	for p, mode := range map[string]fs.FileMode{employeeArch: fs.ModeDir | 0o700, target: fs.ModeDir | 0o700} {
@@ -512,7 +512,7 @@ func TestUninstallLockHeld(t *testing.T) {
 func TestUninstallRereadsUnderLock(t *testing.T) {
 	e := installedEnv(t)
 	const other = "demo2"
-	otherDir := home + "/EmployeeWorkspace/remotecc/" + other
+	otherDir := home + "/.remotecc/" + other
 	replace := func(p, old, new string) {
 		data := e.read(p)
 		if !strings.Contains(data, old) {
@@ -799,7 +799,7 @@ func TestUninstallStateDirUnsafe(t *testing.T) {
 // uninstalled (story 3.8).
 func TestUninstallRecordedStateDirNotOfDevice(t *testing.T) {
 	e := installedEnv(t)
-	const other = home + "/EmployeeWorkspace/remotecc/other"
+	const other = home + "/.remotecc/other"
 	data := e.read(root + "/state.json")
 	must(t, e.priv.WriteFileAtomic(root+"/state.json", []byte(strings.ReplaceAll(data, stateDir+`"`, other+`"`)), 0o600))
 	must(t, e.home.MkdirAll(other, 0o700))
@@ -847,7 +847,7 @@ func (e *testEnv) recordOther(other string) {
 // knows of it (story 3.9).
 func TestUninstallRecordedStateDirAndEntriesLeft(t *testing.T) {
 	e := installedEnv(t)
-	const other = home + "/EmployeeWorkspace/remotecc/other"
+	const other = home + "/.remotecc/other"
 	e.recordOther(other)
 	before := e.snapshot(other)
 	rec := &uninstallRec{failRemove: map[string]error{root + "/staged": errors.New("busy")}}
@@ -882,7 +882,7 @@ func TestUninstallRecordedStateDirAndEntriesLeft(t *testing.T) {
 // files go (story 3.9).
 func TestUninstallRecordedStateDirEmployeeFails(t *testing.T) {
 	e := installedEnv(t)
-	const other = home + "/EmployeeWorkspace/remotecc/other"
+	const other = home + "/.remotecc/other"
 	e.recordOther(other)
 	e.ufs.failWrite[sshConfig] = errors.New("disk full")
 	res, _ := e.uninstall(nil)

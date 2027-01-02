@@ -13,6 +13,7 @@ import (
 	"github.com/blue126/remotecc-client/internal/core/codes"
 	"github.com/blue126/remotecc-client/internal/core/paths"
 	"github.com/blue126/remotecc-client/internal/core/sshconfig"
+	"github.com/blue126/remotecc-client/internal/port"
 )
 
 // An employee who installed the bundle of another device on this Mac before
@@ -20,8 +21,14 @@ import (
 // directory, private key included (R4). install, once the new device passed
 // verify, and uninstall archive the directories of the other devices whose
 // blocks ~/.ssh/config holds, and then remove those blocks. A directory is
-// found only through a block: the parent of the employee state directories
-// is never listed, so a directory no block includes stays as it is.
+// found only through a block: the parents of the employee state directories
+// are never listed, so a directory no block includes stays as it is.
+//
+// A device has one employee state directory at paths.EmployeeStateDir or, as
+// earlier versions of the client put it, at paths.EarlierEmployeeStateDir,
+// or one at each, after a reinstall that stopped halfway. A block names the
+// device, and both its exact places are looked at. The earlier directory of the current device is found by
+// its path, block or none (see cleanEarlierDir).
 
 // sshConfigStep starts the lines of the detail about ~/.ssh/config.
 const sshConfigStep = "~/.ssh/config: "
@@ -31,19 +38,23 @@ type blockFile struct {
 	// cfg is the path of ~/.ssh/config, and file what was read of it.
 	cfg  string
 	file sshConfigFile
-	// blocks are its managed blocks, in their order; devices[i] is the
-	// device whose employee state directory blocks[i] includes, "" for the
-	// current device.
-	blocks  []sshconfig.Found
-	devices []string
+	// blocks are its managed blocks, in their order; owners[i] is what
+	// blocks[i] includes.
+	blocks []sshconfig.Found
+	owners []blockOwner
 }
+
+// blockOwner is the employee state directory dir that a managed block
+// includes, and its device id. Both are "" for a block that includes one of
+// the current ssh_config files that readBlocks was given.
+type blockOwner struct{ id, dir string }
 
 // readBlocks reads ~/.ssh/config as the employee, with the checks of
 // loadSSHConfig and without creating anything, and finds its managed blocks
 // (see sshconfig.Blocks). A block that includes one of current, the
 // ssh_config of the current device, is the current device's; one that
-// includes the ssh_config of the employee state directory of another device
-// below the home directory is that device's (see blockDevice).
+// includes the ssh_config of another employee state directory below the home
+// directory, at either location, is that directory's (see blockDevice).
 //
 // It returns SSH_CONFIG_UNSAFE when the file may not be rewritten, or holds
 // a block that is not the three lines remotecc writes or that includes
@@ -78,48 +89,57 @@ func (e *employeeFS) readBlocks(current []string) (*blockFile, codes.Code, strin
 		return unsafe("cannot be read for managed blocks: " + err.Error())
 	}
 	for _, x := range found {
-		id, ok := e.blockDevice(x.Config, current)
+		owner, ok := e.blockDevice(x.Config, current)
 		if !ok {
 			return unsafe(fmt.Sprintf("has a managed block of remotecc at line %d that includes %s, which is not the ssh_config of a device below %s", x.Line, x.Config, e.user.Home))
 		}
-		b.devices = append(b.devices, id)
+		b.owners = append(b.owners, owner)
 	}
 	b.blocks = found
 	return b, "", ""
 }
 
-// blockDevice returns whose managed block includes config: "" for the
-// current device when config is one of current, else id when config is,
-// byte for byte, the ssh_config of paths.EmployeeStateDir(home, id) for a
-// device ID id (see bundle.ValidDeviceID). Anything else is not the block of
-// a device (false).
-func (e *employeeFS) blockDevice(config string, current []string) (string, bool) {
+// blockDevice returns whose managed block includes config: no one's for
+// the current device, when config is one of current, else that of the device
+// id and the directory when config is, byte for byte, the ssh_config of
+// paths.EmployeeStateDir(home, id) or paths.EarlierEmployeeStateDir(home,
+// id) for a device ID id (see bundle.ValidDeviceID). Anything else is not
+// the block of a device (false).
+func (e *employeeFS) blockDevice(config string, current []string) (blockOwner, bool) {
 	if slices.Contains(current, config) {
-		return "", true
+		return blockOwner{}, true
 	}
 	dir := path.Dir(config)
 	id := path.Base(dir)
 	if !bundle.ValidDeviceID(id) {
-		return "", false
+		return blockOwner{}, false
 	}
-	want, err := paths.EmployeeStateDir(e.user.Home, id)
-	if err != nil || want != dir {
-		return "", false
+	files, err := paths.EmployeeFiles(dir)
+	if err != nil || files.SSHConfig != config || !slices.Contains(stateDirsOf(e.user.Home, id), dir) {
+		return blockOwner{}, false
 	}
-	files, err := paths.EmployeeFiles(want)
-	if err != nil || files.SSHConfig != config {
-		return "", false
+	return blockOwner{id: id, dir: dir}, true
+}
+
+// stateDirsOf returns both places of the employee state directory of a
+// device below home: the one install uses, then the earlier one. It is
+// empty when they cannot be named.
+func stateDirsOf(home, deviceID string) []string {
+	dir, err1 := paths.EmployeeStateDir(home, deviceID)
+	earlier, err2 := paths.EarlierEmployeeStateDir(home, deviceID)
+	if errors.Join(err1, err2) != nil {
+		return nil
 	}
-	return id, true
+	return []string{dir, earlier}
 }
 
 // otherDevices is what archiveOthers did with the other devices of a
 // blockFile.
 type otherDevices struct {
-	// gone holds the devices whose blocks may go: their employee state
-	// directory was archived, or there was none.
+	// gone holds the devices whose blocks may go: what was at both places
+	// of their employee state directory was archived, or not there.
 	gone map[string]bool
-	// lines say what became of each device, in their order.
+	// lines say what became of each directory, in their order.
 	lines []string
 	// code is the code of the first failure, or "". failedID is its device,
 	// failedDir its employee state directory and failedWhy the reason.
@@ -127,35 +147,42 @@ type otherDevices struct {
 	failedID, failedDir, failedWhy string
 }
 
-// archiveOthers archives the employee state directory of each other device
-// of f, once however many blocks it has, at now (see checkArchive and
-// archiveChecked). Every directory is checked first; when one fails, none
-// is touched. Then each is archived in turn: one that fails stays where it
-// is, and its block with it, so that a second run finds it again, while
-// the others are archived all the same. A device without a directory has
-// nothing to archive.
-func (e *employeeFS) archiveOthers(f *blockFile, now time.Time) otherDevices {
+// archiveOthers archives the employee state directory of each device other
+// than currentID that a block of f names, at both its places (see
+// stateDirsOf), once however many blocks it has, at now (see checkArchive
+// and archiveChecked). Every directory is checked first; when one fails,
+// none is touched. Then each is archived in turn: one that fails stays where
+// it is, and all blocks of its device with it, so that a second run finds it
+// again, while the others are archived all the same. A directory that is not
+// there has nothing to archive; of one that no block includes, a line says
+// something only when it is there or failed. One that no block includes and
+// that is behind a symbolic link is skipped (see behindLink).
+func (e *employeeFS) archiveOthers(f *blockFile, currentID string, now time.Time) otherDevices {
 	out := otherDevices{gone: map[string]bool{}}
 	type other struct {
-		id, dir string
-		a       *stateArchive
-		s       *archiveStep
+		blockOwner
+		// named is set when a block includes the directory, and linked when
+		// it was skipped.
+		named, linked bool
+		a             *stateArchive
+		s             *archiveStep
 	}
 	var all []other
 	failed := false
-	for _, id := range f.devices {
-		if id == "" || slices.ContainsFunc(all, func(o other) bool { return o.id == id }) {
+	for _, owner := range f.owners {
+		if owner.id == "" || owner.id == currentID || out.gone[owner.id] {
 			continue
 		}
-		o := other{id: id}
-		var err error
-		if o.dir, err = paths.EmployeeStateDir(e.user.Home, id); err != nil {
-			o.s = internalStep(err.Error())
-		} else {
-			o.a, o.s = e.checkArchive(o.dir, id, now)
+		out.gone[owner.id] = true // until one of its directories fails
+		for _, dir := range stateDirsOf(e.user.Home, owner.id) {
+			o := other{blockOwner: blockOwner{id: owner.id, dir: dir}}
+			o.named = slices.Contains(f.owners, o.blockOwner)
+			if o.linked = !o.named && e.behindLink(dir); !o.linked {
+				o.a, o.s = e.checkArchive(dir, o.id, now)
+			}
+			failed = failed || o.s != nil
+			all = append(all, o)
 		}
-		failed = failed || o.s != nil
-		all = append(all, o)
 	}
 	for _, o := range all {
 		if o.s == nil && !failed && o.a != nil {
@@ -164,22 +191,40 @@ func (e *employeeFS) archiveOthers(f *blockFile, now time.Time) otherDevices {
 		line := "other device " + o.id + ": "
 		switch {
 		case o.s != nil:
+			out.gone[o.id] = false
 			line += o.dir + " was not archived: " + o.s.why
 			if out.code == "" {
 				out.code, out.failedID, out.failedDir, out.failedWhy = o.s.code, o.id, o.dir, o.s.why
 			}
+		case o.linked:
+			line += notChecked(o.dir)
+		case o.a == nil && !o.named:
+			continue
 		case failed:
-			line += "left as it is, because the employee state directory of another device cannot be archived"
+			out.gone[o.id] = false
+			line += o.dir + " was left as it is, because another employee state directory cannot be archived"
 		case o.a == nil:
-			out.gone[o.id] = true
 			line += "there is no " + o.dir
 		default:
-			out.gone[o.id] = true
 			line += o.dir + " was archived to " + o.a.target + " without its private keys"
 		}
 		out.lines = append(out.lines, line)
 	}
 	return out
+}
+
+// behindLink reports whether the parent of dir is or passes through a
+// symbolic link. remotecc never writes there, so a place of the employee
+// state directory that is not the one in use is then skipped: the employee
+// may have made ~/EmployeeWorkspace or ~/.remotecc a link for her own ends.
+func (e *employeeFS) behindLink(dir string) bool {
+	_, err := e.ufs.Inspect(path.Dir(dir))
+	return errors.Is(err, port.ErrSymlink)
+}
+
+// notChecked says that dir was skipped for behindLink.
+func notChecked(dir string) string {
+	return dir + " was not checked, because " + path.Dir(dir) + " is or passes through a symbolic link; it may hold a private key"
 }
 
 // removeBlocks rewrites ~/.ssh/config without the blocks of f that drop
@@ -199,7 +244,7 @@ func (e *employeeFS) removeBlocks(f *blockFile, currentID string, drop func(i in
 	var gone []sshconfig.Found
 	var removed, kept []string
 	for i, b := range f.blocks {
-		id := f.devices[i]
+		id := f.owners[i].id
 		switch {
 		case drop(i) && id == "":
 			gone, removed = append(gone, b), append(removed, currentID)
@@ -249,19 +294,73 @@ func deviceList(ids []string) string {
 	return "devices " + strings.Join(ids, ", ")
 }
 
+// cleanEarlierDir archives the employee state directory that an earlier
+// version of the client made for this device, at paths.EarlierEmployeeStateDir
+// (see checkArchive and archiveChecked): this install wrote the files to
+// paths.EmployeeStateDir and verified them. It is found by its path, so that
+// a block the employee removed does not hide its private key. It returns a
+// line of what it did, "" when there is no such directory, and the step that
+// failed.
+func (p *plan) cleanEarlierDir(now time.Time) (string, *archiveStep) {
+	a, s := p.checkArchive(p.earlierDir, p.bundle.DeviceID, now)
+	if s == nil && a != nil {
+		s = p.archiveChecked(a)
+	}
+	const step = "earlier employee state directory: "
+	switch {
+	case s != nil:
+		return step + p.earlierDir + " was not archived: " + s.why, s
+	case a == nil:
+		return "", nil
+	}
+	return step + p.earlierDir + " was archived to " + a.target + " without its private keys", nil
+}
+
+// withEarlierDirNote adds earlierDirNote to the detail of res, unless res is
+// INSTALLED.
+func (p *plan) withEarlierDirNote(res Result) Result {
+	if res.Code != codes.Installed {
+		res.Detail = p.detail(joinLines(p.reason(&res), p.earlierDirNote()))
+	}
+	return res
+}
+
+// earlierDirNote says, for the detail of an install that failed, that the
+// earlier employee state directory of this device is still there, and
+// whether it holds a private key. It is "" when there is none.
+func (p *plan) earlierDirNote() string {
+	_, exists, s := p.inspectOwned(p.earlierDir, true)
+	if s == nil && !exists {
+		return ""
+	}
+	var keys []string
+	if s == nil {
+		keys, s = p.keyFiles(p.earlierDir, bundle.TunnelName(p.bundle.DeviceID))
+	}
+	holds := "still holds a private key"
+	switch {
+	case s != nil:
+		holds = "may still hold a private key"
+	case len(keys) == 0:
+		holds = "is still there, without a private key"
+	}
+	return p.earlierDir + ", the earlier employee state directory of this device, " + holds + "; fix what failed, then run install again to archive it"
+}
+
 // cleanOtherDevices runs once the new tunnel passed remotecc verify, the
 // managed block that includes deviceConfig was put at the top of
 // ~/.ssh/config and the legacy state was archived. ~/.ssh/config must still
 // start with that block, which stays. As the employee, it archives the
-// employee state directories of the other devices whose blocks the file
-// holds (see archiveOthers), then removes, in one write, the other blocks
-// of this device and those of the other devices whose directory was
-// archived or was not there (see removeBlocks).
+// earlier employee state directory of this device (see cleanEarlierDir) and,
+// whatever came of that, the employee state directories of the other devices
+// whose blocks the file holds (see archiveOthers). Then it removes, in one
+// write, every other block but those of a device with a directory that is
+// still there (see removeBlocks).
 //
 // It returns the lines of what it did, and when something failed the code,
 // SSH_CONFIG_UNSAFE and SSH_CONFIG_WRITE_FAILED before the codes of the
-// directories, and the next step for the employee: what is wrong where,
-// and to run install again once it is fixed.
+// directories, this device's first, and the next step for the employee: what
+// is wrong where, and to run install again once it is fixed.
 func (p *plan) cleanOtherDevices(deps Deps, deviceConfig string) (codes.Code, []string, string) {
 	// sshFailed names the devices whose blocks were dealt with, f being
 	// read; with none known, such as for a block of the wrong shape, it
@@ -285,17 +384,33 @@ func (p *plan) cleanOtherDevices(deps Deps, deviceConfig string) (codes.Code, []
 	case !f.file.exists || !bytes.HasPrefix(f.file.data, block):
 		return sshFailed(codes.SSHConfigUnsafe, f.cfg+" no longer starts with the managed block of remotecc: it was changed meanwhile; it was not changed", nil, f)
 	}
-	others := p.archiveOthers(f, deps.Clock.Now())
-	lines := others.lines
+	now := deps.Clock.Now()
+	var lines []string
+	line, earlier := p.cleanEarlierDir(now)
+	if line != "" {
+		lines = append(lines, line)
+	}
+	others := p.archiveOthers(f, p.bundle.DeviceID, now)
+	lines = append(lines, others.lines...)
 	code, why = p.removeBlocks(f, p.bundle.DeviceID, func(i int) bool {
-		id := f.devices[i]
-		return f.blocks[i].Start != 0 && (id == "" || others.gone[id])
+		switch o := f.owners[i]; o.id {
+		case "":
+			return f.blocks[i].Start != 0
+		case p.bundle.DeviceID:
+			return earlier == nil
+		default:
+			return others.gone[o.id]
+		}
 	})
 	if code != "" {
 		return sshFailed(code, why, lines, f)
 	}
 	if why != "" {
 		lines = append(lines, sshConfigStep+why)
+	}
+	if earlier != nil {
+		return earlier.code, lines, fmt.Sprintf("The tunnel is installed and verified, but %s, the earlier employee state directory of this device, was not archived: %s. Fix that, then run the install again.",
+			p.earlierDir, earlier.why)
 	}
 	if others.code != "" {
 		return others.code, lines, fmt.Sprintf("The tunnel is installed and verified, but %s, the employee state directory of device %s used on this Mac before, was not archived: %s. Fix that, then run the install again.",
@@ -313,7 +428,7 @@ func (p *plan) cleanupDevices(f *blockFile) []string {
 		return nil
 	}
 	for i, b := range f.blocks {
-		id := f.devices[i]
+		id := f.owners[i].id
 		if id == "" {
 			if b.Start == 0 {
 				continue

@@ -232,8 +232,8 @@ func TestMoshQuoteSurvivesShellwords(t *testing.T) {
 		t.Skip("no perl to run shellwords")
 	}
 	for _, p := range []string{
-		"/Users/alice/EmployeeWorkspace/remotecc/demo/ssh_config",
-		"/Users/John Doe/EmployeeWorkspace/remotecc/demo/ssh_config",
+		"/Users/alice/.remotecc/demo/ssh_config",
+		"/Users/John Doe/.remotecc/demo/ssh_config",
 		`/Users/o"brien\x/ssh_config`,
 	} {
 		value := "/usr/bin/ssh -F " + moshQuote(p)

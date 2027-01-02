@@ -33,7 +33,7 @@ func TestUninstallNeedsAdmin(t *testing.T) {
 
 func TestUninstallCommand(t *testing.T) {
 	calls := 0
-	answer := install.Result{Code: codes.OK, Fields: map[string]any{"stage": install.UninstalledStage, "archive": "/Users/alice/EmployeeWorkspace/remotecc/.archive/demo-20261210-090000"},
+	answer := install.Result{Code: codes.OK, Fields: map[string]any{"stage": install.UninstalledStage, "archive": "/Users/alice/.remotecc/.archive/demo-20261210-090000"},
 		Detail: "service: stopped and removed"}
 	deps := Deps{Uninstall: func() install.Result { calls++; return answer }}
 	stdout, stderr, exit := runCLI(Commands(), deps, "uninstall")
@@ -66,7 +66,7 @@ func TestUninstallCommand(t *testing.T) {
 // R4: a person sees where the employee files went, and a failed uninstall
 // says to run uninstall again, not install.
 func TestUninstallHuman(t *testing.T) {
-	const archive = "/Users/alice/EmployeeWorkspace/remotecc/.archive/demo-20261210-090000"
+	const archive = "/Users/alice/.remotecc/.archive/demo-20261210-090000"
 	deps := Deps{StdoutIsTerminal: true, Uninstall: func() install.Result {
 		return install.Result{Code: codes.OK, Fields: map[string]any{"stage": install.UninstalledStage, "archive": archive}, Detail: "x"}
 	}}
@@ -166,7 +166,7 @@ func TestUninstallRecordedNote(t *testing.T) {
 	const completeNote = "Uninstall is complete, but " + note
 	const complete = "Uninstall is complete; check the directory named above yourself."
 	answer := install.Result{Code: codes.StatePathUnsafe, Notes: []string{completeNote}, NextStep: complete,
-		Fields: map[string]any{"archive": "/Users/alice/EmployeeWorkspace/remotecc/.archive/demo-20261210-090000"}, Detail: "employee state directory: not touched"}
+		Fields: map[string]any{"archive": "/Users/alice/.remotecc/.archive/demo-20261210-090000"}, Detail: "employee state directory: not touched"}
 	deps := Deps{Uninstall: func() install.Result { return answer }}
 	// A script, and --json in a terminal.
 	for _, c := range []struct {

@@ -203,47 +203,89 @@ func installLockFile(goos string, roots Roots) (File, error) {
 	return dataFile(goos, roots, "install.lock"), nil
 }
 
-// The place of the employee state directory below the home directory.
+// The places of the employee state directory below the home directory.
 const (
-	workspaceDirName = "EmployeeWorkspace"
-	appDirName       = "remotecc"
-	downloadsDirName = "Downloads"
+	// stateParentDirName holds the employee state directories.
+	stateParentDirName = ".remotecc"
+	// workspaceDirName and earlierAppDirName held them before: the
+	// directory of the bootstrap script, and the client's own in it.
+	workspaceDirName  = "EmployeeWorkspace"
+	earlierAppDirName = "remotecc"
+	downloadsDirName  = "Downloads"
 )
 
 // EmployeeStateDir returns the employee state directory of a device below
-// the home directory of the registered employee:
-// <home>/EmployeeWorkspace/remotecc/<deviceID>. install computes it once and
-// records it in state.json (AD-6); every other role reads that record. It
-// returns ErrRoots for a home that is not absolute and ErrName for a device
-// ID that is not a single path component.
+// the home directory of the registered employee: <home>/.remotecc/<deviceID>.
+// install computes it once and records it in state.json (AD-6); every other
+// role reads that record. It returns ErrRoots for a home that is not
+// absolute and ErrName for a device ID that is not a single path component.
 func EmployeeStateDir(home, deviceID string) (string, error) {
 	return employeeStateDir(runtime.GOOS, home, deviceID)
 }
 
 func employeeStateDir(goos, home, deviceID string) (string, error) {
+	return deviceDirBelow(goos, home, deviceID, stateParentDirName)
+}
+
+// EarlierEmployeeStateDir returns where earlier versions of the client had
+// the employee state directory of a device:
+// <home>/EmployeeWorkspace/remotecc/<deviceID>. A device installed then
+// keeps it, as state.json records it, until install runs again and moves it
+// to EmployeeStateDir; install and uninstall look for it. It is not the
+// legacy state directory of the bootstrap script (see LegacyDeviceDir). It
+// returns ErrRoots or ErrName.
+func EarlierEmployeeStateDir(home, deviceID string) (string, error) {
+	return earlierEmployeeStateDir(runtime.GOOS, home, deviceID)
+}
+
+func earlierEmployeeStateDir(goos, home, deviceID string) (string, error) {
+	return deviceDirBelow(goos, home, deviceID, workspaceDirName, earlierAppDirName)
+}
+
+// deviceDirBelow returns <home>/<names...>/<deviceID>.
+func deviceDirBelow(goos, home, deviceID string, names ...string) (string, error) {
 	if !isAbs(goos, home) {
 		return "", ErrRoots
 	}
 	if !component(deviceID) {
 		return "", ErrName
 	}
-	return join(goos, home, workspaceDirName, appDirName, deviceID), nil
+	return join(goos, join(goos, home, names...), deviceID), nil
 }
 
 // EmployeeStateParents returns the directories from the home directory down
 // to the parent of the employee state directory of a device, in that order:
-// <home>, <home>/EmployeeWorkspace, <home>/EmployeeWorkspace/remotecc.
+// <home>, <home>/.remotecc.
 func EmployeeStateParents(home string) ([]string, error) {
 	return employeeStateParents(runtime.GOOS, home)
 }
 
 func employeeStateParents(goos, home string) ([]string, error) {
+	return chainBelow(goos, home, stateParentDirName)
+}
+
+// EarlierEmployeeStateParents is EmployeeStateParents for
+// EarlierEmployeeStateDir: <home>, <home>/EmployeeWorkspace,
+// <home>/EmployeeWorkspace/remotecc.
+func EarlierEmployeeStateParents(home string) ([]string, error) {
+	return earlierEmployeeStateParents(runtime.GOOS, home)
+}
+
+func earlierEmployeeStateParents(goos, home string) ([]string, error) {
+	return chainBelow(goos, home, workspaceDirName, earlierAppDirName)
+}
+
+// chainBelow returns home and each directory from it down to
+// <home>/<names...>.
+func chainBelow(goos, home string, names ...string) ([]string, error) {
 	if !isAbs(goos, home) {
 		return nil, ErrRoots
 	}
-	h := clean(goos, home)
-	ws := join(goos, h, workspaceDirName)
-	return []string{h, ws, join(goos, ws, appDirName)}, nil
+	dirs := []string{clean(goos, home)}
+	for _, n := range names {
+		dirs = append(dirs, join(goos, dirs[len(dirs)-1], n))
+	}
+	return dirs, nil
 }
 
 // The legacy state directory of the bootstrap script, below the home
@@ -481,36 +523,55 @@ func join(goos, base string, names ...string) string {
 	return path.Join(append([]string{base}, names...)...)
 }
 
-// employeeArchiveDirName is the directory below the parent of the employee
-// state directories where uninstall archives them.
+// employeeArchiveDirName is the directory beside the employee state
+// directories where install and uninstall archive them.
 const employeeArchiveDirName = ".archive"
 
-// EmployeeArchiveDir returns where uninstall archives the employee state
-// directories: <home>/EmployeeWorkspace/remotecc/.archive. It returns
-// ErrRoots for a home that is not absolute.
-func EmployeeArchiveDir(home string) (string, error) { return employeeArchiveDir(runtime.GOOS, home) }
-
-func employeeArchiveDir(goos, home string) (string, error) {
-	if !isAbs(goos, home) {
-		return "", ErrRoots
-	}
-	return join(goos, clean(goos, home), workspaceDirName, appDirName, employeeArchiveDirName), nil
+// EmployeeArchiveDir returns where the employee state directory stateDir is
+// archived: .archive beside it, so that each location has its own. It
+// returns ErrRoots for a stateDir that is not absolute and ErrName for one
+// without a name, such as /.
+func EmployeeArchiveDir(stateDir string) (string, error) {
+	return employeeArchiveDir(runtime.GOOS, stateDir)
 }
 
-// EmployeeArchiveTarget returns where uninstall archives the employee state
-// directory of a device at t: <archive dir>/<deviceID>-<YYYYMMDD-HHMMSS>,
-// the time in UTC. It returns ErrRoots or ErrName.
-func EmployeeArchiveTarget(home, deviceID string, t time.Time) (string, error) {
-	return employeeArchiveTarget(runtime.GOOS, home, deviceID, t)
-}
-
-func employeeArchiveTarget(goos, home, deviceID string, t time.Time) (string, error) {
-	dir, err := employeeArchiveDir(goos, home)
+func employeeArchiveDir(goos, stateDir string) (string, error) {
+	parent, _, err := splitDir(goos, stateDir)
 	if err != nil {
 		return "", err
 	}
-	if !component(deviceID) {
-		return "", ErrName
+	return join(goos, parent, employeeArchiveDirName), nil
+}
+
+// EmployeeArchiveTarget returns where the employee state directory stateDir,
+// named by its device, is archived at t:
+// <archive dir>/<deviceID>-<YYYYMMDD-HHMMSS>, the time in UTC. It returns
+// ErrRoots or ErrName.
+func EmployeeArchiveTarget(stateDir string, t time.Time) (string, error) {
+	return employeeArchiveTarget(runtime.GOOS, stateDir, t)
+}
+
+func employeeArchiveTarget(goos, stateDir string, t time.Time) (string, error) {
+	parent, deviceID, err := splitDir(goos, stateDir)
+	if err != nil {
+		return "", err
 	}
-	return join(goos, dir, deviceID+"-"+t.UTC().Format(legacyArchiveTime)), nil
+	return join(goos, parent, employeeArchiveDirName, deviceID+"-"+t.UTC().Format(legacyArchiveTime)), nil
+}
+
+// splitDir splits the absolute path dir into its parent and its name.
+func splitDir(goos, dir string) (parent, name string, err error) {
+	if !isAbs(goos, dir) {
+		return "", "", ErrRoots
+	}
+	d := clean(goos, dir)
+	seps := "/"
+	if goos == "windows" {
+		seps = `\/`
+	}
+	i := strings.LastIndexAny(d, seps)
+	if parent, name = d[:i+1], d[i+1:]; !component(name) {
+		return "", "", ErrName
+	}
+	return parent, name, nil
 }

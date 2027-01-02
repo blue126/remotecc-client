@@ -549,7 +549,7 @@
         "tunnel": "up",
         "route": "主线路",
         "last_handshake": "2026-11-20T08:00:00Z",
-        "employee_state_dir": "/Users/employee/EmployeeWorkspace/remotecc/demo",
+        "employee_state_dir": "/Users/employee/.remotecc/demo",
         "vm_hostname": "oci-hub-demo",
         "tls_certificate_sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
         "desktop_url": "https://192.0.2.10:8443/",

@@ -182,7 +182,7 @@
         "kind": "uid",
         "value": "501"
       },
-      "employee_state_dir": "/Users/employee/EmployeeWorkspace/remotecc/demo"
+      "employee_state_dir": "/Users/employee/.remotecc/demo"
     }
   ]
 }

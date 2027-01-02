@@ -13,7 +13,7 @@ import (
 	"github.com/blue126/remotecc-client/internal/core/paths"
 )
 
-const stateDir = "/Users/alice/EmployeeWorkspace/remotecc/demo"
+const stateDir = "/Users/alice/.remotecc/demo"
 
 func part() bundle.EmployeePart {
 	return bundle.EmployeePart{
@@ -135,8 +135,8 @@ func TestRemoveIncludeLine(t *testing.T) {
 // CRLF or no final line end, wherever it is; RemoveBlocks takes out those
 // asked for and leaves every other byte.
 func TestBlocks(t *testing.T) {
-	const demo = "/Users/alice/EmployeeWorkspace/remotecc/demo/ssh_config"
-	const other = "/Users/alice/EmployeeWorkspace/remotecc/other/ssh_config"
+	const demo = "/Users/alice/.remotecc/demo/ssh_config"
+	const other = "/Users/alice/.remotecc/other/ssh_config"
 	block := func(p string) string {
 		b, err := Block(p)
 		if err != nil {
@@ -213,7 +213,7 @@ func TestBlocks(t *testing.T) {
 // R4: a begin marker that does not start three lines of a managed block is
 // a ShapeError with its line, whatever else config holds.
 func TestBlocksShape(t *testing.T) {
-	const demo = "/Users/alice/EmployeeWorkspace/remotecc/demo/ssh_config"
+	const demo = "/Users/alice/.remotecc/demo/ssh_config"
 	b, err := Block(demo)
 	if err != nil {
 		t.Fatal(err)

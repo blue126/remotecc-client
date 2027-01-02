@@ -168,7 +168,7 @@ func (m *machine) installBundle(b *bundle.Bundle) {
 	check(err)
 	p, err := store.PrepareInstall(b, state.State{
 		Route: b.Root.Endpoints[0].Name, Employee: state.Employee{Kind: port.IdentityUID, Value: employeeUID},
-		EmployeeStateDir: "/Users/e/EmployeeWorkspace/remotecc/demo",
+		EmployeeStateDir: "/Users/e/.remotecc/demo",
 	})
 	check(err)
 	check(p.Commit())

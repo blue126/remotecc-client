@@ -153,7 +153,7 @@ func Examples() []json.RawMessage {
 		Tunnel:               TunnelStateUp,
 		Route:                &route,
 		LastHandshake:        &handshake,
-		EmployeeStateDir:     "/Users/employee/EmployeeWorkspace/remotecc/" + device,
+		EmployeeStateDir:     "/Users/employee/.remotecc/" + device,
 		VMHostname:           &vmHostname,
 		TLSCertificateSHA256: &leaf,
 		DesktopURL:           &desktop,

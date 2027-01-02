@@ -118,11 +118,14 @@ type plan struct {
 	// employeeFS holds the registered employee, the UserFS that acts as
 	// her and the lines of install.log.
 	employeeFS
-	bundle   *bundle.Bundle
-	name     string
-	stateDir string
-	store    *state.Store
-	devBuild bool
+	bundle *bundle.Bundle
+	name   string
+	// stateDir is the employee state directory this install writes and
+	// records. earlierDir is where earlier versions of the client had it;
+	// what is there goes once verify passed (see cleanEarlierDir).
+	stateDir, earlierDir string
+	store                *state.Store
+	devBuild             bool
 	// own is what prepare installs as the program.
 	own ownFiles
 	// fields are those of every result from here on.
@@ -171,7 +174,9 @@ func Run(deps Deps, req Request) Result {
 	for _, l := range p.logLines {
 		p.log.add("%s", l)
 	}
-	out := prepare(deps, p, func(prior port.ServiceStatus) Result { return finish(deps, p, prior) })
+	out := prepare(deps, p, func(prior port.ServiceStatus) Result {
+		return p.withEarlierDirNote(finish(deps, p, prior))
+	})
 	p.log.add("result %s", out.Code)
 	if out.Detail != "" {
 		p.log.add("detail: %s", out.Detail)
@@ -310,11 +315,9 @@ func (p *plan) checks(deps Deps, req Request) (*plan, *Result) {
 	if err := paths.CheckInstall(deps.PrivFS, deps.Roots); err != nil {
 		return nil, p.fail(codes.InstallPathUnsafe, err.Error())
 	}
-	// 9. The employee state directory and its parents.
-	if p.stateDir, err = paths.EmployeeStateDir(u.Home, b.DeviceID); err != nil {
-		return nil, nothingChanged(p.fail(codes.StatePathUnsafe, fmt.Sprintf("no employee state directory below %q: %v", u.Home, err)))
-	}
-	if res := p.checkStateDir(ufs); res != nil {
+	// 9. The employee state directory and its parents, and those of its
+	// earlier location.
+	if res := p.checkStateDirs(ufs); res != nil {
 		return nil, nothingChanged(res)
 	}
 	// 10. A running tunnel of the bundle's tunnel name must be this
@@ -451,19 +454,42 @@ func nothingChanged(res *Result) *Result {
 	return res
 }
 
-// checkStateDir is step 9: from the home directory down to the employee
-// state directory, nothing that exists may be a symbolic link, something
-// other than a directory, or owned by another account. What does not exist
-// yet passes: 1.13 creates it as the employee.
-func (p *plan) checkStateDir(ufs port.UserFS) *Result {
-	dirs, err := paths.EmployeeStateParents(p.user.Home)
-	if err != nil {
-		return p.fail(codes.StatePathUnsafe, err.Error())
+// checkStateDirs is step 9: it names the employee state directory and its
+// earlier location, and checks both (see checkStateDir). The earlier one is
+// checked although nothing is written there: install removes what it holds
+// once the tunnel is verified, and must be able to tell what is there.
+func (p *plan) checkStateDirs(ufs port.UserFS) *Result {
+	home, id := p.user.Home, p.bundle.DeviceID
+	for _, l := range []struct {
+		dir     *string
+		of      func(home, deviceID string) (string, error)
+		parents func(home string) ([]string, error)
+	}{
+		{&p.stateDir, paths.EmployeeStateDir, paths.EmployeeStateParents},
+		{&p.earlierDir, paths.EarlierEmployeeStateDir, paths.EarlierEmployeeStateParents},
+	} {
+		dir, err1 := l.of(home, id)
+		parents, err2 := l.parents(home)
+		if err := errors.Join(err1, err2); err != nil {
+			return p.fail(codes.StatePathUnsafe, fmt.Sprintf("no employee state directory below %q: %v", home, err))
+		}
+		*l.dir = dir
+		if res := p.checkStateDir(ufs, append(parents, dir)); res != nil {
+			return res
+		}
 	}
+	return nil
+}
+
+// checkStateDir checks dirs, the chain from the home directory down to an
+// employee state directory: nothing that exists may be a symbolic link,
+// something other than a directory, or owned by another account. What does
+// not exist yet passes: finish creates it as the employee.
+func (p *plan) checkStateDir(ufs port.UserFS, dirs []string) *Result {
 	unsafe := func(d, why string) *Result {
 		return p.fail(codes.StatePathUnsafe, fmt.Sprintf("%s %s", d, why))
 	}
-	for _, d := range append(dirs, p.stateDir) {
+	for _, d := range dirs {
 		info, err := ufs.Lstat(d)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):

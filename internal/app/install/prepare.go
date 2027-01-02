@@ -72,7 +72,9 @@ func layoutOf(roots paths.Roots, version string) (layout, error) {
 //     changed but the data root and install.log.
 //  4. The bytes that validate read go to versions/<version>/: the release
 //     manifest, its signature and the program, or for a development build
-//     the program alone. The record of an update goes from state.json, and
+//     the program alone. When the earlier employee state directory of the
+//     device is there, the files of the employee are written to the new one
+//     (see writeEmployeeFiles). The record of an update goes from state.json, and
 //     current is switched to the version; wg.key is created, kept or
 //     replaced; Commit writes antirollback.json, device.json and state.json.
 //     In antirollback.json, a release build raises the highest release to
@@ -195,6 +197,18 @@ func prepare(deps Deps, p *plan, then func(prior port.ServiceStatus) Result) Res
 		}
 		if err := deps.PrivFS.WriteFileAtomic(f.Path, f.data, f.Mode); err != nil {
 			return restore(codes.InternalError, "cannot write "+f.Path+": "+err.Error())
+		}
+	}
+	// A device that has its files at the earlier place works until Commit
+	// records the new one: the files must be there by then. finish writes
+	// them again.
+	if _, err := p.ufs.Inspect(p.earlierDir); !errors.Is(err, fs.ErrNotExist) {
+		files, err := paths.EmployeeFiles(p.stateDir)
+		if err != nil {
+			return p.withEarlierDirNote(restore(codes.StatePathUnsafe, err.Error()))
+		}
+		if res := p.writeEmployeeFiles(files); res != nil {
+			return p.withEarlierDirNote(restore(res.Code, p.reason(res)))
 		}
 	}
 	// A record of an update is about what current was until now. If this run

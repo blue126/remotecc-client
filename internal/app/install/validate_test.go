@@ -2,6 +2,7 @@ package install
 
 import (
 	"errors"
+	"path"
 	"reflect"
 	"slices"
 	"strings"
@@ -306,47 +307,49 @@ func TestInstallPathUnsafe(t *testing.T) {
 }
 
 // R3: the employee state directory or a parent is a link, not a directory,
-// or another account's.
+// or another account's; at the earlier location of it too.
 func TestStatePathUnsafe(t *testing.T) {
 	ws := home + "/EmployeeWorkspace"
-	for name, shape := range map[string]func(e *testEnv){
+	shapes := map[string]func(e *testEnv){
 		"workspace is a link": func(e *testEnv) {
 			must(t, e.home.MkdirAll("/Users/shared", 0o777))
 			must(t, e.home.Symlink("/Users/shared", ws))
 		},
-		"state directory is a link": func(e *testEnv) {
-			must(t, e.home.MkdirAll(ws+"/remotecc", 0o700))
-			must(t, e.home.Chown(ws, 501, 20))
-			must(t, e.home.Chown(ws+"/remotecc", 501, 20))
-			must(t, e.home.Symlink("/Library", ws+"/remotecc/"+deviceID))
-		},
-		"parent of another account": func(e *testEnv) {
-			must(t, e.home.MkdirAll(ws+"/remotecc", 0o700))
-			must(t, e.home.Chown(ws, 501, 20))
-			must(t, e.home.Chown(ws+"/remotecc", 502, 20))
-		},
-		"state directory of root": func(e *testEnv) {
-			must(t, e.home.MkdirAll(ws+"/remotecc/"+deviceID, 0o700))
-			must(t, e.home.Chown(ws, 501, 20))
-			must(t, e.home.Chown(ws+"/remotecc", 501, 20))
-			must(t, e.home.Chown(ws+"/remotecc/"+deviceID, 0, 0))
-		},
-		"state directory is a file": func(e *testEnv) {
-			must(t, e.home.MkdirAll(ws+"/remotecc", 0o700))
-			must(t, e.home.Chown(ws, 501, 20))
-			must(t, e.home.Chown(ws+"/remotecc", 501, 20))
-			must(t, e.home.WriteFileAtomic(ws+"/remotecc/"+deviceID, []byte("x"), 0o600))
-		},
 		"home of another account": func(e *testEnv) {
 			must(t, e.home.Chown(home, 502, 20))
 		},
-	} {
+	}
+	for place, parent := range map[string]string{"": home + "/.remotecc", "earlier ": ws + "/remotecc"} {
+		dir := parent + "/" + deviceID
+		shapes[place+"parent is a link"] = func(e *testEnv) {
+			must(t, e.home.MkdirAll("/Users/shared", 0o777))
+			must(t, e.home.MkdirAll(path.Dir(parent), 0o700))
+			must(t, e.home.Symlink("/Users/shared", parent))
+		}
+		shapes[place+"parent of another account"] = func(e *testEnv) {
+			must(t, e.home.MkdirAll(parent, 0o700))
+			must(t, e.home.Chown(parent, 502, 20))
+		}
+		shapes[place+"state directory is a link"] = func(e *testEnv) {
+			must(t, e.home.MkdirAll(parent, 0o700))
+			must(t, e.home.Symlink("/Library", dir))
+		}
+		shapes[place+"state directory of root"] = func(e *testEnv) {
+			must(t, e.home.MkdirAll(dir, 0o700))
+			must(t, e.home.Chown(dir, 0, 0))
+		}
+		shapes[place+"state directory is a file"] = func(e *testEnv) {
+			must(t, e.home.MkdirAll(parent, 0o700))
+			must(t, e.home.WriteFileAtomic(dir, []byte("x"), 0o600))
+		}
+	}
+	for name, shape := range shapes {
 		t.Run(name, func(t *testing.T) {
 			e := newTestEnv(t)
 			shape(e)
 			res := e.runFailing(Request{})
 			wantCode(t, res, codes.StatePathUnsafe)
-			if !strings.Contains(res.Detail, home) && !strings.Contains(res.Detail, ws) {
+			if !strings.Contains(res.Detail, home) {
 				t.Errorf("detail %q", res.Detail)
 			}
 			// The meaning of the code no longer says that nothing was
@@ -359,10 +362,7 @@ func TestStatePathUnsafe(t *testing.T) {
 	}
 	// A state directory that exists and is the employee's passes.
 	e := newTestEnv(t)
-	must(t, e.home.MkdirAll(ws+"/remotecc/"+deviceID, 0o700))
-	for _, d := range []string{ws, ws + "/remotecc", ws + "/remotecc/" + deviceID} {
-		must(t, e.home.Chown(d, 501, 20))
-	}
+	must(t, e.home.MkdirAll(stateDir, 0o700))
 	wantCode(t, Run(e.deps, Request{}), codes.Installed)
 }
 

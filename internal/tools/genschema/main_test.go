@@ -630,7 +630,7 @@ func TestControlExamplesAreValid(t *testing.T) {
 
 func TestControlSchemaAccepts(t *testing.T) {
 	schema := mustRender(t, renderControl)
-	status := `{"version":"0.0.0-dev","device_id":null,"auto_check":false,"tunnel":"connecting","route":null,"last_handshake":null,"employee_state_dir":"/Users/e/EmployeeWorkspace/remotecc/demo","vm_hostname":null,"tls_certificate_sha256":null,"desktop_url":null,"pending_update":null,"routes":null,"route_active":null,"accel_join":"none","problem":null,"update_problem":null}`
+	status := `{"version":"0.0.0-dev","device_id":null,"auto_check":false,"tunnel":"connecting","route":null,"last_handshake":null,"employee_state_dir":"/Users/e/.remotecc/demo","vm_hostname":null,"tls_certificate_sha256":null,"desktop_url":null,"pending_update":null,"routes":null,"route_active":null,"accel_join":"none","problem":null,"update_problem":null}`
 	valid := map[string]string{
 		"hello":                 `{"v":"1.0"}`,
 		"newer minor version":   `{"v":"1.12"}`,
@@ -694,7 +694,7 @@ func TestControlSchemaAccepts(t *testing.T) {
 func TestControlSchemaRejects(t *testing.T) {
 	schema := mustRender(t, renderControl)
 	type want struct{ def, line, path, keyword string }
-	status := `{"version":"1.0.0","device_id":"demo","auto_check":"yes","tunnel":"up","route":null,"last_handshake":null,"employee_state_dir":"/Users/e/EmployeeWorkspace/remotecc/demo","vm_hostname":null,"tls_certificate_sha256":null,"desktop_url":null,"pending_update":null,"routes":null,"route_active":null,"accel_join":"none","problem":null,"update_problem":null}`
+	status := `{"version":"1.0.0","device_id":"demo","auto_check":"yes","tunnel":"up","route":null,"last_handshake":null,"employee_state_dir":"/Users/e/.remotecc/demo","vm_hostname":null,"tls_certificate_sha256":null,"desktop_url":null,"pending_update":null,"routes":null,"route_active":null,"accel_join":"none","problem":null,"update_problem":null}`
 	valid := strings.Replace(status, `"auto_check":"yes"`, `"auto_check":true`, 1)
 	for name, tc := range map[string]want{
 		"up with a path":         {requestDef, `{"id":"1","cmd":"up","args":{"path":"/x"}}`, "$/args/path", "additionalProperties"},

@@ -822,7 +822,7 @@ func statusText(tunnel, device, route, handshake string) string {
 // changes it.
 const (
 	testVMHostname = "oci-hub-vm1"
-	testStateDir   = "/Users/e/EmployeeWorkspace/remotecc/demo"
+	testStateDir   = "/Users/e/.remotecc/demo"
 	testLeaf       = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
 )
 

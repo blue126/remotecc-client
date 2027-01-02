@@ -80,7 +80,7 @@ func wantPrepared(t *testing.T, e *testEnv, version string) {
 	}
 	st, err := s.State()
 	if err != nil || st.Route != "主线路" || !st.AutoCheck || st.Employee.Value != "501" || st.Employee.Kind != port.IdentityUID ||
-		st.EmployeeStateDir != home+"/EmployeeWorkspace/remotecc/"+deviceID {
+		st.EmployeeStateDir != home+"/.remotecc/"+deviceID {
 		t.Errorf("state %+v, %v", st, err)
 	}
 	a, err := s.AntiRollback()

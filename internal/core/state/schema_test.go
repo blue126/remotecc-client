@@ -182,7 +182,7 @@ func TestStateDirRules(t *testing.T) {
 		refused  []string
 	}{
 		{port.IdentityUID, []string{
-			"/", "/a", "/Users/e/EmployeeWorkspace/remotecc/demo", "/a\n", "/a b", "/" + strings.Repeat("a", maxStateDirLen-1),
+			"/", "/a", "/Users/e/.remotecc/demo", "/a\n", "/a b", "/" + strings.Repeat("a", maxStateDirLen-1),
 			"/" + strings.Repeat("a", maxStateDirLen), "/" + strings.Repeat("目", 341), "/" + strings.Repeat("目", 342),
 			"", "a/b", "~/a", `C:\x`, `\\srv\share`, "/a\x00",
 		}, []string{"", "a/b", "~/a", `C:\x`, "/a\x00"}},

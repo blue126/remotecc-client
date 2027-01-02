@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	stateDir       = home + "/EmployeeWorkspace/remotecc/" + deviceID
+	stateDir       = home + "/.remotecc/" + deviceID
 	sshDir         = home + "/.ssh"
 	sshConfig      = sshDir + "/config"
 	installLogPath = root + "/logs/install.log"

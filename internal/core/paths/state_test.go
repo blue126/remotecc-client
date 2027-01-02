@@ -298,11 +298,11 @@ func TestInstallLog(t *testing.T) {
 }
 
 func TestEmployeeFilesAndSSHConfig(t *testing.T) {
-	got, err := employeeFiles("darwin", "/Users/a/EmployeeWorkspace/remotecc/demo/")
+	got, err := employeeFiles("darwin", "/Users/a/.remotecc/demo/")
 	want := EmployeeFileSet{
-		ClientKey:  "/Users/a/EmployeeWorkspace/remotecc/demo/client-key",
-		KnownHosts: "/Users/a/EmployeeWorkspace/remotecc/demo/known_hosts",
-		SSHConfig:  "/Users/a/EmployeeWorkspace/remotecc/demo/ssh_config",
+		ClientKey:  "/Users/a/.remotecc/demo/client-key",
+		KnownHosts: "/Users/a/.remotecc/demo/known_hosts",
+		SSHConfig:  "/Users/a/.remotecc/demo/ssh_config",
 	}
 	if err != nil || got != want {
 		t.Errorf("%+v, %v", got, err)

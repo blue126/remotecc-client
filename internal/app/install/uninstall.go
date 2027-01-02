@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -32,8 +33,8 @@ type uninstallFacts struct {
 	noEmployee string
 	user       port.User
 	// stateDir is the employee state directory state.json records; the
-	// managed block of the device includes its ssh_config, or that of the
-	// device's own employee state directory.
+	// managed block of the device includes its ssh_config, or that of one of
+	// the device's own employee state directories (see stateDirsOf).
 	stateDir string
 	deviceID string
 	// tunnel is the tunnel name of the device.
@@ -62,7 +63,8 @@ type uninstallFacts struct {
 //  5. As the registered employee it looks, without changing anything, at
 //     the legacy state of the device (see findLegacy): the result tells
 //     what became of the legacy tunnel and how to connect again. Then it
-//     archives the employee state directory without its private keys, and
+//     archives the employee state directory without its private keys, at
+//     both of its places when a reinstall stopped halfway left it there, and
 //     those of the other devices that managed blocks in ~/.ssh/config
 //     name, and removes the blocks of remotecc from ~/.ssh/config (see
 //     removeEmployeeFiles). Every call of UserFS happens here, before
@@ -73,7 +75,7 @@ type uninstallFacts struct {
 //     there is none and the temporary configurations are gone, so that
 //     running uninstall again completes what failed. A state directory
 //     recorded in state.json that is not the one of the device does not
-//     hold them back (see archiveStateDir). antirollback.json, the lock
+//     hold them back (see archiveStateDirs). antirollback.json, the lock
 //     files and the roots stay.
 //
 // The legacy tunnel, its state directory, its archives and its Include in
@@ -204,7 +206,7 @@ func inspectUninstall(deps Deps) (*uninstallFacts, *Result) {
 		return fail(codes.InternalError, fmt.Sprintf("the uid %d of the registered employee resolves to the account %s (uid %d)", uid, u.Name, u.UID))
 	}
 	f.user = u
-	if want, err := paths.EmployeeStateDir(u.Home, dev.DeviceID); err != nil || want != f.stateDir {
+	if !slices.Contains(stateDirsOf(u.Home, dev.DeviceID), f.stateDir) {
 		f.stateDirUnsafe = fmt.Sprintf("state.json records the employee state directory %q, not that of device %s below %s", f.stateDir, dev.DeviceID, u.Home)
 	}
 	return f, nil
@@ -276,15 +278,18 @@ func removeInstallation(deps Deps, f *uninstallFacts) Result {
 			advice = &found.advice
 			lines = append(lines, "legacy tunnel: "+found.found+"; next step: "+found.advice.NextStep)
 		}
-		c, removed, target := e.removeEmployeeFiles(f, deps.Clock.Now())
+		c, removed, unchecked, target := e.removeEmployeeFiles(f, deps.Clock.Now())
 		lines = append(lines, removed...)
+		for _, dir := range unchecked {
+			notes = append(notes, notChecked(dir)+". Check it yourself.")
+		}
 		if c != "" {
 			failed(c, "")
 		}
 		if target != "" {
 			fields["archive"] = target
 		}
-		// archiveStateDir left the recorded directory as it is, whatever
+		// archiveStateDirs left the recorded directory as it is, whatever
 		// else failed; running uninstall again does not name it once the
 		// state files are gone, so the person is told now, in a note that
 		// recordedNote words once the result is known.
@@ -597,84 +602,105 @@ func matchContent(contents []paths.UninstallContent, name string, m fs.FileMode)
 
 // removeEmployeeFiles removes, as the employee, what remotecc keeps of her
 // (R4): it archives the employee state directory of f (see
-// archiveStateDir), then those of the other devices whose managed blocks
+// archiveStateDirs), then those of the other devices whose managed blocks
 // ~/.ssh/config holds (see archiveOthers), and last rewrites ~/.ssh/config
 // once, without every block of the current device, wherever it is, and
 // without the blocks of the other devices whose directory was archived or
 // was not there. A block of the current device includes the ssh_config of
-// the employee state directory that state.json records, or that of the
-// device's own employee state directory.
+// the employee state directory that state.json records, or that of one of
+// the device's own (see stateDirsOf): they are found by their paths, so that
+// running uninstall again needs no block of them.
 //
 // A ~/.ssh/config that cannot be read, or a block whose shape or Include
 // is not known, leaves the file as it is and the other devices untouched;
-// the directory of the current device is archived all the same. It returns
+// the directories of the current device are archived all the same. It returns
 // "" or the code of the first failure, the codes of ~/.ssh/config before
-// those of the directories, the lines of the detail and where the
+// those of the directories, the lines of the detail, the directories of the
+// current device that were not checked (see archiveStateDirs) and where the
 // directory of the current device was archived, or "".
-func (e *employeeFS) removeEmployeeFiles(f *uninstallFacts, now time.Time) (codes.Code, []string, string) {
+func (e *employeeFS) removeEmployeeFiles(f *uninstallFacts, now time.Time) (code codes.Code, lines, unchecked []string, target string) {
 	var current []string
-	if files, err := paths.EmployeeFiles(f.stateDir); err == nil {
-		current = append(current, files.SSHConfig)
-	}
-	if dir, err := paths.EmployeeStateDir(e.user.Home, f.deviceID); err == nil {
+	for _, dir := range append([]string{f.stateDir}, stateDirsOf(e.user.Home, f.deviceID)...) {
 		if files, err := paths.EmployeeFiles(dir); err == nil {
 			current = append(current, files.SSHConfig)
 		}
 	}
 	blocks, sshCode, sshWhy := e.readBlocks(current)
-	dirCode, line, target := e.archiveStateDir(f, now)
-	lines := []string{line}
+	dirCode, lines, unchecked, target := e.archiveStateDirs(f, now)
 	if blocks != nil {
-		others := e.archiveOthers(blocks, now)
+		others := e.archiveOthers(blocks, f.deviceID, now)
 		lines = append(lines, others.lines...)
 		if dirCode == "" {
 			dirCode = others.code
 		}
 		sshCode, sshWhy = e.removeBlocks(blocks, f.deviceID, func(i int) bool {
-			id := blocks.devices[i]
-			return id == "" || others.gone[id]
+			o := blocks.owners[i]
+			return o.id == "" || others.gone[o.id]
 		})
 	}
 	if sshWhy != "" {
 		lines = append(lines, sshConfigStep+sshWhy)
 	}
 	if sshCode != "" {
-		return sshCode, lines, target
+		return sshCode, lines, unchecked, target
 	}
-	return dirCode, lines, target
+	return dirCode, lines, unchecked, target
 }
 
-// archiveStateDir moves the employee state directory of f to
+// archiveStateDirs moves the employee state directory of f to
 // paths.EmployeeArchiveTarget at now, without its private keys, as the
-// employee (see checkArchive and archiveChecked). When state.json records
-// a directory that is not the one of the device below the home directory,
-// that one stays as it is and the one of the device is archived instead;
+// employee (see checkArchive and archiveChecked): the one state.json
+// records, and the one at the other place of the device (see stateDirsOf)
+// when it is there too, as after a reinstall that stopped before it cleaned
+// up. Each is archived whatever came of the other. When state.json records
+// a directory that is not one of the device below the home directory, that
+// one stays as it is and those of the device are archived instead;
 // Uninstall names it in a note and still removes the state files, and
 // answers STATE_PATH_UNSAFE for it when no other step failed (story 3.8).
-// With no directory there is nothing to do. It returns
-// "" with what it did and the target, or the code and why.
-func (e *employeeFS) archiveStateDir(f *uninstallFacts, now time.Time) (codes.Code, string, string) {
-	step := "employee state directory: "
-	dir := f.stateDir
+// A place that state.json does not record and that is behind a symbolic link
+// is skipped and returned in unchecked (see behindLink). With no directory
+// there is nothing to do. It returns "" or the code of the first failure, a
+// line for each directory, and the target of the
+// recorded directory, or of the other when the recorded one is not there.
+func (e *employeeFS) archiveStateDirs(f *uninstallFacts, now time.Time) (code codes.Code, lines, unchecked []string, target string) {
+	const step = "employee state directory: "
+	dirs := stateDirsOf(e.user.Home, f.deviceID)
 	if f.stateDirUnsafe != "" {
-		step += "not touched: " + f.stateDirUnsafe + "; "
-		want, err := paths.EmployeeStateDir(e.user.Home, f.deviceID)
-		if err != nil {
-			return "", step + "the directory of device " + f.deviceID + " cannot be named: " + err.Error(), ""
+		lines = append(lines, step+"not touched: "+f.stateDirUnsafe)
+		if len(dirs) == 0 {
+			return "", append(lines, step+"the directory of device "+f.deviceID+" cannot be named"), nil, ""
 		}
-		dir = want
+	} else if f.stateDir != dirs[0] {
+		slices.Reverse(dirs)
 	}
-	a, s := e.checkArchive(dir, f.deviceID, now)
-	if s == nil && a != nil {
-		s = e.archiveChecked(a)
+	noFirst := false
+	for i, dir := range dirs {
+		if (i > 0 || f.stateDirUnsafe != "") && e.behindLink(dir) {
+			noFirst = noFirst || i == 0
+			lines, unchecked = append(lines, step+notChecked(dir)), append(unchecked, dir)
+			continue
+		}
+		a, s := e.checkArchive(dir, f.deviceID, now)
+		if s == nil && a != nil {
+			s = e.archiveChecked(a)
+		}
+		switch {
+		case s != nil:
+			if code == "" {
+				code = s.code
+			}
+			lines = append(lines, step+dir+" was not archived: "+s.why)
+		case a != nil:
+			if i == 0 || noFirst {
+				target = a.target
+			}
+			lines = append(lines, step+dir+" was archived to "+a.target+" without its private keys")
+		case i == 0:
+			noFirst = true
+			lines = append(lines, step+"there is no "+dir)
+		}
 	}
-	switch {
-	case s != nil:
-		return s.code, step + dir + " was not archived: " + s.why, ""
-	case a == nil:
-		return "", step + "there is no " + dir, ""
-	}
-	return "", step + dir + " was archived to " + a.target + " without its private keys", a.target
+	return code, lines, unchecked, target
 }
 
 // stateArchive is an employee state directory that checkArchive found ready
@@ -708,7 +734,7 @@ func (e *employeeFS) checkArchive(dir, deviceID string, now time.Time) (*stateAr
 	case st.Mode.Perm() != paths.EmployeeStateDirMode:
 		return nil, unsafeStep(fmt.Sprintf("%s has the mode %v, not %v", dir, st.Mode.Perm(), paths.EmployeeStateDirMode))
 	}
-	archive, err := paths.EmployeeArchiveDir(e.user.Home)
+	archive, err := paths.EmployeeArchiveDir(dir)
 	if err != nil {
 		return nil, internalStep(err.Error())
 	}
@@ -719,7 +745,7 @@ func (e *employeeFS) checkArchive(dir, deviceID string, now time.Time) (*stateAr
 	case haveArchive && archSt.Mode.Perm() != paths.EmployeeStateDirMode:
 		return nil, unsafeStep(fmt.Sprintf("%s has the mode %v, not %v", archive, archSt.Mode.Perm(), paths.EmployeeStateDirMode))
 	}
-	target, err := paths.EmployeeArchiveTarget(e.user.Home, deviceID, now)
+	target, err := paths.EmployeeArchiveTarget(dir, now)
 	if err != nil {
 		return nil, internalStep(err.Error())
 	}

@@ -105,25 +105,38 @@ func TestKindIs(t *testing.T) {
 	}
 }
 
+// An employee state directory is archived beside itself, wherever it is.
 func TestEmployeeArchivePaths(t *testing.T) {
 	at := time.Date(2026, 12, 10, 1, 2, 3, 0, time.FixedZone("x", 8*3600))
-	dir, err := employeeArchiveDir("darwin", "/Users/alice/")
-	if err != nil || dir != "/Users/alice/EmployeeWorkspace/remotecc/.archive" {
-		t.Errorf("dir %q, %v", dir, err)
+	for _, tc := range []struct{ goos, stateDir, dir, target string }{
+		{"darwin", "/Users/alice/.remotecc/demo", "/Users/alice/.remotecc/.archive", "/Users/alice/.remotecc/.archive/demo-20261209-170203"},
+		{"darwin", "/Users/alice/EmployeeWorkspace/remotecc/demo/", "/Users/alice/EmployeeWorkspace/remotecc/.archive", "/Users/alice/EmployeeWorkspace/remotecc/.archive/demo-20261209-170203"},
+		{"windows", `C:\Users\alice\.remotecc\demo`, `C:\Users\alice\.remotecc\.archive`, `C:\Users\alice\.remotecc\.archive\demo-20261209-170203`},
+	} {
+		if got, err := employeeArchiveDir(tc.goos, tc.stateDir); err != nil || got != tc.dir {
+			t.Errorf("dir of %s: %q, %v", tc.stateDir, got, err)
+		}
+		if got, err := employeeArchiveTarget(tc.goos, tc.stateDir, at); err != nil || got != tc.target {
+			t.Errorf("target of %s: %q, %v", tc.stateDir, got, err)
+		}
 	}
-	target, err := employeeArchiveTarget("darwin", "/Users/alice", "demo", at)
-	if err != nil || target != "/Users/alice/EmployeeWorkspace/remotecc/.archive/demo-20261209-170203" {
-		t.Errorf("target %q, %v", target, err)
+	for _, tc := range []struct {
+		goos, stateDir string
+		want           error
+	}{
+		{"darwin", "", ErrRoots}, {"darwin", "rel/demo", ErrRoots}, {"darwin", "/", ErrName}, {"windows", `C:\`, ErrName},
+	} {
+		if _, err := employeeArchiveDir(tc.goos, tc.stateDir); !errors.Is(err, tc.want) {
+			t.Errorf("dir of %q: %v", tc.stateDir, err)
+		}
+		if _, err := employeeArchiveTarget(tc.goos, tc.stateDir, at); !errors.Is(err, tc.want) {
+			t.Errorf("target of %q: %v", tc.stateDir, err)
+		}
 	}
 	if _, err := EmployeeArchiveDir("rel"); !errors.Is(err, ErrRoots) {
 		t.Errorf("relative dir: %v", err)
 	}
-	if _, err := EmployeeArchiveTarget("rel", "demo", at); !errors.Is(err, ErrRoots) {
+	if _, err := EmployeeArchiveTarget("rel", at); !errors.Is(err, ErrRoots) {
 		t.Errorf("relative target: %v", err)
-	}
-	for _, id := range []string{"", ".", "..", "a/b"} {
-		if _, err := EmployeeArchiveTarget(home(), id, at); !errors.Is(err, ErrName) {
-			t.Errorf("%q: %v", id, err)
-		}
 	}
 }

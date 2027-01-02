@@ -62,7 +62,7 @@ func TestReadBaseFiles(t *testing.T) {
 	st, err := e.s.State()
 	wantState := State{
 		SchemaVersion: 1, Route: "主线路", AutoCheck: true,
-		Employee: Employee{port.IdentityUID, "501"}, EmployeeStateDir: "/Users/e/EmployeeWorkspace/remotecc/demo",
+		Employee: Employee{port.IdentityUID, "501"}, EmployeeStateDir: "/Users/e/.remotecc/demo",
 	}
 	if err != nil || st != wantState {
 		t.Errorf("%+v, %v", st, err)

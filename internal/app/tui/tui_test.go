@@ -430,7 +430,7 @@ func stateDirOf(device string) string {
 	if runtime.GOOS == "windows" {
 		root = `C:\`
 	}
-	return filepath.Join(root, "Users", "alice", "EmployeeWorkspace", "remotecc", device)
+	return filepath.Join(root, "Users", "alice", ".remotecc", device)
 }
 
 // unanswered bounds a command that gets no answer. It is long enough to

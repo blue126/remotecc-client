@@ -19,7 +19,7 @@ const (
 	laptop = "laptop"
 	tablet = "tablet"
 	// employeeDirs is the parent of the employee state directories.
-	employeeDirs = home + "/EmployeeWorkspace/remotecc"
+	employeeDirs = home + "/.remotecc"
 )
 
 // otherDir is the employee state directory of device id.
@@ -268,7 +268,7 @@ func TestInstallOtherDeviceUnsafe(t *testing.T) {
 					t.Errorf("next step or detail lacks %q:\n%s\n%s", want, res.NextStep, res.Detail)
 				}
 			}
-			if !strings.Contains(res.Detail, "the tunnel is installed and passed remotecc verify, but cleaning up after the other devices") {
+			if !strings.Contains(res.Detail, "the tunnel is installed and passed remotecc verify, but cleaning up after earlier installs") {
 				t.Errorf("detail %q", res.Detail)
 			}
 			wantNoKeyOf(t, res)

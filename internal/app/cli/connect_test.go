@@ -51,7 +51,7 @@ func fixtureStatus() control.StatusData {
 	return control.StatusData{
 		Version: "1.2.3", DeviceID: ptr(fxDevice), AutoCheck: true, Tunnel: control.TunnelStateUp,
 		Route: ptr("主线路"), LastHandshake: ptr(fxNow.Add(-30 * time.Second).Format(time.RFC3339)),
-		EmployeeStateDir: absolute("Users", "e", "EmployeeWorkspace", "remotecc", fxDevice), VMHostname: ptr(fxVM),
+		EmployeeStateDir: absolute("Users", "e", ".remotecc", fxDevice), VMHostname: ptr(fxVM),
 		TLSCertificateSHA256: ptr(hex.EncodeToString(sum[:])), DesktopURL: ptr("https://" + fxGateway + ":8443/"),
 	}
 }
@@ -132,7 +132,7 @@ func TestStatusOutput(t *testing.T) {
 	if c.dialer.Dials() != 1 || c.fetcher.Calls() != 0 || len(c.procs.Calls) != 0 {
 		t.Errorf("dials %d, certificates %d, runs %d", c.dialer.Dials(), c.fetcher.Calls(), len(c.procs.Calls))
 	}
-	if strings.Contains(stdout, "EmployeeWorkspace") || strings.Contains(stdout, *fixtureStatus().TLSCertificateSHA256) {
+	if strings.Contains(stdout, ".remotecc") || strings.Contains(stdout, *fixtureStatus().TLSCertificateSHA256) {
 		t.Errorf("stdout shows the state directory or the pin: %s", stdout)
 	}
 }

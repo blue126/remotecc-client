@@ -224,7 +224,7 @@ func Examples() (State, Device, AntiRollback) {
 		Route:            "主线路",
 		AutoCheck:        true,
 		Employee:         Employee{Kind: port.IdentityUID, Value: "501"},
-		EmployeeStateDir: "/Users/employee/EmployeeWorkspace/remotecc/" + id,
+		EmployeeStateDir: "/Users/employee/.remotecc/" + id,
 	}
 	d := Device{
 		SchemaVersion:   schemaVersion,
