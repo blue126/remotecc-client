@@ -240,24 +240,26 @@ v0.6.0 及更早的版本把员工状态目录放在 `~/EmployeeWorkspace/remote
 | D | 只在试运行（第一个参数是 `__trial`）时连得上 |
 | F | 正常，但清单由另一把测试密钥签名；另有 `make installer` 生成的 `install.sh` |
 
-**放入一个版本。** 下载地址写死在程序里，所以测试版本用手放进去：停下守护进程（`sudo launchctl unload <plist>`），清空 `$ROOT/staged/`，把程序（0755）、`remotecc-release.json` 和 `.minisig`（0644）放进去，都属 root，再启动（`sudo launchctl load <plist>`）。守护进程启动时按与下载相同的规则检查它们。是否接受了，看 `remotecc check-update --json` 的 `pending_update`：公开的最新版本没有清单时，它的 `code` 是 `UPDATE_FETCH_FAILED`，但不影响已经放入的版本。
+**放入一个版本。** 下载地址写死在程序里，所以测试版本用手放进去：停下守护进程（`sudo launchctl unload <plist>`），清空 `$ROOT/staged/`，把程序（0755）、`remotecc-release.json` 和 `.minisig`（0644）放进去，都属 root，再启动（`sudo launchctl load <plist>`）。守护进程启动时按与下载相同的规则检查它们。是否接受了，看 `remotecc check-update --json` 的 `pending_update`：公开的版本不是测试密钥签的，所以它的 `code` 是 `UPDATE_SIGNATURE_INVALID`，但不影响已经放入的版本。
 
-**开始前：** 装着公开的版本，`remotecc verify` 得 `CONNECTION_VERIFIED`，“下载”里有这台设备的 v3 设备包，并把现在的程序存一份。中途不要换网络，也不要让电脑睡眠。各项按顺序做，有一项不符就停，直接做最后一项：
+**开始前：** 装着公开的版本，`remotecc verify` 得 `CONNECTION_VERIFIED`，“下载”里有这台设备的 v3 设备包，并把现在的程序、清单和签名存一份。中途不要换网络，也不要让电脑睡眠。这些由两个脚本做：`scripts/make-test-versions` 生成测试版本，`scripts/test-mac-update` 逐项核对，最后恢复，共约 10 分钟。发布新版本后，先改脚本里的起点 `START`，必要时改测试版本号。各项按顺序做，有一项不符就停，直接做最后一项：
 
 | 项 | 做法 | 核对 |
 | --- | --- | --- |
-| 没有清单的 Release | 从 A 的目录安装 A，公开的最新版本还没有签名时运行 `remotecc check-update --json` | `UPDATE_FETCH_FAILED`，`pending_update` 是 `null`；仍是 A，`staged/` 里没有文件 |
+| 公开的版本由别的密钥签名 | 从 A 的目录安装 A，运行 `remotecc check-update --json` | `UPDATE_SIGNATURE_INVALID`，`pending_update` 是 `null`；仍是 A，`staged/` 里没有文件 |
 | 更新成功 | 放入 B，运行 `remotecc apply-update --json` | `OK`；`daemon_version` 是 B，`update_problem` 是 `null`；`daemon.log` 有 `update_self_check_passed` |
-| 试运行失败 | 放入 C，`apply-update` | 约 2 分钟后 `UPDATE_TRIAL_FAILED`；仍是 B，`last_handshake` 是新的；`antirollback.json` 的 `rejected_releases` 有 C |
-| 自检失败，自动退回 | 放入 D，`apply-update` | `OK`；约 4 分钟内 `daemon_version` 回到 B，`update_problem` 是 `UPDATE_ROLLED_BACK`，`remotecc` 的状态页有“更新已回退”；`daemon.log` 有 `update_rolled_back`、`update_rejected`；`rejected_releases` 有 D |
+| 试运行失败 | 放入 C，`apply-update`，再 `apply-update` 一次 | 两次都在约 2 分钟后得 `UPDATE_TRIAL_FAILED`；仍是 B，`last_handshake` 是新的。第一次以后 `pending_update` 仍是 C，`antirollback.json` 的 `failed_releases` 有 C，`rejected_releases` 没有；第二次以后 `pending_update` 是 `null`，`rejected_releases` 有 C |
+| 自检失败，自动退回 | 放入 D，`apply-update`；退回后再放入、再 `apply-update` 一次 | 两次都是 `OK`；约 4 分钟内 `daemon_version` 回到 B，`update_problem` 是 `UPDATE_ROLLED_BACK`，`remotecc` 的状态页有“更新已回退”；`daemon.log` 有 `update_rolled_back`。第一次有 `update_suspected`，`failed_releases` 有 D；第二次有 `update_rejected`，`rejected_releases` 有 D |
 | 不再尝试 | 再放入一次 D | `daemon.log` 有 `update_discarded`；`pending_update` 是 `null`，`apply-update` 得 `UPDATE_BUSY`；仍是 B |
 | 伪造签名，install | 在 F 的目录里运行 `sudo ./remotecc install` | `BINARY_SIGNATURE_INVALID`；安装目录、plist、`~/.ssh/config` 不变（守护进程自己写的 `daemon.log` 除外） |
 | 伪造签名，安装脚本 | 运行 F 的 `install.sh`，`curl` 用从本机取文件的替身 | 退出码不是 0，`BINARY_SIGNATURE_INVALID`；仍是 B，守护进程没有重新启动过 |
-| 恢复 | 用装着的程序卸载，再删 `$ROOT/antirollback.json`、`/usr/local/bin/remotecc-release.json` 与 `.minisig`、测试版本，然后运行公开的安装命令；下载不了时，用存好的那份安装 | `INSTALLED`；`daemon_version` 是公开的版本，`verify` 通过；`highest_release` 和 `rejected_releases` 里没有测试版本，`versions/` 里只有公开的版本 |
+| 恢复 | 用装着的程序卸载，再删 `$ROOT/antirollback.json`、`/usr/local/bin/remotecc-release.json` 与 `.minisig`、测试版本，然后运行公开的安装命令；下载不了时，用存好的那份安装 | `INSTALLED`；`daemon_version` 是公开的版本，`verify` 通过；`highest_release`、`rejected_releases` 和 `failed_releases` 里没有测试版本，`versions/` 里只有公开的版本 |
 
-上表的 C 和 D 是 0.6.0 及更早版本的做法：第一次失败就拒绝。之后的版本第一次连不上只记在 `failed_releases` 里：C 仍在 `pending_update` 里，再 `apply-update` 一次才进 `rejected_releases`；D 退回后 `daemon.log` 有 `update_suspected`，再放入、再失败一次才有 `update_rejected`。
+0.6.0 第一次失败就拒绝，也没有 `failed_releases`；下面 2026-12-31 的记录是按那种做法测的，“公开的版本由别的密钥签名”一项当时是“没有清单的 Release”。
 
-中途换了网络时，C 会得到 `NO_RECENT_HANDSHAKE`，D 会退回，但没有 `update_rejected` 或 `update_suspected`：不算失败，也不能算通过，网络稳定后重做这一项。
+状态目录也会跟着变：A 把 0.6.0 的 `~/EmployeeWorkspace/remotecc/<device_id>` 搬到 `~/.remotecc/<device_id>`，恢复成 0.6.0 以后又回到原处。归档（不含私钥）留在 `~/EmployeeWorkspace/remotecc/.archive` 和 `~/.remotecc/.archive`。
+
+中途换了网络或断过网时，C（以及 D 的试运行）会得到 `NO_RECENT_HANDSHAKE`、`TUNNEL_DOWN` 或 `ROUTE_CONFLICT`，D 会退回，但没有 `update_rejected` 或 `update_suspected`：不算失败，也不能算通过，网络稳定后重做这一项。
 
 **正式版本之间的更新。** 装着一个签名的正式版本，下一个正式版本公开以后做一次，这次由客户端自己从 GitHub 下载：
 
